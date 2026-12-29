@@ -247,26 +247,39 @@ private struct NotificationCard: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 12) {
-            Button("Peek") { watcher.peek(event) }
-            Button("Open") { watcher.open(event) }
-            Spacer()
-            if !resolved && !liveOnly {
-                Menu("Snooze") {
-                    ForEach([5, 15, 60], id: \.self) { minutes in
-                        Button("\(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
-                    }
-                }.fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                Button("Peek") { watcher.peek(event) }.fixedSize()
+                Button("Open") { watcher.open(event) }.fixedSize()
+                Spacer(minLength: 8)
+                secondaryActions
             }
-            if !event.sessionID.isEmpty {
-                Button { watcher.toggleMute(event) } label: {
-                    Image(systemName: muted ? "bell.slash.fill" : "bell")
-                }
-                .accessibilityLabel(muteLabel).help(muteLabel)
+            ChipFlowLayout(spacing: 8) {
+                Button("Peek") { watcher.peek(event) }.fixedSize()
+                Button("Open") { watcher.open(event) }.fixedSize()
+                secondaryActions
             }
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
+    }
+
+    @ViewBuilder
+    private var secondaryActions: some View {
+        if !resolved && !liveOnly {
+            Menu("Snooze") {
+                ForEach([5, 15, 60], id: \.self) { minutes in
+                    Button("\(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
+                }
+            }.fixedSize()
+        }
+        if !event.sessionID.isEmpty {
+            Button { watcher.toggleMute(event) } label: {
+                Image(systemName: muted ? "bell.slash.fill" : "bell")
+            }
+            .fixedSize()
+            .accessibilityLabel(muteLabel).help(muteLabel)
+        }
     }
 
     private var muteLabel: String {

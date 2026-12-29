@@ -160,6 +160,20 @@ final class SpeechPreferences: ObservableObject {
         customTerms.removeAll { $0 == term }
     }
 
+    /// Whether any configurable speech preference differs from its default (excluding user terms and corrections).
+    var hasCustomPreferences: Bool {
+        !enabled || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
+    }
+
+    /// Return configurable speech preferences to defaults while keeping custom terms and learned corrections.
+    func resetPreferences() {
+        enabled = true
+        cleanup = true
+        waveformStyle = .bars
+        useBuiltInTerms = true
+        keepDictations = false
+    }
+
     /// The names cleanup may spell: the user's first, then the built-in list, without duplicates.
     /// (Project folder names stay out: "server" or "docs" would let common words be replaced.)
     func terms() -> [String] {
@@ -172,6 +186,7 @@ final class SpeechPreferences: ObservableObject {
 /// Settings › Speech: dictation on or off, cleanup, and the custom terms list.
 struct SpeechSettingsPane: View {
     @ObservedObject private var prefs = SpeechPreferences.shared
+    @ObservedObject private var holdPrefs = DictationHoldKeyPreferences.shared
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @State private var newTerm = ""
 
@@ -292,8 +307,30 @@ struct SpeechSettingsPane: View {
             .disabled(!prefs.enabled || !Dictation.isSupported)
 
             DictationLogSettings()
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset speech settings",
+                    detail: "Return dictation, hold-to-talk, and log preferences to their defaults. Custom terms, learned corrections, and saved recordings are kept.",
+                    disabled: Self.isAtDefaults(prefs: prefs, holdPrefs: holdPrefs)
+                ) {
+                    Self.resetDefaults(prefs: prefs, holdPrefs: holdPrefs)
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    @MainActor
+    static func isAtDefaults(prefs: SpeechPreferences, holdPrefs: DictationHoldKeyPreferences) -> Bool {
+        !prefs.hasCustomPreferences && holdPrefs.holdKey == .quickKeys && !holdPrefs.everywhere
+    }
+
+    @MainActor
+    static func resetDefaults(prefs: SpeechPreferences, holdPrefs: DictationHoldKeyPreferences) {
+        prefs.resetPreferences()
+        holdPrefs.holdKey = .quickKeys
+        holdPrefs.everywhere = false
     }
 
     private var dictationDetail: String {

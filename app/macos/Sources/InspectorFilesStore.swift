@@ -248,6 +248,22 @@ final class InspectorFilesStore: ObservableObject {
     @Published private(set) var allProjectFiles: [String] = []
     @Published private(set) var isIndexingFiles: Bool = false
     @Published private(set) var statusMessage: String?
+    /// Last save failure message surfaced until the user saves, reloads, closes, or dismisses it.
+    @Published private(set) var lastSaveError: String?
+
+    /// User decision when closing a buffer with unsaved edits.
+    enum DirtyCloseChoice: Equatable, Sendable {
+        case saveAndClose
+        case discard
+        case cancel
+    }
+
+    /// Confirmation hook used by `requestCloseFile(path:)` when the buffer is dirty.
+    /// Defaults to a native `NSAlert` sheet; tests can override to simulate user choices.
+    var confirmCloseDirtyFile: @MainActor (OpenFileBuffer, @escaping @MainActor (DirtyCloseChoice) -> Void) -> Void = {
+        buffer, completion in
+        InspectorFilesStore.presentDirtyCloseAlert(for: buffer, completion: completion)
+    }
 
     @Published var followReads: Bool = UserDefaults.standard.bool(forKey: InspectorFilesStore.followReadsKey) {
         didSet {
@@ -531,6 +547,9 @@ final class InspectorFilesStore: ObservableObject {
         guard openBuffers[idx].text != newText else { return }
         openBuffers[idx].text = newText
         followedPaths.remove(path)  // Edited, it is the user's.
+        if activeFilePath == path, lastSaveError != nil {
+            lastSaveError = nil
+        }
     }
 
     func updateSelection(_ lineRange: ClosedRange<Int>?, for path: String) {
@@ -565,12 +584,19 @@ final class InspectorFilesStore: ObservableObject {
             if activeFilePath == path {
                 armWatcherForActiveFile()
             }
+            lastSaveError = nil
             showTransientStatus("Saved \(openBuffers[idx].basename)")
             return true
         } catch {
-            showTransientStatus("Save failed: \(error.localizedDescription)")
+            let message = "Save failed: \(error.localizedDescription)"
+            lastSaveError = message
+            showTransientStatus(message)
             return false
         }
+    }
+
+    func dismissSaveError() {
+        lastSaveError = nil
     }
 
     func reloadFile(path: String) {
@@ -586,6 +612,7 @@ final class InspectorFilesStore: ObservableObject {
         if activeFilePath == path {
             armWatcherForActiveFile()
         }
+        lastSaveError = nil
         showTransientStatus("Reloaded \(fresh.basename)")
     }
 
@@ -596,10 +623,87 @@ final class InspectorFilesStore: ObservableObject {
 
     func selectFile(path: String) {
         guard openBuffers.contains(where: { $0.path == path }) else { return }
+        if activeFilePath != path {
+            lastSaveError = nil
+        }
         willNavigate?(.source(path))
         followedPaths.remove(path)
         activeFilePath = path
         recheckFileOnDisk(path: path)
+    }
+
+    /// Prevents stacking multiple dirty-close confirmation sheets on rapid clicks.
+    private var pendingDirtyClosePath: String?
+
+    /// Closes `path` immediately when clean, or asks to Save & Close / Discard / Cancel when dirty.
+    func requestCloseFile(path: String) {
+        guard let buffer = openBuffers.first(where: { $0.path == path }) else { return }
+        guard buffer.isDirty else {
+            closeFile(path: path)
+            return
+        }
+        guard pendingDirtyClosePath == nil else { return }
+        pendingDirtyClosePath = path
+        confirmCloseDirtyFile(buffer) { [weak self] choice in
+            guard let self else { return }
+            self.pendingDirtyClosePath = nil
+            self.completeDirtyClose(path: path, choice: choice)
+        }
+    }
+
+    /// Resolves a dirty-close confirmation choice. Returns `true` when the buffer was closed.
+    @discardableResult
+    func completeDirtyClose(path: String, choice: DirtyCloseChoice) -> Bool {
+        guard openBuffers.contains(where: { $0.path == path }) else { return false }
+        switch choice {
+        case .saveAndClose:
+            guard saveFile(path: path) else {
+                // Keep the buffer open so unsaved edits are never lost; focus it so the error is visible.
+                activeFilePath = path
+                return false
+            }
+            closeFile(path: path)
+            return true
+        case .discard:
+            closeFile(path: path)
+            return true
+        case .cancel:
+            return false
+        }
+    }
+
+    nonisolated static func dirtyCloseChoice(for response: NSApplication.ModalResponse) -> DirtyCloseChoice {
+        switch response {
+        case .alertFirstButtonReturn: return .saveAndClose
+        case .alertSecondButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
+    private static func presentDirtyCloseAlert(
+        for buffer: OpenFileBuffer,
+        completion: @escaping @MainActor (DirtyCloseChoice) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Save changes to \"\(buffer.basename)\" before closing?"
+        alert.informativeText = "Your unsaved edits will be lost if you don't save them."
+        alert.addButton(withTitle: "Save & Close")
+        let discardButton = alert.addButton(withTitle: "Discard Changes")
+        discardButton.hasDestructiveAction = true
+        let cancelButton = alert.addButton(withTitle: "Cancel")
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        if let window = NSApp?.keyWindow ?? NSApp?.mainWindow, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window) { response in
+                let choice = dirtyCloseChoice(for: response)
+                Task { @MainActor in
+                    completion(choice)
+                }
+            }
+        } else {
+            completion(dirtyCloseChoice(for: alert.runModal()))
+        }
     }
 
     func closeFile(path: String) {
@@ -607,6 +711,7 @@ final class InspectorFilesStore: ObservableObject {
         openBuffers.remove(at: idx)
         followedPaths.remove(path)
         if activeFilePath == path {
+            lastSaveError = nil
             if openBuffers.isEmpty {
                 activeFilePath = nil
             } else {

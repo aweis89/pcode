@@ -336,4 +336,56 @@ struct SidebarFooterLayoutTests {
         #expect(DividerControls.Growth.up.step(for: .downArrow) == -20)
         #expect(DividerControls.Growth.up.step(for: .leftArrow) == nil)
     }
+
+    @Test func doneTrayShowsPersistentResizeGripOnlyWhenOpenAndResizable() {
+        // Done has no step chevrons, so it shows a persistent grip whenever open and resizable.
+        #expect(SidebarReadLevel.showsPersistentResizeGrip(canResize: true, hasStepControls: false))
+        #expect(!SidebarReadLevel.showsPersistentResizeGrip(canResize: false, hasStepControls: false))
+        // Read uses always-visible step chevrons rather than a redundant grip.
+        #expect(!SidebarReadLevel.showsPersistentResizeGrip(canResize: true, hasStepControls: true))
+    }
+
+    @Test func readLevelAccessibilityValuesDescribeCollapsedLevelsAndCustomHeights() {
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: true, level: .belowRunning, hasCustomHeight: false
+        ) == "Collapsed")
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: false, level: .belowRunning, hasCustomHeight: false
+        ) == "Expanded, below running sessions")
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: false, level: .belowList, hasCustomHeight: false
+        ) == "Expanded, below session list")
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: false, level: .full, hasCustomHeight: false
+        ) == "Expanded, full height")
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: false, level: .belowRunning, hasCustomHeight: true, renderedHeight: 240.4
+        ) == "Expanded, custom height, 240 points")
+        #expect(SidebarReadLevel.accessibilityValue(
+            collapsed: false, level: .belowRunning, hasCustomHeight: true
+        ) == "Expanded, custom height")
+    }
+
+    @Test func collapsingOrReopeningReadClearsStaleCustomDragHeight() {
+        // User opens Read, drags to a custom height, then collapses it.
+        var state = SidebarReadLevel.TrayState(level: .belowRunning, customHeight: 180, collapsed: false)
+        state.transition(to: nil)
+        #expect(state.collapsed)
+        #expect(state.customHeight == 0)
+        #expect(state.level == .belowRunning)
+
+        // Stepping up from collapsed opens to the target level with customHeight cleared.
+        state.transition(to: .belowList)
+        #expect(!state.collapsed)
+        #expect(state.level == .belowList)
+        #expect(state.customHeight == 0)
+
+        // Even if a stale customHeight existed on disk before a fork link reveals a Read session,
+        // reopening for reveal clears it so the tray uses its intended level.
+        var stale = SidebarReadLevel.TrayState(level: .belowList, customHeight: 145, collapsed: true)
+        stale.reopenForReveal()
+        #expect(!stale.collapsed)
+        #expect(stale.customHeight == 0)
+        #expect(stale.level == .belowList)
+    }
 }

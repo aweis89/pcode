@@ -216,11 +216,13 @@ final class LiveBrowserSurface: NSView, LiveSurface {
     // MARK: Keyboard
 
     override func keyDown(with event: NSEvent) {
-        if browser?.dialog != nil {
+        if let dialog = browser?.dialog {
             // Not a key still held from whatever opened it.
             guard !event.isARepeat else { return }
-            if event.keyCode == 53 { browser?.answerDialog(false) }
-            if [36, 76].contains(event.keyCode) { browser?.answerDialog(true) }
+            if event.keyCode == 53 { browser?.answerDialog(dialog.kind == "alert") }
+            if [36, 76].contains(event.keyCode) {
+                browser?.answerDialog(true, text: dialog.kind == "prompt" ? dialog.suggestion : nil)
+            }
             return
         }
         typed = nil

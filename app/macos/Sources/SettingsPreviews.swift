@@ -265,12 +265,23 @@ enum TranscriptPreviewModel {
         /// Folded tool calls; `children` is non-empty when the group shows its rows.
         case group(summary: String, children: [Row])
         case note(String, dimmed: Bool, nested: Bool)
+        /// Folded finished-turn summary ("Worked for 12s") or folded earlier-step headline.
+        case collapsed(summary: String)
+    }
+
+    struct PreviewState: Equatable {
+        let finishedRows: [Row]
+        let runningRows: [Row]
+        let usesSummaryCrossFade: Bool
+        let spinnerStyle: ActivitySpinnerStyle
     }
 
     /// A short exchange: two calls, a note, two more calls.
     static let prompt = "Fix the flaky login test"
     static let reply = "The retry timer now resets between attempts, and the test passes."
     static let note = "The retry loop never resets its timer."
+    static let finishedTurnSummary = "Worked for 12s"
+    static let activePhase = "Running tests"
     static let before = [
         Tool(name: "read", title: "Read", detail: "LoginTests.swift"),
         Tool(name: "search", title: "Searched", detail: "“retry” · 4 matches"),
@@ -295,6 +306,61 @@ enum TranscriptPreviewModel {
             + run(after, autoExpand: autoExpand)
     }
 
+    /// Full preview layout reflecting finished-turn folding, running-step section folding,
+    /// summary cross-fade, and the chosen activity spinner style.
+    static func state(
+        groupTools: Bool,
+        demoteNotes: Bool,
+        autoExpand: Set<AutoExpand>,
+        foldFinishedWork: Bool,
+        foldSections: Bool,
+        foldSummaryFade: Bool,
+        spinnerStyle: ActivitySpinnerStyle
+    ) -> PreviewState {
+        let workRows = rows(groupTools: groupTools, demoteNotes: demoteNotes, autoExpand: autoExpand)
+        let finishedRows: [Row] = foldFinishedWork ? [.collapsed(summary: finishedTurnSummary)] : workRows
+        let runningRows: [Row]
+        if foldFinishedWork {
+            if foldSections && groupTools && !demoteNotes {
+                runningRows = [.collapsed(summary: note)] + run(after, autoExpand: autoExpand)
+            } else {
+                runningRows = workRows
+            }
+        } else {
+            runningRows = []
+        }
+        return PreviewState(
+            finishedRows: finishedRows,
+            runningRows: runningRows,
+            usesSummaryCrossFade: groupTools && foldSummaryFade,
+            spinnerStyle: spinnerStyle)
+    }
+
+    static func accessibilitySummary(
+        promptStyle: PromptStyle,
+        state: PreviewState,
+        demoteNotes: Bool,
+        foldFinishedWork: Bool,
+        foldSections: Bool
+    ) -> String {
+        let allRows = state.finishedRows + state.runningRows
+        let groups = allRows.filter { row in
+            if case .group = row { return true }
+            return false
+        }.count
+        let layout = groups == 0 ? "tool calls shown one per row" : "tool calls folded into \(groups) group\(groups == 1 ? "" : "s")"
+        var parts = [
+            "Preview: \(promptStyle.title) prompt",
+            layout,
+            "spinner \(state.spinnerStyle.label)",
+        ]
+        if foldFinishedWork { parts.append("finished work folded") }
+        if foldFinishedWork && foldSections && !demoteNotes && groups > 0 { parts.append("earlier steps folded") }
+        if state.usesSummaryCrossFade { parts.append("summary cross-fade on") }
+        if demoteNotes { parts.append("notes dimmed") }
+        return parts.joined(separator: ", ")
+    }
+
     /// A run of calls between notes: auto-expanded calls get their own rows after the
     /// group holding the rest, and a run with one call or fewer left to fold isn't grouped.
     private static func run(_ tools: [Tool], autoExpand: Set<AutoExpand>) -> [Row] {
@@ -314,43 +380,83 @@ enum TranscriptPreviewModel {
     }
 }
 
-/// A prompt in the chosen style, then tool rows grouped, expanded and dimmed as set.
+/// A prompt in the chosen style, then tool rows grouped, expanded, folded and dimmed as set,
+/// followed by a live activity row in the chosen spinner style.
 struct TranscriptPreview: View {
     @ObservedObject var prefs: TranscriptPreferences
     @ObservedObject var typography: Typography = .shared
+    @AppStorage(ActivitySpinnerStyle.defaultsKey)
+    private var spinnerStyleRaw = ActivitySpinnerStyle.defaultStyle.rawValue
 
     /// Smaller than real transcript text: the preview shows layout, not fonts.
     private let scale: CGFloat = 0.85
 
+    private var spinnerStyle: ActivitySpinnerStyle {
+        ActivitySpinnerStyle.resolve(spinnerStyleRaw)
+    }
+
     var body: some View {
-        let rows = TranscriptPreviewModel.rows(
-            groupTools: prefs.groupTools, demoteNotes: prefs.demoteNotes, autoExpand: prefs.autoExpand)
-        SettingsPreviewCard(accessibilityLabel: accessibilitySummary(rows)) { theme in
+        let state = TranscriptPreviewModel.state(
+            groupTools: prefs.groupTools,
+            demoteNotes: prefs.demoteNotes,
+            autoExpand: prefs.autoExpand,
+            foldFinishedWork: prefs.foldFinishedWork,
+            foldSections: prefs.foldSections,
+            foldSummaryFade: prefs.foldSummaryFade,
+            spinnerStyle: spinnerStyle)
+        let summary = TranscriptPreviewModel.accessibilitySummary(
+            promptStyle: prefs.promptStyle,
+            state: state,
+            demoteNotes: prefs.demoteNotes,
+            foldFinishedWork: prefs.foldFinishedWork,
+            foldSections: prefs.foldSections)
+        SettingsPreviewCard(accessibilityLabel: summary) { theme in
             VStack(alignment: .leading, spacing: 6) {
                 prompt(theme)
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(rows.indices, id: \.self) { index in
-                        row(rows[index], theme: theme)
+                    ForEach(state.finishedRows.indices, id: \.self) { index in
+                        row(state.finishedRows[index], theme: theme, usesSummaryCrossFade: state.usesSummaryCrossFade)
                     }
                 }
                 Text(TranscriptPreviewModel.reply)
                     .font(typography.proseFont(scale: scale))
                     .lineLimit(1)
                     .truncationMode(.tail)
+
+                Rectangle()
+                    .fill(Color(nsColor: theme.foreground).opacity(0.10))
+                    .frame(height: 1)
+                    .padding(.vertical, 1)
+
+                if !state.runningRows.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(state.runningRows.indices, id: \.self) { index in
+                            row(state.runningRows[index], theme: theme, usesSummaryCrossFade: state.usesSummaryCrossFade)
+                        }
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    StripActivityIndicator(
+                        phase: TranscriptPreviewModel.activePhase,
+                        primary: .pcodeRunning,
+                        secondary: .pcodeRunningTrail,
+                        isLight: !theme.isDark,
+                        phaseStabilized: true)
+                    Text(TranscriptPreviewModel.activePhase)
+                        .font(typography.proseFont(scale: scale))
+                        .foregroundStyle(Color(nsColor: theme.secondaryForeground))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(state.spinnerStyle.label)
+                        .font(typography.proseFont(scale: scale * 0.88))
+                        .foregroundStyle(Color(nsColor: theme.secondaryForeground).opacity(0.75))
+                        .lineLimit(1)
+                }
             }
-            .animation(.easeInOut(duration: 0.18), value: rows)
+            .animation(.easeInOut(duration: 0.18), value: state)
             .animation(.easeInOut(duration: 0.18), value: prefs.promptStyle)
         }
-    }
-
-    private func accessibilitySummary(_ rows: [TranscriptPreviewModel.Row]) -> String {
-        let groups = rows.filter { row in
-            if case .group = row { return true }
-            return false
-        }.count
-        let layout = groups == 0 ? "tool calls shown one per row" : "tool calls folded into \(groups) group\(groups == 1 ? "" : "s")"
-        return "Preview: \(prefs.promptStyle.title) prompt, \(layout)"
-            + (prefs.demoteNotes ? ", notes dimmed" : "")
     }
 
     @ViewBuilder
@@ -388,7 +494,11 @@ struct TranscriptPreview: View {
         }
     }
 
-    private func row(_ row: TranscriptPreviewModel.Row, theme: TranscriptTheme) -> AnyView {
+    private func row(
+        _ row: TranscriptPreviewModel.Row,
+        theme: TranscriptTheme,
+        usesSummaryCrossFade: Bool
+    ) -> AnyView {
         let secondary = Color(nsColor: theme.secondaryForeground)
         switch row {
         case let .tool(tool, nested):
@@ -408,6 +518,23 @@ struct TranscriptPreview: View {
                     .opacity(dimmed ? 0.55 : 1)
                     .lineLimit(1)
                     .padding(.leading, nested ? 16 : 0))
+        case let .collapsed(summary):
+            return AnyView(
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(secondary)
+                        .frame(width: 10)
+                    Text(summary)
+                        .font(typography.proseFont(scale: scale))
+                        .foregroundStyle(secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(nsColor: theme.toolBackground))))
         case let .group(summary, children):
             return AnyView(
                 VStack(alignment: .leading, spacing: 3) {
@@ -419,9 +546,20 @@ struct TranscriptPreview: View {
                         Text(summary).font(typography.proseFont(scale: scale))
                             .foregroundStyle(secondary)
                             .lineLimit(1)
+                            .contentTransition(usesSummaryCrossFade ? .opacity : .identity)
+                        if usesSummaryCrossFade {
+                            Spacer(minLength: 4)
+                            Text("Cross-fade")
+                                .font(typography.proseFont(scale: scale * 0.82))
+                                .foregroundStyle(secondary.opacity(0.8))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule().fill(Color(nsColor: theme.foreground).opacity(0.08)))
+                        }
                     }
                     ForEach(children.indices, id: \.self) { index in
-                        self.row(children[index], theme: theme)
+                        self.row(children[index], theme: theme, usesSummaryCrossFade: usesSummaryCrossFade)
                     }
                 }
                 .padding(.horizontal, 6)

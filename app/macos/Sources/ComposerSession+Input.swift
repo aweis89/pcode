@@ -51,10 +51,14 @@ extension ComposerSession {
             }
         }
         textView.onViLeaderPending = { [weak self] in self?.showLeaderHint() }
+        textView.onViLeaderCancel = { [weak self] in self?.dismissLeaderToast() }
         textView.onViLeader = { [weak self] key in self?.runLeaderShortcut(key) }
-        textView.onViModeChange = { [weak self] mode in
-            if mode != .insert, self?.completion.isOpen == true { self?.completion.dismiss() }
+        textView.onViModeChange = { [weak self, weak textView] mode in
+            guard let self else { return }
+            self.setViMode(textView?.vi?.mode)
+            if mode != .insert, self.completion.isOpen { self.completion.dismiss() }
         }
+        if viMode != textView.vi?.mode { setViMode(textView.vi?.mode) }
         startDraftTimer()
         // Quitting closes no pane, so without this the last `interval` of typing is lost.
         terminateObserver = NotificationCenter.default.addObserver(
@@ -167,8 +171,14 @@ extension ComposerSession {
 
     /// ⌘V with an image (and no text) on the pasteboard, or a dropped file or image:
     /// save it and name it at the caret. False when the pasteboard holds neither.
-    func pasteImage(from board: NSPasteboard) -> Bool {
-        guard PastedImage.canPaste(board) else { return false }
+    /// When `notifyIfEmpty` is true (explicit `+ → Paste Image`), show the same empty-clipboard
+    /// toast as `/paste-image` instead of failing silently.
+    @discardableResult
+    func pasteImage(from board: NSPasteboard, notifyIfEmpty: Bool = false) -> Bool {
+        guard PastedImage.canPaste(board) else {
+            if notifyIfEmpty { showToast("The clipboard holds no image.") }
+            return false
+        }
         PastedImage.paste(from: board) { [weak self] pasted in
             DispatchQueue.main.async { self?.insertPasted(pasted) }
         }
@@ -230,6 +240,10 @@ extension ComposerSession {
     }
 
     func insertPasted(_ pasted: [PastedImage.Pasted]) {
+        if pasted.isEmpty {
+            showToast("The clipboard holds no image.")
+            return
+        }
         guard let textView, insertPasted(pasted, into: textView) else { return }
         // Not in `insertPasted(_:into:)`: `/btw` sends only the path.
         if state.imageInput == false, pasted.contains(where: { $0.unsendable == nil && $0.isImage }) {
@@ -351,10 +365,21 @@ extension ComposerSession {
         focus()
     }
 
-    /// Where a menu row's replaced text starts, in the text view's coordinates.
-    func menuAnchorX() -> CGFloat? {
+    /// Where a menu row's replaced text starts, in the composer card's coordinates.
+    /// `leadingOffset` is the editor's x-origin inside the composer frame (past any leading `+` button).
+    func menuAnchorX(leadingOffset: CGFloat = 0) -> CGFloat? {
         guard let row = completion.rows.first, let textView else { return nil }
-        return textView.characterOrigin(at: row.range.location)?.x
+        guard let origin = textView.characterOrigin(at: row.range.location) else { return nil }
+        let inEditor = editor.convert(origin, from: textView).x
+        return inEditor + leadingOffset
+    }
+
+    /// Close shortcut for the `@` file picker, following any user rebinding of `Insert File`.
+    static func filePickerCloseChord(
+        shortcuts: ShortcutStore = .shared
+    ) -> (key: String, modifiers: NSEvent.ModifierFlags)? {
+        guard let shortcut = shortcuts.shortcut(for: .insertFile) else { return nil }
+        return (shortcut.key, shortcut.modifierFlags)
     }
 
     // MARK: The @ file picker
@@ -372,7 +397,7 @@ extension ComposerSession {
         completion.close()
         let paths = files.paths
         let picker = TerminalPicker()
-        picker.closeChord = ("a", [.command, .shift])
+        picker.closeChord = Self.filePickerCloseChord()
         picker.onClosed = { [weak self, weak picker] in
             guard let self, self.filePicker === picker else { return }
             self.filePicker = nil

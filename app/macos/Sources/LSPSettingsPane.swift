@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The saved language-server overrides plus where each server resolves, for Settings.
@@ -7,6 +8,8 @@ import SwiftUI
 /// servers; text edits are only saved when committed, so typing doesn't restart them.
 @MainActor
 final class LSPSettingsModel: ObservableObject {
+    static let shared = LSPSettingsModel()
+
     @Published private(set) var overrides: [LSPServerOverride]
     @Published private(set) var resolutions: [String: LSPResolution] = [:]
 
@@ -15,6 +18,8 @@ final class LSPSettingsModel: ObservableObject {
     private let environment: LSPEnvironment
     private let notificationCenter: NotificationCenter
     private var refreshTask: Task<Void, Never>?
+    private var configObserver: AnyCancellable?
+    private var hasLoaded = false
 
     init(
         defaults: UserDefaults = .standard,
@@ -27,6 +32,11 @@ final class LSPSettingsModel: ObservableObject {
         self.dismissals = dismissals
         self.environment = environment
         overrides = LSPConfigStore.loadOverrides(defaults: defaults)
+        configObserver = notificationCenter.publisher(for: LSPConfigStore.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.reloadOverridesIfNeeded() }
+            }
     }
 
     var registry: LSPRegistry {
@@ -56,10 +66,31 @@ final class LSPSettingsModel: ObservableObject {
         override(for: id) != nil || dismissals.isDismissed(id)
     }
 
+    /// Whether any server has a saved override or a hidden editor hint.
+    var hasCustomizations: Bool {
+        !overrides.isEmpty || registry.servers.contains { dismissals.isDismissed($0.id) }
+    }
+
     /// Back to the built-in server, with its editor hint shown again.
     func reset(id: String) {
         dismissals.restore(id)
         save(LSPOverrideEdits.reset(id: id, in: overrides))
+    }
+
+    /// Return every language server to its built-in settings and restore dismissed hints.
+    func resetAll() {
+        for server in registry.servers {
+            dismissals.restore(server.id)
+        }
+        save([])
+    }
+
+    /// Sync overrides if changed outside this model (e.g., via Settings' Changed filter Reset).
+    func reloadOverridesIfNeeded() {
+        let latest = LSPConfigStore.loadOverrides(defaults: defaults)
+        guard latest != overrides else { return }
+        overrides = latest
+        refresh(recapture: false)
     }
 
     private func save(_ updated: [LSPServerOverride]) {
@@ -69,9 +100,20 @@ final class LSPSettingsModel: ObservableObject {
         refresh()
     }
 
+    /// Populate resolutions on the first visit without wiping cached results or re-capturing
+    /// the login shell environment on subsequent visits.
+    func refreshIfNeeded() {
+        reloadOverridesIfNeeded()
+        let allResolved = registry.servers.allSatisfy { resolutions[$0.id] != nil }
+        guard !hasLoaded || !allResolved else { return }
+        hasLoaded = true
+        refresh(recapture: false)
+    }
+
     /// Re-checks every server from scratch and tells open Files editors to re-check
     /// any missing servers immediately.
     func checkAgain() {
+        hasLoaded = true
         refresh(recapture: true)
         notificationCenter.post(name: LSPConfigStore.recheckNotification, object: nil)
     }
@@ -111,7 +153,13 @@ final class LSPSettingsModel: ObservableObject {
 struct LSPSettingsPane: View {
     static let tab = "languageServers"
 
-    @StateObject private var model = LSPSettingsModel()
+    @ObservedObject var model: LSPSettingsModel
+    @ObservedObject private var dismissals: LSPHintDismissals = .shared
+
+    @MainActor
+    init(model: LSPSettingsModel = .shared) {
+        self.model = model
+    }
 
     var body: some View {
         Form {
@@ -130,13 +178,28 @@ struct LSPSettingsPane: View {
                             + "may resolve differently.")
                         .settingsFooter()
                     Spacer(minLength: 8)
-                    Button("Check Again") { model.checkAgain() }
-                        .controlSize(.small)
+                    Button {
+                        model.checkAgain()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .help("Re-check installed language servers from your login shell")
+                }
+            }
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset language servers",
+                    detail: "Return every language server to its built-in command and enabled state.",
+                    disabled: !model.hasCustomizations
+                ) {
+                    model.resetAll()
                 }
             }
         }
         .formStyle(.grouped)
-        .onAppear { model.refresh(recapture: true) }
+        .onAppear { model.refreshIfNeeded() }
     }
 }
 
@@ -197,7 +260,10 @@ private struct LSPServerRow: View {
         .padding(.vertical, 2)
         .settingsAnchor(SettingsSearch.Anchor.languageServer(server.id))
         .onAppear { draft = model.commandLine(for: server.id) }
-        .onChange(of: isEditing) { editing in
+        .onChange(of: model.commandLine(for: server.id)) { _, next in
+            if !isEditing && draft != next { draft = next }
+        }
+        .onChange(of: isEditing) { _, editing in
             if !editing { commit() }
         }
         .onDisappear(perform: commit)

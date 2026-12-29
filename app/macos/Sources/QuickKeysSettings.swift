@@ -116,3 +116,21 @@ private struct QuickKeyRow: View {
         problem = keys == current ? nil : store.set(keys, for: binding)
     }
 }
+
+extension QuickKeysStore {
+    /// Whether any Quick Keys preference or key sequence differs from its default.
+    var hasCustomizations: Bool {
+        trigger != .control
+            || delay != Self.defaultDelay
+            || !showsHints
+            || !map.overrides.isEmpty
+    }
+
+    /// Return Quick Keys trigger, panel delay, key hints, and custom key sequences to defaults.
+    func resetAll() {
+        trigger = .control
+        delay = Self.defaultDelay
+        showsHints = true
+        resetBindings()
+    }
+}

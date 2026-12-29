@@ -345,6 +345,9 @@ final class WorkspacePreview: NSView {
         if player == nil { shown.play() }
     }
 
+    /// Top clearance below window title bar chrome so preview controls never crowd titlebar icons.
+    static let topControlClearance: CGFloat = 14
+
     private static func present(
         _ content: NSView, from source: NSView, focus: NSView, background: NSColor = .windowBackgroundColor,
         onClose: @escaping () -> Void = {}
@@ -358,15 +361,25 @@ final class WorkspacePreview: NSView {
             child.translatesAutoresizingMaskIntoConstraints = false
             overlay.addSubview(child)
         }
+        let topClearance = overlay.topClearance(for: source.window, in: root)
         NSLayoutConstraint.activate([
             close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -12),
-            close.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 6),
-            content.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 6),
+            close.topAnchor.constraint(equalTo: overlay.topAnchor, constant: topClearance),
+            content.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 10),
             content.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
         overlay.place(in: root, background: background, focus: focus)
+    }
+
+    private func topClearance(for window: NSWindow?, in root: NSView) -> CGFloat {
+        guard let window else { return Self.topControlClearance }
+        let layoutRect = root.convert(window.contentLayoutRect, from: nil)
+        let titlebarOverlap = max(0, root.bounds.maxY - layoutRect.maxY)
+        let safeTop = max(safeAreaInsets.top, window.contentView?.safeAreaInsets.top ?? 0)
+        let extra = max(0, safeTop - titlebarOverlap)
+        return Self.topControlClearance + extra
     }
 
     /// Cover `root`, the window's frame view. Above the content view, never inside it:
@@ -461,14 +474,104 @@ final class TranscriptScrollView: VirtualizedScrollView {
         get { MainActor.assumeIsolated { super.isFindBarVisible } }
         set {
             MainActor.assumeIsolated {
-                if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
+                let wasVisible = super.isFindBarVisible
+                let focusWasInFindBar: Bool = {
+                    guard wasVisible, !newValue, let window else { return false }
+                    if let bar = findBarView, let view = window.firstResponder as? NSView,
+                       view === bar || view.isDescendant(of: bar) {
+                        return true
+                    }
+                    return window.firstResponder === window
+                }()
+                if newValue, !wasVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
                 tile()
                 transcriptDocumentView.isFinding = newValue
+                if focusWasInFindBar, let window,
+                   window.firstResponder === window || window.firstResponder == nil {
+                    window.makeFirstResponder(transcriptDocumentView)
+                }
                 onFindBarChange?(newValue)
             }
         }
     }
+
+    /// Seamless backing strip filling the trailing end of the native AppKit find bar behind
+    /// `findScopeControl` so no background seam shows in Dark or Light mode.
+    private final class FindScopeBackdropView: NSVisualEffectView {
+        private let separatorLayer = CALayer()
+        private let fallbackFillLayer = CALayer()
+        private var usesVisualEffect = true
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            material = .headerView
+            blendingMode = .withinWindow
+            state = .followsWindowActiveState
+            wantsLayer = true
+            fallbackFillLayer.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "backgroundColor": NSNull()]
+            separatorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "backgroundColor": NSNull()]
+            layer?.addSublayer(fallbackFillLayer)
+            layer?.addSublayer(separatorLayer)
+            setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func match(findBar: NSView) {
+            if let effect = Self.visualEffect(in: findBar) {
+                material = effect.material
+                blendingMode = effect.blendingMode
+                state = effect.state
+                usesVisualEffect = true
+            } else {
+                material = .headerView
+                blendingMode = .withinWindow
+                state = .followsWindowActiveState
+                usesVisualEffect = false
+            }
+            updateColors()
+        }
+
+        private static func visualEffect(in view: NSView) -> NSVisualEffectView? {
+            if let effect = view as? NSVisualEffectView { return effect }
+            for subview in view.subviews {
+                if let found = visualEffect(in: subview) { return found }
+            }
+            return nil
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        override func layout() {
+            super.layout()
+            let scale = window?.backingScaleFactor ?? 2
+            let hairline = 1 / max(1, scale)
+            fallbackFillLayer.frame = bounds
+            separatorLayer.frame = CGRect(x: 0, y: max(0, bounds.height - hairline), width: bounds.width, height: hairline)
+        }
+
+        func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                fallbackFillLayer.backgroundColor = usesVisualEffect
+                    ? NSColor.clear.cgColor
+                    : NSColor.windowBackgroundColor.cgColor
+                separatorLayer.backgroundColor = NSColor.separatorColor.cgColor
+            }
+        }
+    }
+
+    private let findScopeBackdrop = FindScopeBackdropView(frame: .zero)
+    /// Exposed for layout verification tests.
+    var findScopeBackdropView: NSView { findScopeBackdrop }
 
     /// What Find looks through, at the end of the finder's own bar.
     private(set) lazy var findScopeControl = FindScopeControl(scope: transcriptDocumentView.findScope) {
@@ -477,23 +580,127 @@ final class TranscriptScrollView: VirtualizedScrollView {
         self?.transcriptDocumentView.findScope = scope
     }
 
+    /// Re-run an active Find query immediately after `findScope` switches (`Conversation` ↔ `Everything`).
+    func refreshFindForScopeChange() {
+        findScopeControl.selectedSegment = FindScope.allCases.firstIndex(of: transcriptDocumentView.findScope) ?? 0
+        guard isFindBarVisible else { return }
+        let query = activeFindQuery()
+        textFinder.cancelFindIndicator()
+        textFinder.noteClientStringWillChange()
+        guard !query.isEmpty else { return }
+
+        let doc = transcriptDocumentView
+        if let sel = doc.textSelection.selection, !sel.isEmpty {
+            if doc.items.indices.contains(sel.lower.itemIndex),
+               doc.findScope.covers(doc.items[sel.lower.itemIndex])
+            {
+                // Collapse to the start of the current match so `.nextMatch` re-selects it
+                // in place instead of jumping forward past it.
+                doc.textSelection.select(TranscriptSelection(anchor: sel.lower, focus: sel.lower))
+            } else {
+                doc.textSelection.select(nil)
+            }
+        }
+
+        if textFinder.isIncrementalSearchingEnabled {
+            textFinder.isIncrementalSearchingEnabled = false
+            textFinder.isIncrementalSearchingEnabled = true
+        }
+
+        if let searchField = findBarSearchField(), searchField.stringValue.isEmpty {
+            searchField.stringValue = query
+        }
+        let findPasteboard = NSPasteboard(name: .find)
+        if findPasteboard.string(forType: .string) != query {
+            findPasteboard.clearContents()
+            findPasteboard.setString(query, forType: .string)
+        }
+
+        if hasInScopeMatch(for: query), textFinder.validateAction(.nextMatch) {
+            textFinder.performAction(.nextMatch)
+        }
+    }
+
+    func syncFindBarSearchStringIfVisible(_ query: String) {
+        guard isFindBarVisible, !query.isEmpty else { return }
+        if let searchField = findBarSearchField() {
+            searchField.stringValue = query
+        }
+        textFinder.cancelFindIndicator()
+        textFinder.noteClientStringWillChange()
+        if textFinder.isIncrementalSearchingEnabled {
+            textFinder.isIncrementalSearchingEnabled = false
+            textFinder.isIncrementalSearchingEnabled = true
+        }
+    }
+
+    private func findBarSearchField() -> NSSearchField? {
+        guard let bar = findBarView else { return nil }
+        return Self.firstSearchField(in: bar)
+    }
+
+    private static func firstSearchField(in view: NSView) -> NSSearchField? {
+        if let field = view as? NSSearchField { return field }
+        for subview in view.subviews {
+            if let found = firstSearchField(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private func activeFindQuery() -> String {
+        if let field = findBarSearchField() {
+            return field.stringValue
+        }
+        return NSPasteboard(name: .find).string(forType: .string) ?? ""
+    }
+
+    private func hasInScopeMatch(for query: String) -> Bool {
+        guard !query.isEmpty else { return false }
+        let doc = transcriptDocumentView
+        for idx in doc.items.indices where doc.findScope.covers(doc.items[idx]) {
+            if doc.plainTextForCopy(at: idx).range(of: query, options: .caseInsensitive) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
     /// AppKit gives its bar the whole width, and shows only a bar that is this view's own
-    /// child: narrow it and use the room.
+    /// child: narrow it and fill the trailing strip behind `findScopeControl` so no seam shows.
     override func tile() {
         super.tile()
         MainActor.assumeIsolated {
             guard isFindBarVisible, let bar = findBarView, bar.superview === self else {
                 if findScopeControl.superview != nil { findScopeControl.removeFromSuperview() }
+                if findScopeBackdrop.superview != nil { findScopeBackdrop.removeFromSuperview() }
                 return
             }
             // The bar needs its field and buttons; in a narrow pane symbols stand for the words.
             findScopeControl.showsWords = bounds.width > 460
             let size = findScopeControl.fittingSize
-            if findScopeControl.superview !== self { addSubview(findScopeControl) }
-            bar.frame.size.width = max(0, bounds.width - size.width - 18)
+            let leadingPad: CGFloat = 6
+            let trailingPad: CGFloat = 10
+            let trailingWidth = size.width + leadingPad + trailingPad
+            if findScopeBackdrop.superview !== self {
+                addSubview(findScopeBackdrop, positioned: .above, relativeTo: bar)
+            }
+            if findScopeControl.superview !== self {
+                addSubview(findScopeControl, positioned: .above, relativeTo: findScopeBackdrop)
+            }
+            bar.frame.size.width = max(0, bounds.width - trailingWidth)
+            findScopeBackdrop.frame = CGRect(
+                x: bar.frame.maxX,
+                y: bar.frame.minY,
+                width: max(0, bounds.width - bar.frame.maxX),
+                height: bar.frame.height)
+            findScopeBackdrop.appearance = appearance
+            findScopeBackdrop.match(findBar: bar)
+            let rowHeight = bar.frame.height <= 40 ? bar.frame.height : 32
             findScopeControl.frame = CGRect(
-                x: bounds.width - size.width - 10, y: bar.frame.minY + ((min(bar.frame.height, 32) - size.height) / 2).rounded(),
-                width: size.width, height: size.height)
+                x: bar.frame.maxX + leadingPad,
+                y: bar.frame.minY + ((rowHeight - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height)
         }
     }
 
@@ -1062,6 +1269,9 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
+        appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        findScopeBackdrop.appearance = appearance
+        findScopeBackdrop.updateColors()
         marks.theme = theme
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
@@ -1129,6 +1339,16 @@ final class TranscriptScrollView: VirtualizedScrollView {
         return !(composerHasSelection?() ?? false)
     }
 
+    /// Whether `⌘E` should load the transcript's selection into Find (either when the transcript
+    /// owns focus, or when focus is in the composer with no composer selection).
+    private func canUseSelectionForFindFromShortcut(firstResponder: NSResponder?) -> Bool {
+        guard transcriptDocumentView.canUseSelectionForFind else { return false }
+        if let view = firstResponder as? NSView, view === self || view.isDescendant(of: self) {
+            return true
+        }
+        return !(composerHasSelection?() ?? false)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !isHiddenOrHasHiddenAncestor, let window, window.isKeyWindow else {
             return super.performKeyEquivalent(with: event)
@@ -1154,14 +1374,17 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 textFinder.performAction(.showFindInterface)
                 return true
             }
-            if chars == "g", isFindBarVisible, textFinder.validateAction(.nextMatch) {
+            if chars == "g", textFinder.validateAction(.nextMatch) {
                 textFinder.performAction(.nextMatch)
+                return true
+            }
+            if chars == "e", canUseSelectionForFindFromShortcut(firstResponder: window.firstResponder) {
+                transcriptDocumentView.selectionForFind(nil)
                 return true
             }
         } else if flags == [.command, .shift],
                   let chars = event.charactersIgnoringModifiers?.lowercased(),
                   chars == "g",
-                  isFindBarVisible,
                   textFinder.validateAction(.previousMatch)
         {
             textFinder.performAction(.previousMatch)

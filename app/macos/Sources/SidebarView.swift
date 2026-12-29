@@ -92,6 +92,9 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             sidebarHeader
+            if !workspace.sessionSearch.isActive {
+                SidebarActiveFilterBar(list: workspace.sidebarList)
+            }
             ContinueFailedOffer(workspace: workspace)
             Group {
                 if workspace.sessionSearch.isActive {
@@ -128,21 +131,116 @@ struct SidebarView: View {
                 .padding(2)
                 .allowsHitTesting(false)
         )
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleFolderDrop(providers)
-        }
-        .onChange(of: isDropTargeted) { workspace.sidebar.isDropTargeted = $0 }
+        .onDrop(
+            of: [.fileURL],
+            delegate: SidebarFolderDropDelegate(
+                isTargeted: $isDropTargeted,
+                onAddFolder: { workspace.addFolder($0) }
+            )
+        )
+        .onChange(of: isDropTargeted) { _, targeted in workspace.sidebar.isDropTargeted = targeted }
         .onDisappear {
             isDropTargeted = false
             workspace.sidebar.isDropTargeted = false
             folderDrag.end()
         }
     }
+}
 
-    private func handleFolderDrop(_ providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
+/// Validates and extracts dropped directory URLs for the sidebar.
+/// Non-directory files are rejected during drop validation so macOS shows the standard
+/// no-drop cursor instead of highlighting the sidebar and silently ignoring the drop.
+enum SidebarFolderDrop {
+    /// Directory paths from `urls`, preserving order and deduplicating.
+    static func directoryPaths(from urls: [URL], fileManager: FileManager = .default) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for url in urls where url.isFileURL {
+            let path = url.standardizedFileURL.path
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            if seen.insert(path).inserted {
+                result.append(path)
+            }
+        }
+        return result
+    }
+
+    /// File URLs exposed synchronously on `pasteboard`.
+    static func fileURLs(on pasteboard: NSPasteboard) -> [URL] {
+        pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+    }
+
+    /// Synchronously extract valid directory paths from `pasteboard`.
+    static func directoryPaths(on pasteboard: NSPasteboard, fileManager: FileManager = .default) -> [String] {
+        directoryPaths(from: fileURLs(on: pasteboard), fileManager: fileManager)
+    }
+
+    /// Returns true only when the drag carries at least one directory.
+    /// When the pasteboard already exposes file URLs (standard Finder / app drags),
+    /// non-directory files are rejected synchronously; if no URLs are readable yet,
+    /// falls back to `UTType.folder` conformance.
+    static func canAccept(
+        pasteboard: NSPasteboard = NSPasteboard(name: .drag),
+        hasFolderProvider: Bool = false,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let urls = fileURLs(on: pasteboard)
+        if !urls.isEmpty {
+            return !directoryPaths(from: urls, fileManager: fileManager).isEmpty
+        }
+        return hasFolderProvider
+    }
+}
+
+@MainActor
+private struct SidebarFolderDropDelegate: DropDelegate {
+    @Binding var isTargeted: Bool
+    let onAddFolder: @MainActor (String) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard info.hasItemsConforming(to: [.fileURL]) else { return false }
+        return SidebarFolderDrop.canAccept(
+            hasFolderProvider: info.hasItemsConforming(to: [.folder])
+        )
+    }
+
+    func dropEntered(info: DropInfo) {
+        isTargeted = validateDrop(info: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let valid = validateDrop(info: info)
+        if isTargeted != valid { isTargeted = valid }
+        return DropProposal(operation: valid ? .copy : .forbidden)
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted = false
+        let pasteboard = NSPasteboard(name: .drag)
+        let pasteboardURLs = SidebarFolderDrop.fileURLs(on: pasteboard)
+        if !pasteboardURLs.isEmpty {
+            let directories = SidebarFolderDrop.directoryPaths(from: pasteboardURLs)
+            guard !directories.isEmpty else { return false }
+            for path in directories {
+                onAddFolder(path)
+            }
+            return true
+        }
+        guard info.hasItemsConforming(to: [.folder]) else { return false }
+        let providers = info.itemProviders(for: [.fileURL])
+        guard !providers.isEmpty else { return false }
+        let addFolder = onAddFolder
+        for provider in providers {
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 let url: URL?
                 if let data = item as? Data {
@@ -153,17 +251,14 @@ struct SidebarView: View {
                     url = nil
                 }
                 guard let url else { return }
-                let path = url.standardizedFileURL.path
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-                    return
-                }
-                DispatchQueue.main.async {
-                    workspace.addFolder(path)
+                Task { @MainActor in
+                    for path in SidebarFolderDrop.directoryPaths(from: [url]) {
+                        addFolder(path)
+                    }
                 }
             }
         }
-        return accepted
+        return true
     }
 }
 
@@ -259,12 +354,16 @@ private struct SidebarSessionList: View, Equatable {
     @AppStorage("PCodeSidebarReadHeight") private var readCustomHeight: Double = 0
     @AppStorage("PCodeSidebarReadLevel") private var readLevel = SidebarReadLevel.belowRunning
     @AppStorage(RunningTray.collapsedKey) private var runningCollapsed = false
+    @AppStorage(SidebarStore.pinnedCollapsedKey) private var pinnedCollapsed = false
+    @AppStorage(SidebarStore.unreadCollapsedKey) private var unreadCollapsed = false
     /// The height of all the list's rows, kept up only while Read is open.
     @State private var listHeight: CGFloat = 0
     @State private var layoutHeight: CGFloat = 0
     /// `RunningFooter.revealedRowKey`, forgotten when another session is selected.
     @State private var revealedRunningKey: String?
     @State private var heightCache = SidebarHeightCache()
+    @State private var keyboardRevealSignal = 0
+    @FocusState private var listFocused: Bool
 
     init(workspace: Workspace, folderDrag: SidebarFolderDragState, spaceEditor: Binding<SpaceDraft?>,
          workTarget: Binding<WorkTarget?>, onEditProjectSettings: @escaping (ProjectGroup) -> Void) {
@@ -354,6 +453,129 @@ private struct SidebarSessionList: View, Equatable {
             guard isOpen else { return }
             if abs(heightCache.height - layoutHeight) > 0.5 { layoutHeight = heightCache.height }
             listHeight = heightCache.list
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($listFocused)
+        .onKeyPress { press in
+            handleKeyPress(press)
+        }
+    }
+
+    private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+              workspace.window?.isKeyWindow == true,
+              !workspace.sessionSearch.isActive,
+              workspace.window?.attachedSheet == nil,
+              !(workspace.window?.firstResponder is NSTextView) else {
+            return .ignored
+        }
+        switch press.key {
+        case .upArrow:
+            return stepSelection(.up) ? .handled : .ignored
+        case .downArrow:
+            return stepSelection(.down) ? .handled : .ignored
+        case .return:
+            guard let pane = workspace.selectedPane else { return .ignored }
+            if press.phase == .down { pane.focusInput() }
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func stepSelection(_ direction: SidebarKeyboardNavigation.Direction) -> Bool {
+        let (visibleKeys, rowsByKey) = visibleNavigationRows()
+        guard !visibleKeys.isEmpty else { return false }
+        let currentKey = list.selectedRowKey
+        guard let nextKey = SidebarKeyboardNavigation.targetKey(
+            direction: direction,
+            from: currentKey,
+            in: visibleKeys
+        ) else { return false }
+        if workspace.peek.isShowing {
+            workspace.peek.dismiss()
+        }
+        if nextKey != currentKey, let targetRow = rowsByKey[nextKey] {
+            let previousSuppress = workspace.suppressNextSelectFocus
+            workspace.suppressNextSelectFocus = true
+            defer { workspace.suppressNextSelectFocus = previousSuppress }
+            workspace.activate(targetRow)
+            keyboardRevealSignal += 1
+            DispatchQueue.main.async {
+                if !workspace.sessionSearch.isActive {
+                    listFocused = true
+                }
+            }
+        }
+        return true
+    }
+
+    private func visibleNavigationRows() -> (keys: [String], rowsByKey: [String: SidebarRow]) {
+        let selectedKey = list.selectedRowKey
+        var rowsByKey: [String: SidebarRow] = [:]
+        if list.unreadFilterOn {
+            let rows = list.unreadFilterRows.map(\.row)
+            for row in rows where rowsByKey[row.key] == nil { rowsByKey[row.key] = row }
+            return (rows.map(\.key), rowsByKey)
+        }
+        switch list.groupMode {
+        case .status, .todo:
+            let sections = list.flatSections()
+            for section in sections {
+                for entry in section.entries where rowsByKey[entry.row.key] == nil {
+                    rowsByKey[entry.row.key] = entry.row
+                }
+            }
+            let readEntries = sections.first { $0.kind == .read }?.entries ?? []
+            let foldedReadKey = list.groupMode == .status && readCollapsed
+                ? list.readMove.peekFoldedRow(of: readEntries, open: selectedKey)?.row.key
+                : nil
+            let visibility = SidebarKeyboardNavigation.FlatVisibility(
+                pinnedCollapsed: pinnedCollapsed,
+                unreadCollapsed: unreadCollapsed,
+                runningCollapsed: runningCollapsed,
+                readCollapsed: readCollapsed,
+                doneCollapsed: doneCollapsed,
+                historyLimit: list.historyLimit,
+                foldedReadKey: foldedReadKey
+            )
+            let keys = SidebarKeyboardNavigation.visibleFlatKeys(
+                sections: sections.map { ($0.kind, $0.entries.map(\.row.key)) },
+                selectedKey: selectedKey,
+                visibility: visibility
+            )
+            return (keys, rowsByKey)
+        case .none:
+            let rows = list.ungroupedRows.map(\.row)
+            for row in rows where rowsByKey[row.key] == nil { rowsByKey[row.key] = row }
+            let keys = SidebarKeyboardNavigation.visibleUngroupedKeys(
+                keys: rows.map(\.key),
+                selectedKey: selectedKey,
+                historyLimit: list.historyLimit
+            )
+            return (keys, rowsByKey)
+        case .project:
+            let collapsed = list.collapsedFolders
+            var folders: [(path: String, rowKeys: [String])] = []
+            for group in list.folderGroups {
+                if collapsed.contains(group.path) {
+                    folders.append((group.path, []))
+                    continue
+                }
+                let items = list.folderDisplayItems(for: group)
+                let rowKeys = items.compactMap { item -> String? in
+                    guard let row = item.rowEntry?.row else { return nil }
+                    if rowsByKey[row.key] == nil { rowsByKey[row.key] = row }
+                    return row.key
+                }
+                folders.append((group.path, rowKeys))
+            }
+            let keys = SidebarKeyboardNavigation.visibleFolderKeys(
+                folders: folders,
+                collapsedFolders: collapsed
+            )
+            return (keys, rowsByKey)
         }
     }
 
@@ -501,11 +723,25 @@ private struct SidebarSessionList: View, Equatable {
                        list.flatSections().contains(where: { section in
                            section.kind == trayKind && section.entries.contains { $0.row.key == key }
                        }) {
-                        trayCollapsed(trayKind).wrappedValue = false
+                        if trayKind == .read {
+                            var state = SidebarReadLevel.TrayState(
+                                level: readLevel,
+                                customHeight: readCustomHeight,
+                                collapsed: readCollapsed
+                            )
+                            state.reopenForReveal()
+                            readCustomHeight = state.customHeight
+                            readCollapsed = state.collapsed
+                        } else {
+                            trayCollapsed(trayKind).wrappedValue = false
+                        }
                     }
                     DispatchQueue.main.async {
                         DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
                     }
+                }
+                .onChange(of: keyboardRevealSignal) { _, _ in
+                    DispatchQueue.main.async { proxy.scrollTo(SidebarScrollTarget.selectedRowID) }
                 }
             }
         }
@@ -540,12 +776,19 @@ private struct SidebarSessionList: View, Equatable {
     private func flatList(now: Date) -> some View {
         let sections = list.flatSections()
         let shown = sections.filter { ![.running, .read, .done].contains($0.kind) } // Those have trays.
-        if shown.isEmpty {
-            Text("All caught up")
+        if let emptyState = SidebarFlatEmptyState.resolve(
+            groupMode: list.groupMode,
+            flatSections: sections,
+            olderCount: list.olderCount
+        ) {
+            Text(emptyState.text)
                 .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 8)
+                .padding(.trailing, 8)
                 .padding(.vertical, 4)
+                .accessibilityLabel(emptyState.text)
         }
         flatSections(shown, now: now)
     }
@@ -592,8 +835,10 @@ private struct SidebarSessionList: View, Equatable {
             count: (tray.first?.liveCount ?? 0) + older,
             unread: tray.reduce(0) { $0 + $1.entries.count { facts.isUnread($0.row) } },
             arrivals: list.readMove.arrivals,
+            arrivedKey: kind == .read ? list.readMove.key : nil,
+            selectedRowKey: list.selectedRowKey,
             hasRunningTray: runningRows != nil,
-            revealSignal: list.revealSelectionSignal,
+            revealSignal: list.revealSelectionSignal + keyboardRevealSignal,
             collapsed: trayCollapsed(kind),
             customHeight: trayHeight(kind),
             containerHeight: layoutHeight,

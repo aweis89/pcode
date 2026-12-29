@@ -394,6 +394,20 @@ enum InspectorFiles {
     ) -> FileViewerMode {
         isDiffAvailable(filter: filter, selectedFileHasDiff: selectedFileHasDiff) ? requested : .source
     }
+
+    /// Foreground opacity for segmented tab count badges (selected uses `Color.primary`,
+    /// unselected uses `Color.secondary` — never `.tertiary`, which nearly vanishes on dark chrome).
+    static func segmentBadgeOpacity(selected: Bool, isDark: Bool) -> Double {
+        if selected {
+            return isDark ? 0.78 : 0.65
+        }
+        return isDark ? 0.90 : 0.78
+    }
+
+    static func segmentBadgeColor(selected: Bool, isDark: Bool) -> Color {
+        let opacity = segmentBadgeOpacity(selected: selected, isDark: isDark)
+        return (selected ? Color.primary : Color.secondary).opacity(opacity)
+    }
 }
 
 // MARK: - Shared controls
@@ -436,13 +450,13 @@ struct InspectorSegments<Value: Hashable>: View {
                             .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                         if let badge = segment.badge {
                             Text(badge)
-                                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(selected ? .secondary : .tertiary)
+                                .font(.system(size: 9.5, weight: selected ? .semibold : .medium).monospacedDigit())
+                                .foregroundStyle(InspectorFiles.segmentBadgeColor(selected: selected, isDark: isDark))
                         }
                     }
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.85))
+                    .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(isDark ? 0.95 : 0.85))
                     .opacity(segment.isEnabled ? 1 : 0.4)
                     .padding(.horizontal, 7.5)
                     .frame(height: 19)

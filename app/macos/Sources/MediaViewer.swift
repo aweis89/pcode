@@ -92,10 +92,17 @@ final class MediaViewer: NSView {
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .white
         title.lineBreakMode = .byTruncatingMiddle
+        title.maximumNumberOfLines = 1
+        title.cell?.truncatesLastVisibleLine = true
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         detail.textColor = .white.withAlphaComponent(0.65)
-        detail.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        detail.lineBreakMode = .byTruncatingTail
+        detail.maximumNumberOfLines = 1
+        detail.cell?.truncatesLastVisibleLine = true
+        detail.setContentCompressionResistancePriority(.init(100), for: .horizontal)
+        detail.setContentHuggingPriority(.init(200), for: .horizontal)
         header.orientation = .horizontal
         header.spacing = 8
         let gap = NSView()
@@ -105,7 +112,14 @@ final class MediaViewer: NSView {
         revealButton.isHidden = true
         sourceButton.isHidden = true
         browserButton.isHidden = true
-        for view in [title, detail, gap, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, sourceButton, browserButton, moreButton, closeButton] {
+        let headerControls: [NSView] = [
+            layoutControl, playSlideshowButton, revealButton, askButton, areaButton,
+            trimButton, sourceButton, browserButton, moreButton, closeButton,
+        ]
+        for control in headerControls {
+            control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        for view in [title, detail, gap] + headerControls {
             header.addArrangedSubview(view)
         }
         askButton.isHidden = ask == nil
@@ -468,6 +482,7 @@ final class MediaViewer: NSView {
     private func showDetail(_ text: String?) {
         let place = files.count > 1 ? "\(index + 1) of \(files.count)" : nil
         detail.stringValue = [text, place].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        needsLayout = true
     }
 
     private func navigate(_ by: Int) {
@@ -545,21 +560,31 @@ final class MediaViewer: NSView {
 
     // MARK: Layout and input
 
+    static let headerTopInset: CGFloat = 16
+    static let headerHeight: CGFloat = 28
     private static let filmstripGap: CGFloat = 12
     private static let filmstripBottomInset: CGFloat = 14
 
+    /// Exposed for layout verification tests.
+    var headerFrame: CGRect { header.frame }
+    var isDetailHidden: Bool { detail.isHidden }
+
     override func layout() {
         super.layout()
-        header.frame = CGRect(x: 16, y: 8, width: max(0, bounds.width - 32), height: 28)
+        let topInset = max(Self.headerTopInset, safeAreaInsets.top + 8)
+        let headerWidth = max(0, bounds.width - 32)
+        header.frame = CGRect(x: 16, y: topInset, width: headerWidth, height: Self.headerHeight)
+        updateHeaderCrowding(forWidth: headerWidth)
+        let stageTop = header.frame.maxY + 10
         let showsNav = !previous.isHidden || !next.isHidden
         let side: CGFloat = showsNav ? 48 : 20
         let showsStrip = filmstrip.map { !$0.isHidden } == true
         let stripH = SlideshowFilmstripView.Style.overlay.height
         let bottomReserve: CGFloat = showsStrip ? (stripH + Self.filmstripGap + Self.filmstripBottomInset) : 20
         var area = CGRect(
-            x: side, y: 44,
+            x: side, y: stageTop,
             width: max(1, bounds.width - side * 2),
-            height: max(1, bounds.height - 44 - bottomReserve))
+            height: max(1, bounds.height - stageTop - bottomReserve))
         placeCaptions(over: &area)
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
@@ -591,6 +616,29 @@ final class MediaViewer: NSView {
     private static let controlsGap: CGFloat = 6
     private static let leastControlsWidth: CGFloat = 440
     private var controlsHeight: CGFloat { trimmer == nil ? MediaPlayerBar.height : 76 }
+
+    /// Prioritize the title and action buttons over the secondary detail caption in narrow widths.
+    private func updateHeaderCrowding(forWidth width: CGFloat) {
+        let controls: [NSView] = [
+            layoutControl, playSlideshowButton, revealButton, askButton, areaButton,
+            trimButton, sourceButton, browserButton, moreButton, closeButton,
+        ].filter { !$0.isHidden }
+        let regularSpacing: CGFloat = 8
+        let compactSpacing: CGFloat = 4
+        let controlsWidth = controls.reduce(CGFloat(0)) { partial, view in
+            let w = view.fittingSize.width
+            return partial + (w > 0 ? w : 28)
+        }
+        let controlGaps = CGFloat(max(0, controls.count - 1)) * regularSpacing
+        let availableForText = max(0, width - controlsWidth - controlGaps - 16)
+        let titleNatural = ceil(title.intrinsicContentSize.width)
+        let detailNatural = detail.stringValue.isEmpty ? 0 : ceil(detail.intrinsicContentSize.width)
+        let minReadableTitle = min(titleNatural, 140)
+        let showsDetail = detailNatural > 0
+            && availableForText >= minReadableTitle + regularSpacing + min(detailNatural, 80)
+        detail.isHidden = !showsDetail
+        header.spacing = availableForText < 180 ? compactSpacing : regularSpacing
+    }
 
     private func stageFrame(in whole: CGRect) -> CGRect {
         let size: CGSize

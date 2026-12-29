@@ -169,12 +169,25 @@ private struct LiveBrowserView: View {
 }
 
 /// What the page asks, over the page it has frozen.
-private struct LiveBrowserDialog: View {
+struct LiveBrowserDialog: View {
     @ObservedObject var browser: LiveBrowser
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let dialog: LiveBrowser.Dialog
-    @State private var text = ""
+    /// Optional hook for tests; production routes through `browser.answerDialog`.
+    var onAnswer: (@MainActor (Bool, String?) -> Void)? = nil
+    @State private var text: String
     @FocusState private var typing: Bool
+
+    init(
+        browser: LiveBrowser,
+        dialog: LiveBrowser.Dialog,
+        onAnswer: (@MainActor (Bool, String?) -> Void)? = nil
+    ) {
+        self.browser = browser
+        self.dialog = dialog
+        self.onAnswer = onAnswer
+        _text = State(initialValue: dialog.suggestion)
+    }
 
     private var leaving: Bool { dialog.kind == "beforeunload" }
 
@@ -199,8 +212,11 @@ private struct LiveBrowserDialog: View {
                 }
                 HStack {
                     Spacer()
-                    if dialog.kind != "alert" { Button(leaving ? "Stay" : "Cancel") { answer(false) } }
-                    Button(leaving ? "Leave" : "OK") { answer(true) }.buttonStyle(.borderedProminent)
+                    if dialog.kind != "alert" {
+                        Button(leaving ? "Stay" : "Cancel") { answer(false) }
+                    }
+                    Button(leaving ? "Leave" : "OK") { answer(true) }
+                        .buttonStyle(.borderedProminent)
                 }
             }
             .font(.callout)
@@ -209,38 +225,150 @@ private struct LiveBrowserDialog: View {
             .background(surfaceColors.background, in: RoundedRectangle(cornerRadius: 10))
             .shadow(radius: 12)
             .padding(16)
+            .background {
+                LiveBrowserDialogKeyMonitor(dialog: dialog, answer: answer)
+            }
         }
         .onAppear {
             text = dialog.suggestion
             // Only from the page: a draft elsewhere keeps the keyboard.
             typing = dialog.kind == "prompt" && browser.surface.window?.firstResponder === browser.surface
         }
+        .onChange(of: dialog) { _, next in
+            text = next.suggestion
+        }
     }
 
     private func answer(_ accept: Bool) {
-        browser.answerDialog(accept, text: dialog.kind == "prompt" ? text : nil)
-        browser.focusPage()
+        let promptText = dialog.kind == "prompt" ? text : nil
+        if let onAnswer {
+            onAnswer(accept, promptText)
+        } else {
+            browser.answerDialog(accept, text: promptText)
+            browser.focusPage()
+        }
     }
 }
 
-private struct LiveBrowserTabs: View {
+/// Scoped Return/Escape monitor for `LiveBrowserDialog`: answers the dialog when focus is
+/// not on an editable text field or another live/terminal surface, so inline dialogs never
+/// steal Return/Escape from the session composer, address bar, source editor, or terminal.
+struct LiveBrowserDialogKeyMonitor: NSViewRepresentable {
+    let dialog: LiveBrowser.Dialog
+    let answer: @MainActor (Bool) -> Void
+
+    static func acceptChoice(
+        for event: NSEvent,
+        in window: NSWindow,
+        firstResponder: NSResponder?,
+        dialogKind: String
+    ) -> Bool? {
+        guard event.window === window,
+              window.attachedSheet == nil,
+              !event.isARepeat,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        else { return nil }
+        if let text = firstResponder as? NSTextInputClient, text.hasMarkedText() { return nil }
+        if firstResponder is NSTextView { return nil }
+        if firstResponder is LiveSurface { return nil }
+        if firstResponder is Ghostty.SurfaceView { return nil }
+        if event.keyCode == 53 { return dialogKind == "alert" }
+        if [36, 76].contains(event.keyCode) { return true }
+        return nil
+    }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.dialog = dialog
+        view.answer = answer
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.dialog = dialog
+        view.answer = answer
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.tearDown()
+    }
+
+    final class MonitorView: NSView {
+        var dialog: LiveBrowser.Dialog?
+        var answer: (@MainActor (Bool) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { install() } else { tearDown() }
+        }
+
+        private func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, let dialog = self.dialog else { return event }
+                if let accept = LiveBrowserDialogKeyMonitor.acceptChoice(
+                    for: event,
+                    in: window,
+                    firstResponder: window.firstResponder,
+                    dialogKind: dialog.kind
+                ) {
+                    self.answer?(accept)
+                    return nil
+                }
+                return event
+            }
+        }
+
+        func tearDown() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+
+struct LiveBrowserTabs: View {
     @ObservedObject var browser: LiveBrowser
+
+    static let minTabWidth: CGFloat = 110
+    static let maxTabWidth: CGFloat = 200
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(browser.listedPages) { page in
-                LiveBrowserTabItem(
-                    page: page, selected: page.id == browser.shownID, agents: page.id == browser.agentPageID,
-                    show: { browser.show(page.id) }, close: { browser.closeTab(page.id) })
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(browser.listedPages) { page in
+                            LiveBrowserTabItem(
+                                page: page, selected: page.id == browser.shownID, agents: page.id == browser.agentPageID,
+                                show: { browser.show(page.id) }, close: { browser.closeTab(page.id) })
+                                .id(page.id)
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+                .onChange(of: browser.shownID, initial: true) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(id)
+                    }
+                }
             }
             LiveStageButton(image: "plus", help: "New tab (⌘T)") { browser.newTab() }
+                .fixedSize()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8)
     }
 }
 
-private struct LiveBrowserTabItem: View {
+struct LiveBrowserTabItem: View {
     let page: LiveBrowser.Page
     let selected: Bool
     let agents: Bool
@@ -256,13 +384,15 @@ private struct LiveBrowserTabItem: View {
             if hovering || selected {
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .fixedSize()
                     .accessibilityLabel("Close \(page.name)")
             } else if agents {
                 Circle().fill(Color.accentColor).frame(width: 6, height: 6)
             }
         }
         .padding(.horizontal, 7)
-        .frame(maxWidth: 200).frame(height: 26)
+        .frame(minWidth: LiveBrowserTabs.minTabWidth, maxWidth: LiveBrowserTabs.maxTabWidth)
+        .frame(height: 26)
         .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(selected ? 0.1 : hovering ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onTapGesture(perform: show)
@@ -392,18 +522,84 @@ private struct LiveBrowserToolbar: View {
     }
 }
 
+/// Tracks the address bar's displayed URL across submitted (pending) CDP navigations,
+/// committed page updates, tab switches, and user edits.
+struct LiveBrowserAddressState: Equatable {
+    struct Pending: Equatable {
+        let tabID: String?
+        let url: String
+    }
+
+    private(set) var pending: Pending?
+
+    /// Resolves submitted text the same way `LiveBrowser.navigate(to:)` does.
+    static func resolvedURL(for input: String) -> String? {
+        LiveBrowserAddress.url(from: input) ?? LiveBrowserAddress.search(for: input)
+    }
+
+    /// Formats a URL for display: full address while editing, trimmed host/path at rest.
+    static func displayURL(_ url: String, editing: Bool) -> String {
+        guard !url.isEmpty else { return "" }
+        if editing { return url }
+        let plain = url.replacing(/^https?:\/\//, with: "")
+        return plain.hasSuffix("/") && plain.dropLast().contains("/") == false ? String(plain.dropLast()) : plain
+    }
+
+    @discardableResult
+    mutating func submit(_ input: String, tabID: String?) -> String? {
+        guard let url = Self.resolvedURL(for: input) else {
+            pending = nil
+            return nil
+        }
+        pending = Pending(tabID: tabID, url: url)
+        return url
+    }
+
+    mutating func clearPending() {
+        pending = nil
+    }
+
+    mutating func pageURLDidChange(from oldURL: String?, to newURL: String?, tabID: String?) {
+        guard let pending else { return }
+        if pending.tabID != tabID {
+            self.pending = nil
+            return
+        }
+        guard let newURL, !newURL.isEmpty else { return }
+        // A brand-new tab announcing `about:blank` before navigation commits shouldn't clear pending.
+        let isBlank = newURL == "about:blank" || newURL.hasPrefix("chrome://newtab")
+        let pendingIsBlank = pending.url == "about:blank" || pending.url.hasPrefix("chrome://newtab")
+        if isBlank && !pendingIsBlank && (oldURL == nil || oldURL?.isEmpty == true) {
+            return
+        }
+        self.pending = nil
+    }
+
+    mutating func tabDidChange(to tabID: String?) {
+        if pending?.tabID != tabID {
+            pending = nil
+        }
+    }
+
+    func shownAddress(page: LiveBrowser.Page?, tabID: String?, editing: Bool) -> String {
+        if let pending, pending.tabID == tabID {
+            return Self.displayURL(pending.url, editing: editing)
+        }
+        guard let page, !page.isBlank else { return "" }
+        return Self.displayURL(page.url, editing: editing)
+    }
+}
+
 private struct LiveBrowserAddressField: View {
     @ObservedObject var browser: LiveBrowser
     @State private var address = ""
+    @State private var addressState = LiveBrowserAddressState()
+    @State private var pendingTask: Task<Void, Never>?
     @FocusState private var editing: Bool
     @State private var leaving = false
 
     private var shownAddress: String {
-        guard let page = browser.shownPage, !page.isBlank else { return "" }
-        // At rest, what tells pages apart; the whole address while editing.
-        if editing { return page.url }
-        let plain = page.url.replacing(/^https?:\/\//, with: "")
-        return plain.hasSuffix("/") && plain.dropLast().contains("/") == false ? String(plain.dropLast()) : plain
+        addressState.shownAddress(page: browser.shownPage, tabID: browser.shownID, editing: editing)
     }
 
     var body: some View {
@@ -417,14 +613,49 @@ private struct LiveBrowserAddressField: View {
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor.opacity(editing ? 0.8 : 0), lineWidth: 1.5) }
             .focused($editing)
             .onSubmit {
-                browser.navigate(to: address)
+                let submitted = address
+                let pendingURL = addressState.submit(submitted, tabID: browser.shownID)
+                browser.navigate(to: submitted)
+                schedulePendingTimeout(for: pendingURL)
                 leave()
             }
-            .onExitCommand { leave() }
+            .onExitCommand {
+                clearPending()
+                leave()
+            }
             .onAppear { address = shownAddress }
-            .onDisappear { browser.editingAddress = false }
-            .onChange(of: browser.shownPage?.url) { if !editing { address = shownAddress } }
-            .onChange(of: browser.shownID) { address = shownAddress }
+            .onDisappear {
+                browser.editingAddress = false
+                pendingTask?.cancel()
+                pendingTask = nil
+            }
+            .onChange(of: address) { _, newValue in
+                if editing, addressState.pending != nil, newValue != shownAddress {
+                    clearPending()
+                }
+            }
+            .onChange(of: browser.shownPage?.url) { oldURL, newURL in
+                addressState.pageURLDidChange(from: oldURL, to: newURL, tabID: browser.shownID)
+                if addressState.pending == nil {
+                    pendingTask?.cancel()
+                    pendingTask = nil
+                }
+                if !editing { address = shownAddress }
+            }
+            .onChange(of: browser.shownID) { _, newID in
+                addressState.tabDidChange(to: newID)
+                if addressState.pending == nil {
+                    pendingTask?.cancel()
+                    pendingTask = nil
+                }
+                address = shownAddress
+            }
+            .onChange(of: browser.status) { _, status in
+                if status != .live {
+                    clearPending()
+                    if !editing { address = shownAddress }
+                }
+            }
             .onChange(of: browser.addressFocusToken, initial: true) { focusIfAsked() }
             .onChange(of: editing) { _, now in
                 browser.editingAddress = now
@@ -437,6 +668,29 @@ private struct LiveBrowserAddressField: View {
                 // Nothing else to do on an empty page, unless the user is busy elsewhere.
                 if blank, browser.surface.window?.firstResponder === browser.surface { editing = true }
             }
+    }
+
+    private func clearPending() {
+        addressState.clearPending()
+        pendingTask?.cancel()
+        pendingTask = nil
+    }
+
+    /// Reverts the optimistic pending URL if CDP navigation silently failed or was aborted
+    /// (for instance, the user chose Stay on a `beforeunload` prompt).
+    private func schedulePendingTimeout(for url: String?) {
+        pendingTask?.cancel()
+        pendingTask = nil
+        guard let url else { return }
+        pendingTask = Task {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            if addressState.pending?.url == url {
+                addressState.clearPending()
+                if !editing { address = shownAddress }
+            }
+            pendingTask = nil
+        }
     }
 
     /// Back to the page, once the field has let go: it would leave the window with nothing.

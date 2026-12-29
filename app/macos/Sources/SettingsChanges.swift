@@ -93,12 +93,21 @@ enum SettingsChanges {
         }
     }
 
+    /// Posted after `reset(_:)` mutates a setting so panes with local `@State` can reload immediately.
+    static let didReset = Notification.Name("PCodeSettingsChangesDidReset")
+
+    /// Treat `.system` as equivalent to `nil` (default) so switching `System → Light → System`
+    /// never appears as a changed setting.
+    static func normalizedWindowAppearance(_ appearance: AppTheme.WindowAppearance?) -> AppTheme.WindowAppearance? {
+        appearance == .system ? nil : appearance
+    }
+
     /// Fires after a setting may have changed, here or in the terminal.
     static let updates: AnyPublisher<Void, Never> = {
         let center = NotificationCenter.default
         let posted = [
             UserDefaults.didChangeNotification, Preferences.didChange, AgentSettings.didChange,
-            NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+            didReset, NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
         ].map { center.publisher(for: $0).map { _ in () }.eraseToAnyPublisher() }
         return Publishers.MergeMany(posted + [
             ProfileStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
@@ -107,6 +116,433 @@ enum SettingsChanges {
         .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
         .eraseToAnyPublisher()
     }()
+
+    /// Reset a single changed setting back to its default. Returns `true` when recognized and applied.
+    @discardableResult
+    static func reset(
+        _ change: SettingsChange,
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        profileStore: ProfileStore? = nil,
+        routing: ImplementationRouting? = nil
+    ) -> Bool {
+        guard let anchor = change.entry.anchor else { return false }
+        let isLive = defaults === UserDefaults.standard
+        let handled = resetGeneral(anchor, defaults: defaults, environment: environment, isLive: isLive)
+            || resetAppearance(anchor, title: change.title, defaults: defaults, isLive: isLive)
+            || resetTranscript(anchor, title: change.title, defaults: defaults, environment: environment, isLive: isLive)
+            || resetEditor(anchor, defaults: defaults, environment: environment)
+            || resetSpeech(anchor, defaults: defaults, isLive: isLive)
+            || resetShortcuts(anchor, defaults: defaults, isLive: isLive)
+            || resetAgents(anchor, title: change.title, defaults: defaults, environment: environment, routing: routing, isLive: isLive)
+            || resetSurroundings(anchor, defaults: defaults, environment: environment, profileStore: profileStore, isLive: isLive)
+            || resetNotifications(anchor, defaults: defaults)
+        if handled && isLive {
+            NotificationCenter.default.post(name: didReset, object: anchor)
+        }
+        return handled
+    }
+
+    private static func resetGeneral(
+        _ anchor: String,
+        defaults: UserDefaults,
+        environment: [String: String],
+        isLive: Bool
+    ) -> Bool {
+        switch anchor {
+        case "general.sandbox":
+            Preferences.set("sandbox", value: nil, environment: environment)
+        case "general.menuBar":
+            if isLive {
+                StatusMenu.isEnabled = true
+            } else {
+                defaults.removeObject(forKey: StatusMenu.enabledKey)
+            }
+        case "general.doneAfter":
+            if isLive {
+                HistoryStore.saveDoneAfterDays(
+                    SessionDone.defaultQuietDays,
+                    open: WorkspaceController.existing?.workspace.resources.sessionHistory)
+            } else {
+                defaults.removeObject(forKey: "PCodeWorkspaceDoneAfterDays")
+            }
+        case "general.doneWhenDelivered":
+            defaults.removeObject(forKey: HistoryStore.doneWhenDeliveredKey)
+        case "general.doneAfterReading":
+            defaults.removeObject(forKey: HistoryStore.doneAfterReadingKey)
+        case "general.conductorModel":
+            Conductor.saveModel("", environment: environment)
+            if isLive {
+                WorkspaceController.existing?.workspace.applyConductorDefaults(model: "")
+            }
+        case "general.conductorEffort":
+            Conductor.saveEffort("default", environment: environment)
+            if isLive {
+                WorkspaceController.existing?.workspace.applyConductorDefaults(effort: "default")
+            }
+        case "general.conductorProfile":
+            Conductor.saveProfileID(Profile.defaultID, environment: environment)
+            if isLive {
+                WorkspaceController.existing?.workspace.setConductorProfile(Profile.defaultID)
+            }
+        case "general.modelAccess":
+            if isLive {
+                ModelAccess.shared.mode = .off
+            } else {
+                defaults.removeObject(forKey: ModelAccess.defaultsKey)
+            }
+        case "general.keepAwake":
+            if isLive {
+                KeepAwake.shared.mode = .whileWorking
+            } else {
+                let keepAC = KeepAwake.savedOnlyOnACPower(defaults)
+                defaults.removeObject(forKey: KeepAwake.modeDefaultsKey)
+                defaults.set(keepAC, forKey: KeepAwake.onlyOnACPowerDefaultsKey)
+            }
+        case "general.keepAwakeOnAC":
+            if isLive {
+                KeepAwake.shared.onlyOnACPower = true
+            } else {
+                defaults.set(true, forKey: KeepAwake.onlyOnACPowerDefaultsKey)
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static func resetAppearance(
+        _ anchor: String,
+        title: String,
+        defaults: UserDefaults,
+        isLive: Bool
+    ) -> Bool {
+        guard anchor.hasPrefix("appearance.") else { return false }
+        let typography = isLive ? Typography.shared : Typography(defaults: defaults, codeFamilyAvailable: true)
+        switch anchor {
+        case "appearance.windowAppearance":
+            typography.windowAppearance = nil
+        case "appearance.darkColors":
+            if title == "Dark background" {
+                typography.darkCanvas = .dark
+            } else {
+                typography.darkPalette = .defaultDark
+            }
+        case "appearance.lightColors":
+            typography.lightPalette = .defaultLight
+        case "appearance.matchesModel":
+            typography.matchesModel = false
+        case "appearance.proseColor":
+            typography.proseColor = .defaultValue
+        case "appearance.style":
+            typography.style = .sansAndMono
+        case "appearance.codeFont":
+            typography.codeFamily = nil
+        case "appearance.proseFont":
+            typography.proseFamily = nil
+        case "appearance.weight":
+            typography.weight = .medium
+        case "appearance.size":
+            typography.size = Typography.defaultSize
+        case "appearance.lineWidth":
+            typography.proseWidth = Typography.defaultProseWidth
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static func resetTranscript(
+        _ anchor: String,
+        title: String,
+        defaults: UserDefaults,
+        environment: [String: String],
+        isLive: Bool
+    ) -> Bool {
+        guard anchor.hasPrefix("transcript.") else { return false }
+        let prefs = isLive ? TranscriptPreferences.shared : TranscriptPreferences(defaults: defaults)
+        let base = TranscriptPreferences(defaults: untouched)
+        if anchor.hasPrefix("transcript.autoExpand.") {
+            let raw = String(anchor.dropFirst("transcript.autoExpand.".count))
+            guard let category = AutoExpand(rawValue: raw) else { return false }
+            if base.autoExpand.contains(category) {
+                prefs.autoExpand.insert(category)
+            } else {
+                prefs.autoExpand.remove(category)
+            }
+            return true
+        }
+        switch anchor {
+        case "transcript.promptStyle":
+            prefs.promptStyle = base.promptStyle
+        case "transcript.activitySpinner":
+            defaults.removeObject(forKey: ActivitySpinnerStyle.defaultsKey)
+        case "transcript.groupTools":
+            prefs.groupTools = base.groupTools
+        case "transcript.foldSummaryFade":
+            prefs.foldSummaryFade = base.foldSummaryFade
+        case "transcript.demoteNotes":
+            prefs.demoteNotes = base.demoteNotes
+        case "transcript.foldFinishedWork":
+            prefs.foldFinishedWork = base.foldFinishedWork
+        case "transcript.foldSections":
+            prefs.foldSections = base.foldSections
+        case "transcript.pace":
+            Preferences.set("paced_scrollback", value: nil, environment: environment)
+        case "transcript.blurRise":
+            prefs.revealBlurRise = base.revealBlurRise
+        case "transcript.accentTint":
+            prefs.revealEdgeTint = base.revealEdgeTint
+        case "transcript.effectOnBlocks":
+            if title == "Effect tuning" {
+                prefs.revealParams = RevealEffectParams()
+            } else {
+                prefs.revealEffectOnBlocks = base.revealEffectOnBlocks
+            }
+        case "transcript.effectEdgeWidth":
+            prefs.revealParams.featherWidth = RevealEffectParams().featherWidth
+        case "transcript.effectBlur":
+            prefs.revealParams.blurRadius = RevealEffectParams().blurRadius
+        case "transcript.effectRise":
+            prefs.revealParams.rise = RevealEffectParams().rise
+        case "transcript.effectTint":
+            prefs.revealParams.tintStrength = RevealEffectParams().tintStrength
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static func resetEditor(
+        _ anchor: String,
+        defaults: UserDefaults,
+        environment: [String: String]
+    ) -> Bool {
+        guard anchor.hasPrefix("editor.") else { return false }
+        let current = ViSettings(preferences: Preferences.load(environment: environment))
+        var updated = current
+        switch anchor {
+        case "editor.keyBindings":
+            updated.enabled = false
+            updated.save(over: current, environment: environment)
+        case "editor.composerStyle":
+            defaults.removeObject(forKey: ComposerStyle.key)
+        case "editor.modelPlacement":
+            defaults.removeObject(forKey: ModelPlacement.key)
+        case "editor.leader":
+            updated.leader = nil
+            updated.save(over: current, environment: environment)
+        case "editor.escape":
+            updated.escapeSequence = nil
+            updated.save(over: current, environment: environment)
+        case "editor.wrappedRows":
+            updated.wrappedRows = true
+            updated.save(over: current, environment: environment)
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static func resetSpeech(
+        _ anchor: String,
+        defaults: UserDefaults,
+        isLive: Bool
+    ) -> Bool {
+        guard anchor.hasPrefix("speech.") else { return false }
+        let prefs = isLive ? SpeechPreferences.shared : SpeechPreferences(defaults: defaults)
+        let hold = isLive ? DictationHoldKeyPreferences.shared : DictationHoldKeyPreferences(defaults: defaults)
+        switch anchor {
+        case "speech.enabled": prefs.enabled = true
+        case "speech.cleanup": prefs.cleanup = true
+        case "speech.waveformStyle": prefs.waveformStyle = .bars
+        case "speech.builtInTerms": prefs.useBuiltInTerms = true
+        case "speech.keepDictations": prefs.keepDictations = false
+        case "speech.holdKey": hold.holdKey = .quickKeys
+        case "speech.holdKeyEverywhere": hold.everywhere = false
+        default: return false
+        }
+        return true
+    }
+
+    private static func resetShortcuts(
+        _ anchor: String,
+        defaults: UserDefaults,
+        isLive: Bool
+    ) -> Bool {
+        guard anchor.hasPrefix("shortcuts.") else { return false }
+        if anchor.hasPrefix("shortcuts.global.") {
+            let id = String(anchor.dropFirst("shortcuts.global.".count))
+            guard let action = GlobalAction.allCases.first(where: { $0.id == id }) else { return false }
+            let globals = isLive ? GlobalHotkeys.shared : GlobalHotkeys(defaults: defaults, live: false)
+            globals.reset(action)
+            return true
+        }
+        if anchor.hasPrefix("shortcuts.quickKeys.") {
+            let setting = String(anchor.dropFirst("shortcuts.quickKeys.".count))
+            let quick = isLive ? QuickKeysStore.shared : QuickKeysStore(defaults: defaults)
+            switch setting {
+            case "trigger": quick.trigger = .control
+            case "delay": quick.delay = QuickKeysStore.defaultDelay
+            case "hints": quick.showsHints = true
+            case "bindings": quick.resetBindings()
+            default: return false
+            }
+            return true
+        }
+        let raw = String(anchor.dropFirst("shortcuts.".count))
+        guard let action = ShortcutAction(rawValue: raw) else { return false }
+        let store = isLive ? ShortcutStore.shared : ShortcutStore(defaults: defaults)
+        store.reset(action)
+        return true
+    }
+
+    private static func resetAgents(
+        _ anchor: String,
+        title: String,
+        defaults: UserDefaults,
+        environment: [String: String],
+        routing: ImplementationRouting?,
+        isLive: Bool
+    ) -> Bool {
+        guard anchor.hasPrefix("agents.") else { return false }
+        switch anchor {
+        case "agents.usage":
+            try? AgentSettings.set(AgentSettings.Key.usage, value: nil, environment: environment)
+        case "agents.workerModels":
+            try? AgentSettings.set(AgentSettings.Key.model, value: nil, environment: environment)
+            try? AgentSettings.set(AgentSettings.Key.workerEffort, value: nil, environment: environment)
+        case "agents.concurrency":
+            try? AgentSettings.set(AgentSettings.Key.maxConcurrent, value: nil, environment: environment)
+        case "agents.tokens":
+            try? AgentSettings.set(AgentSettings.Key.tokenBudget, value: nil, environment: environment)
+        case "agents.advanced.allowed":
+            try? AgentSettings.set(AgentSettings.Key.allowedModels, value: nil, environment: environment)
+        case "agents.advanced.spill":
+            let target = routing ?? (isLive ? ImplementationRouting.shared : nil)
+            guard let target else { return false }
+            if title == "Quota Spill workers" {
+                target.models = ImplementationRouting.preferredWorkers
+            } else if title == "Quota Spill reserve" {
+                target.reserve = ImplementationRouting.defaultReserve
+            } else {
+                target.spillEnabled = false
+            }
+        case "agents.guiSandbox.access":
+            if isLive {
+                GUISandbox.shared.access = .ask
+            } else {
+                defaults.removeObject(forKey: GUISandbox.accessKey)
+                defaults.removeObject(forKey: GUISandbox.legacyEnabledKey)
+            }
+        case "agents.guiSandbox.simulator":
+            if isLive {
+                GUISandbox.shared.allowSimulator = false
+            } else {
+                defaults.removeObject(forKey: GUISandbox.simulatorKey)
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static func resetSurroundings(
+        _ anchor: String,
+        defaults: UserDefaults,
+        environment: [String: String],
+        profileStore: ProfileStore?,
+        isLive: Bool
+    ) -> Bool {
+        if anchor == "memory.saving" {
+            let store = profileStore ?? (isLive ? ProfileStore.shared : nil)
+            guard let store else { return false }
+            for profile in store.profiles {
+                if profile.memorySaving != .standard {
+                    store.setMemorySaving(.standard, for: profile.id)
+                }
+                if !profile.isDefault && profile.ownMemory {
+                    store.setOwnMemory(false, for: profile.id)
+                }
+            }
+            return true
+        }
+        if anchor == "browser.app" {
+            Preferences.set(BrowserChoice.key, value: nil, environment: environment)
+            return true
+        }
+        if anchor.hasPrefix("extensions.") {
+            let raw = String(anchor.dropFirst("extensions.".count))
+            guard let item = AppExtension(rawValue: raw) else { return false }
+            if isLive {
+                ExtensionStore.shared.set(item, added: false)
+            } else if item == .board {
+                Preferences.set(TaskBoardVisibility.key, value: nil, environment: environment)
+            } else {
+                var added = ExtensionStore.decode(defaults.string(forKey: ExtensionStore.key) ?? "", board: false)
+                added.remove(item)
+                defaults.set(ExtensionStore.encode(added), forKey: ExtensionStore.key)
+            }
+            return true
+        }
+        if anchor.hasPrefix("languageServers.") {
+            let id = String(anchor.dropFirst("languageServers.".count))
+            guard LSPRegistry.builtIn.server(id: id) != nil else { return false }
+            let updated = LSPOverrideEdits.reset(id: id, in: LSPConfigStore.loadOverrides(defaults: defaults))
+            LSPConfigStore.saveOverrides(
+                updated, defaults: defaults, notificationCenter: isLive ? .default : NotificationCenter())
+            return true
+        }
+        return false
+    }
+
+    private static func resetNotifications(_ anchor: String, defaults: UserDefaults) -> Bool {
+        guard anchor.hasPrefix("notifications.") else { return false }
+        let legacy = defaults.string(forKey: "PCodeNotificationMode")
+        switch anchor {
+        case "notifications.questionPanel":
+            defaults.removeObject(forKey: NotificationSettings.questionPanelKey)
+        case "notifications.questionPosition":
+            defaults.removeObject(forKey: NotificationSettings.questionsCenteredKey)
+        case "notifications.inApp":
+            defaults.removeObject(forKey: NotificationSettings.inAppKey)
+        case "notifications.native":
+            if legacy == "inAppOnly" {
+                defaults.set(true, forKey: NotificationSettings.nativeKey)
+            } else {
+                defaults.removeObject(forKey: NotificationSettings.nativeKey)
+            }
+        case "notifications.backgroundOnly":
+            if legacy == "always" {
+                defaults.set(true, forKey: NotificationSettings.backgroundOnlyKey)
+            } else {
+                defaults.removeObject(forKey: NotificationSettings.backgroundOnlyKey)
+            }
+        case "notifications.sounds":
+            defaults.removeObject(forKey: NotificationSettings.soundsKey)
+        case "notifications.badge":
+            defaults.removeObject(forKey: NotificationSettings.badgeKey)
+        case "notifications.questions":
+            defaults.removeObject(forKey: NotificationSettings.questionsKey)
+        case "notifications.issues":
+            defaults.removeObject(forKey: NotificationSettings.issuesKey)
+        case "notifications.completions":
+            defaults.removeObject(forKey: NotificationSettings.completionsKey)
+        case "notifications.info":
+            defaults.removeObject(forKey: NotificationSettings.infoKey)
+        case "notifications.position":
+            defaults.removeObject(forKey: NotificationSettings.positionKey)
+        case "notifications.duration":
+            defaults.removeObject(forKey: NotificationSettings.durationKey)
+        case "notifications.previews":
+            defaults.removeObject(forKey: NotificationSettings.previewsKey)
+        case "notifications.groupBySession":
+            defaults.removeObject(forKey: NotificationSettings.groupKey)
+        default:
+            return false
+        }
+        return true
+    }
 
     // MARK: - Collecting
 
@@ -140,6 +576,11 @@ enum SettingsChanges {
         list.add(
             "general.conductorEffort", effort(Conductor.loadEffort(environment: saved.environment)),
             default: effort("default"))
+        let defaultProfileName = saved.profiles.first(where: { $0.id == Profile.defaultID })?.name ?? "Default"
+        let conductorProfileID = Conductor.loadProfileID(environment: saved.environment)
+        let conductorProfileName = saved.profiles.first(where: { $0.id == conductorProfileID })?.name
+            ?? defaultProfileName
+        list.add("general.conductorProfile", conductorProfileName, default: defaultProfileName)
 
         list.add(
             "general.modelAccess", ModelAccess.savedMode(defaults).label, default: ModelAccess.savedMode(untouched).label)
@@ -153,9 +594,15 @@ enum SettingsChanges {
         // Any value will do for the font check: it only decides how text is drawn.
         let now = Typography(defaults: saved.defaults, codeFamilyAvailable: true)
         let base = Typography(defaults: untouched, codeFamilyAvailable: true)
-        list.add("appearance.windowAppearance", now.canvasMode.label, default: base.canvasMode.label)
+        let effectiveAppearance = normalizedWindowAppearance(now.windowAppearance)
+        let canvasMode: Typography.CanvasMode = switch effectiveAppearance {
+        case nil, .system: .system
+        case .light: .light
+        case .dark: Typography.CanvasMode(now.darkCanvas)
+        }
+        list.add("appearance.windowAppearance", canvasMode.label, default: base.canvasMode.label)
         // System picks its dark canvas beside the dark colors.
-        if now.canvasMode == .system {
+        if canvasMode == .system {
             list.add(
                 "appearance.darkColors", Typography.CanvasMode(now.darkCanvas).label,
                 default: Typography.CanvasMode(base.darkCanvas).label, title: "Dark background")
@@ -397,6 +844,7 @@ struct SettingsChangeList: View {
     /// Whether a search is narrowing the list, for the empty text.
     let isSearching: Bool
     @Binding var selection: String?
+    var onReset: ((SettingsChange) -> Void)? = nil
 
     var body: some View {
         List(selection: $selection) {
@@ -410,7 +858,13 @@ struct SettingsChangeList: View {
                 let rows = changes.filter { $0.entry.pane == pane }
                 if !rows.isEmpty {
                     Section(pane.title) {
-                        ForEach(rows) { SettingsChangeRow(change: $0).tag($0.id) }
+                        ForEach(rows) { change in
+                            SettingsChangeRow(
+                                change: change,
+                                onReset: onReset.map { reset in { reset(change) } }
+                            )
+                            .tag(change.id)
+                        }
                     }
                 }
             }
@@ -422,18 +876,35 @@ struct SettingsChangeList: View {
 
 private struct SettingsChangeRow: View {
     let change: SettingsChange
+    let onReset: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(change.title).lineLimit(1)
-            Text("\(change.defaultValue) → \(change.value)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(change.title).lineLimit(1)
+                Text("\(change.defaultValue) → \(change.value)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help("\(change.title): \(change.value). Default: \(change.defaultValue).")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(change.title), \(change.value), default \(change.defaultValue)")
+
+            if let onReset {
+                Button(action: onReset) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("Reset \(change.title)")
+                .accessibilityLabel("Reset \(change.title)")
+            }
         }
         .padding(.vertical, 1)
-        .help("\(change.title): \(change.value). Default: \(change.defaultValue).")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(change.title), \(change.value), default \(change.defaultValue)")
     }
 }

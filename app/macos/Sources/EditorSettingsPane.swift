@@ -18,6 +18,60 @@ struct EditorSettingsPane: View {
         }
     }
 
+    struct ValidationMessage: Equatable {
+        let text: String
+        let isError: Bool
+    }
+
+    static func leaderValidation(choice: LeaderChoice, customLeader: String) -> ValidationMessage? {
+        guard choice == .custom else { return nil }
+        if customLeader.isEmpty {
+            return ValidationMessage(
+                text: "Enter one printable character, such as , or \\. While empty, no leader key is active.",
+                isError: false)
+        }
+        if ViSettings.leader(customLeader) == nil {
+            return ValidationMessage(
+                text: "One printable character, such as , or \\. Until fixed, the previous leader stays active.",
+                isError: true)
+        }
+        return nil
+    }
+
+    static func escapeSequenceValidation(useSequence: Bool, sequence: String) -> ValidationMessage? {
+        guard useSequence else { return nil }
+        if sequence.isEmpty {
+            return ValidationMessage(
+                text: "Enter a sequence such as jj or jk. While empty, only Escape and Ctrl+[ leave insert mode.",
+                isError: false)
+        }
+        if !ViSettings.isValidEscapeSequence(sequence) {
+            return ValidationMessage(
+                text: "Printable characters without spaces (not “escape”), such as jj or jk. Until fixed, the previous sequence stays active.",
+                isError: true)
+        }
+        return nil
+    }
+
+    static func isAtDefaults(
+        saved: ViSettings,
+        enabled: Bool,
+        leaderChoice: LeaderChoice,
+        useSequence: Bool,
+        wrappedRows: Bool,
+        composerStyle: ComposerStyle,
+        placement: ModelPlacement
+    ) -> Bool {
+        let defaults = ViSettings()
+        return saved == defaults
+            && enabled == defaults.enabled
+            && leaderChoice == .off
+            && !useSequence
+            && wrappedRows == defaults.wrappedRows
+            && composerStyle == .classic
+            && placement == .aboveEditor
+    }
+
     @State private var saved = ViSettings.load()
     @State private var enabled = false
     @State private var leaderChoice = LeaderChoice.off
@@ -93,8 +147,8 @@ struct EditorSettingsPane: View {
                         .fixedSize()
                     }
                 } label: {
-                    if leaderChoice == .custom, !customLeader.isEmpty, ViSettings.leader(customLeader) == nil {
-                        SettingLabel("Leader", detail: "One printable character, such as , or \\.", detailColor: .red)
+                    if enabled, let warning = Self.leaderValidation(choice: leaderChoice, customLeader: customLeader) {
+                        SettingLabel("Leader", detail: warning.text, detailColor: warning.isError ? .red : .orange)
                     } else {
                         SettingLabel(
                             "Leader",
@@ -122,10 +176,8 @@ struct EditorSettingsPane: View {
                         .fixedSize()
                     }
                 } label: {
-                    if useSequence, !sequence.isEmpty, !ViSettings.isValidEscapeSequence(sequence) {
-                        SettingLabel(
-                            "Leave insert mode", detail: "Printable characters without spaces, such as jj or jk.",
-                            detailColor: .red)
+                    if enabled, let warning = Self.escapeSequenceValidation(useSequence: useSequence, sequence: sequence) {
+                        SettingLabel("Leave insert mode", detail: warning.text, detailColor: warning.isError ? .red : .orange)
                     } else {
                         SettingLabel(
                             "Leave insert mode",
@@ -145,9 +197,27 @@ struct EditorSettingsPane: View {
                 Text("Vi Mode")
             }
             .disabled(!enabled)
+
+            Section {
+                SettingsResetRow(
+                    title: "Reset editor",
+                    detail: "Return key bindings, composer style and Vi mode settings to their defaults.",
+                    disabled: isAtDefaults
+                ) {
+                    restoreDefaults()
+                }
+            }
         }
         .formStyle(.grouped)
         .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: SettingsChanges.didReset)) { _ in
+            reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Preferences.didChange)) { _ in
+            if focused == nil, ViSettings.load() != saved {
+                reload()
+            }
+        }
         .onChange(of: enabled) { _, _ in save() }
         .onChange(of: leaderChoice) { _, _ in save() }
         .onChange(of: useSequence) { _, _ in save() }
@@ -161,12 +231,18 @@ struct EditorSettingsPane: View {
         saved = ViSettings.load()
         enabled = saved.enabled
         switch saved.leader {
-        case nil: leaderChoice = .off
-        case " ": leaderChoice = .space
-        case let key?: leaderChoice = .custom; customLeader = key
+        case nil:
+            leaderChoice = .off
+            customLeader = ""
+        case " ":
+            leaderChoice = .space
+            customLeader = ""
+        case let key?:
+            leaderChoice = .custom
+            customLeader = key
         }
         useSequence = saved.escapeSequence != nil
-        sequence = saved.escapeSequence ?? sequence
+        sequence = saved.escapeSequence ?? ""
         wrappedRows = saved.wrappedRows
     }
 
@@ -188,6 +264,34 @@ struct EditorSettingsPane: View {
             settings.escapeSequence = sequence
         }
         return settings
+    }
+
+    private var isAtDefaults: Bool {
+        Self.isAtDefaults(
+            saved: saved,
+            enabled: enabled,
+            leaderChoice: leaderChoice,
+            useSequence: useSequence,
+            wrappedRows: wrappedRows,
+            composerStyle: composerStyle,
+            placement: placement)
+    }
+
+    private func restoreDefaults() {
+        let defaults = ViSettings()
+        focused = nil
+        enabled = defaults.enabled
+        leaderChoice = .off
+        customLeader = ""
+        useSequence = false
+        sequence = ""
+        wrappedRows = defaults.wrappedRows
+        composerStyle = .classic
+        placement = .aboveEditor
+        if saved != defaults {
+            defaults.save(over: saved)
+            saved = defaults
+        }
     }
 
     private func save() {

@@ -660,6 +660,55 @@ struct QuickKeysTests {
         #expect(window.firstResponder === board)
     }
 
+    /// Clicking empty lane/board space resigns focus from `Filter cards…` so board keyboard
+    /// shortcuts work again, while clicking inside the filter pill keeps the caret.
+    @MainActor @Test func clickingEmptyBoardSpaceResignsFilterFocus() async throws {
+        let frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        let keyboard = BoardKeyboard()
+        let board = BoardKeyView.KeyView(frame: frame)
+        board.keyboard = keyboard
+        // Filter pill spans x: 20...200 (clear button lives at the trailing edge of the pill).
+        let filterPill = BoardFilterAnchor.AnchorView(frame: NSRect(x: 20, y: 350, width: 180, height: 26))
+        filterPill.keyboard = keyboard
+        let field = NSTextField(frame: NSRect(x: 40, y: 352, width: 130, height: 22))
+        content.addSubview(board)
+        content.addSubview(filterPill)
+        content.addSubview(field)
+
+        #expect(window.makeFirstResponder(field))
+        #expect(field.currentEditor() != nil)
+
+        // Clicks inside the filter field or its surrounding pill (icon/clear button) keep focus.
+        #expect(!BoardKeyboard.shouldResignFilter(
+            forClickAt: NSPoint(x: 100, y: 363), in: board,
+            firstResponder: window.firstResponder, filterView: filterPill))
+        #expect(!BoardKeyboard.shouldResignFilter(
+            forClickAt: NSPoint(x: 190, y: 363), in: board,
+            firstResponder: window.firstResponder, filterView: filterPill))
+
+        // A click outside the Board itself does not trigger board filter resignation.
+        #expect(!BoardKeyboard.shouldResignFilter(
+            forClickAt: NSPoint(x: 550, y: 200), in: board,
+            firstResponder: window.firstResponder, filterView: filterPill))
+
+        // A click in empty lane/board space resigns filter focus back to the Board.
+        #expect(BoardKeyboard.shouldResignFilter(
+            forClickAt: NSPoint(x: 250, y: 150), in: board,
+            firstResponder: window.firstResponder, filterView: filterPill))
+        keyboard.takeFocus()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(window.firstResponder === board)
+
+        // Once the Board already holds focus, clicking empty space is a no-op.
+        #expect(!BoardKeyboard.shouldResignFilter(
+            forClickAt: NSPoint(x: 250, y: 150), in: board,
+            firstResponder: window.firstResponder, filterView: filterPill))
+    }
+
     @Test func lettersNeverRepeat() {
         // Typed straight after a command, the same letter has to reach the composer.
         for binding in Map.defaults where binding.command.repeats {
