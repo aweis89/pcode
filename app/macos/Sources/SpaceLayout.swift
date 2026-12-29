@@ -260,7 +260,7 @@ extension Workspace {
                 fallback: tabs().first { $0 != .sessions } ?? .terminal)
             // The one it was last beside may have been removed since.
             if !tabs().contains(partner) {
-                guard let other = tabs().first(where: { $0 != spaceLayout.focused }) else { return AlertSound.play() }
+                guard let other = tabs().first(where: { $0 != spaceLayout.focused }) else { return NSSound.beep() }
                 partner = other
             }
             splitWith(partner, onLeft: spaceLayout.reopenOnLeft)

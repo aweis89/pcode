@@ -500,7 +500,7 @@ struct ProjectLauncher: View {
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
               ExternalEditor.openDirectory(path: path)
         else {
-            AlertSound.play()
+            NSSound.beep()
             return
         }
         if mode == .overlay {
@@ -625,7 +625,7 @@ struct ProjectLauncher: View {
             if items.indices.contains(idx) {
                 openCandidateInEditor(items[idx])
             } else {
-                AlertSound.play()
+                NSSound.beep()
             }
             return nil
         }

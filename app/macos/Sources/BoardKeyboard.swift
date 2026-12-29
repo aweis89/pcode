@@ -113,14 +113,14 @@ extension Workspace {
     /// Select the first card waiting in `column`.
     func selectBoardLane(_ column: TaskColumn) {
         let lanes = Self.boardLanes(shownBoardColumns)
-        guard let id = lanes.first(where: { $0.column == column })?.cards.first else { return AlertSound.play() }
+        guard let id = lanes.first(where: { $0.column == column })?.cards.first else { return NSSound.beep() }
         boardKeyboard.select(id, in: lanes)
         boardKeyboard.takeFocus()
     }
 
     /// What a click on the card does: open its session, or the task's details.
     func openSelectedBoardCard() {
-        guard let card = selectedBoardCard else { return AlertSound.play() }
+        guard let card = selectedBoardCard else { return NSSound.beep() }
         activateBoardCard(card, projectPath: effectiveBoardProjectPath)
     }
 
@@ -143,7 +143,7 @@ extension Workspace {
     /// Step to the next project's board, in sidebar order.
     func stepBoardProject(_ offset: Int) {
         let paths = sidebarList.projectGroups.map { Paths.normalize($0.path) }
-        guard paths.count > 1 else { return AlertSound.play() }
+        guard paths.count > 1 else { return NSSound.beep() }
         let index = paths.firstIndex(of: effectiveBoardProjectPath) ?? 0
         openBoard(for: paths[(index + offset + paths.count) % paths.count])
     }

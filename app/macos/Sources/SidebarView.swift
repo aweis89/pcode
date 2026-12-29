@@ -765,7 +765,7 @@ private struct SidebarSessionList: View, Equatable {
     @ViewBuilder private func openMenu(_ pane: SessionPane) -> some View {
         if pane.id != workspace.selected {
             Button {
-                if !workspace.peekSession(pane) { AlertSound.play() }
+                if !workspace.peekSession(pane) { NSSound.beep() }
             } label: {
                 Label("Peek", systemImage: "eye")
             }

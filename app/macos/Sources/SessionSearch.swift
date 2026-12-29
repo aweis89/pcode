@@ -1091,7 +1091,7 @@ struct SessionSearchPanel: View {
             if let selected { open(selected, workspace: workspace, search: search, alongside: action == .alongside) }
         case .peek:
             search.cancelPreview()
-            if !peek(selected, workspace: workspace, search: search) { AlertSound.play() }
+            if !peek(selected, workspace: workspace, search: search) { NSSound.beep() }
         }
         return nil
     }

@@ -6,7 +6,7 @@ extension Workspace {
     func confirmMarkAllDone() {
         let facts = rowFacts
         let rows = sidebarList.rowsToMarkDone
-        guard !rows.isEmpty, let window = alertWindow else { return AlertSound.play() }
+        guard !rows.isEmpty, let window = alertWindow else { return NSSound.beep() }
         let asked = Dictionary(
             rows.map { ($0.key, facts.responseDate(for: $0)) }, uniquingKeysWith: { first, _ in first })
         let unread = rows.count { facts.isUnread($0) }

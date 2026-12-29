@@ -62,7 +62,7 @@ final class Drawer: NSObject, ObservableObject {
         openExternal: @escaping (_ path: String, _ line: Int?) -> Bool = { path, line in
             ExternalEditor.open(path: path, line: line)
         },
-        beep: @escaping () -> Void = { AlertSound.play() }
+        beep: @escaping () -> Void = { NSSound.beep() }
     ) -> ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
         guard isSessionPane else { return nil }
         return { path, startLine, endLine in

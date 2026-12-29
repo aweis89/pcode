@@ -372,7 +372,7 @@ struct InspectorFilesTabView: View {
                 ) {
                     // Its View Source comes back to this editor.
                     if !WebPage.show(URL(fileURLWithPath: buffer.path), from: WebPage.frontView, source: {}) {
-                        AlertSound.play()
+                        NSSound.beep()
                     }
                 }
             }

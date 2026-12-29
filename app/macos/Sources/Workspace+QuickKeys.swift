@@ -247,7 +247,7 @@ extension Workspace {
         case .clickByLetter: QuickKeys.shared.startClicking(in: self)
         case .previousPrompt: stepPrompt(-1)
         case .nextPrompt: stepPrompt(1)
-        case .foldWork: if quickTranscript?.toggleWorkInView() != true { AlertSound.play() }
+        case .foldWork: if quickTranscript?.toggleWorkInView() != true { NSSound.beep() }
         case .openFork: selectedPane?.composer.backgroundFork?.open()
         case .mainAgent: selectedPane?.showActiveAgent(ActiveAgents.mainID)
 
@@ -306,7 +306,7 @@ extension Workspace {
         if let pane = panes.first(where: { $0.id == previous.paneID }) {
             select(pane)
         } else if previous.sessionID.flatMap({ openSessionByID($0) }) == nil {
-            AlertSound.play()
+            NSSound.beep()
         }
     }
 
@@ -334,7 +334,7 @@ extension Workspace {
         guard let key = Unread.neighbour(
             in: sidebarList.rows.map(\.key), unread: Set(waiting.map(\.key)),
             current: sidebarList.selectedRowKey, forward: true),
-            let row = waiting.first(where: { $0.key == key }) else { return AlertSound.play() }
+            let row = waiting.first(where: { $0.key == key }) else { return NSSound.beep() }
         choose(row)
     }
 
@@ -353,7 +353,7 @@ extension Workspace {
     }
 
     private func stepPrompt(_ offset: Int) {
-        if quickTranscript?.stepPrompt(offset) != true { AlertSound.play() }
+        if quickTranscript?.stepPrompt(offset) != true { NSSound.beep() }
     }
 
     func stepSession(_ offset: Int) {
