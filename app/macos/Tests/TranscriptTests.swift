@@ -3406,7 +3406,7 @@ struct TranscriptTests {
         let url = try #require(URL(string: "https://example.com"))
         let menu = doc.menus.contextMenu(
             for: .init(link: url), textResponder: doc)
-        // To the end: items don't keep their targets, and macOS 27.0 crashes on one that is gone.
+        // Items don't keep their targets.
         defer { withExtendedLifetime(doc) {} }
         // What AppKit does as a menu opens: ask each item's target whether it applies.
         menu.update()

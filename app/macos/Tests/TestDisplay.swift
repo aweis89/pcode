@@ -195,6 +195,7 @@ extension NSWindow {
 final class TestBundle: NSObject {
     override init() {
         super.init()
+        CrashTrace.install()
         MainActor.assumeIsolated { TestDisplay.install() }
     }
 }

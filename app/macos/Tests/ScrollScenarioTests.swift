@@ -71,7 +71,7 @@ struct ScrollScenarioTests {
             window.contentView = content
             content.addSubview(scrollView)
             scrollView.layoutSubtreeIfNeeded()
-            doc.following.clock = { [unowned self] in now }
+            doc.following.clock = { [weak self] in self?.now ?? 0 }
             observe()
         }
 
@@ -80,36 +80,44 @@ struct ScrollScenarioTests {
             window.contentView = nil
         }
 
+        /// Weakly: a transcript can outlive its test, and it still answers a change of the
+        /// settings that a later test makes.
         private func observe() {
             let center = NotificationCenter.default
             observers.append(center.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
-            ) { [unowned self] _ in
-                MainActor.assumeIsolated { event("y" + Self.text(clip.bounds.origin.y)) }
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    event("y" + Self.text(clip.bounds.origin.y))
+                }
             })
             doc.postsFrameChangedNotifications = true
             observers.append(center.addObserver(
                 forName: NSView.frameDidChangeNotification, object: doc, queue: nil
-            ) { [unowned self] _ in
-                MainActor.assumeIsolated { event("h" + Self.text(doc.frame.height)) }
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    event("h" + Self.text(doc.frame.height))
+                }
             })
             let showsPill = doc.onJumpToBottomVisibilityChanged
-            doc.onJumpToBottomVisibilityChanged = { [unowned self] visible in
-                event(visible ? "pill+" : "pill-")
+            doc.onJumpToBottomVisibilityChanged = { [weak self] visible in
+                self?.event(visible ? "pill+" : "pill-")
                 showsPill?(visible)
             }
             let showsGlide = doc.onSmoothGlideActiveChanged
-            doc.onSmoothGlideActiveChanged = { [unowned self] active in
-                event(active ? "glide+" : "glide-")
+            doc.onSmoothGlideActiveChanged = { [weak self] active in
+                self?.event(active ? "glide+" : "glide-")
                 showsGlide?(active)
             }
             let showsReturn = doc.onReturnToPreviousVisibilityChanged
-            doc.onReturnToPreviousVisibilityChanged = { [unowned self] visible in
-                event(visible ? "return+" : "return-")
+            doc.onReturnToPreviousVisibilityChanged = { [weak self] visible in
+                self?.event(visible ? "return+" : "return-")
                 showsReturn?(visible)
             }
-            doc.onVisibleTurnChanged = { [unowned self] in event("turn:\($0 ?? "nil")") }
-            doc.onContentHeightChange = { [unowned self] in event("c" + Self.text($0)) }
+            doc.onVisibleTurnChanged = { [weak self] in self?.event("turn:\($0 ?? "nil")") }
+            doc.onContentHeightChange = { [weak self] in self?.event("c" + Self.text($0)) }
         }
 
         private func event(_ text: String) {
