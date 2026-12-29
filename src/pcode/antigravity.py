@@ -322,14 +322,23 @@ def _remember_models(result: dict, system: str = SYSTEM) -> None:
     remember_model_names(_offered(result), system)
 
 
-def remember_model_names(names: list[str], system: str = SYSTEM) -> None:
-    """Cache the model IDs an agent offers, for `cached_models`."""
-    if not names or list(cached_models(system)) == names:
+def models_listed_at(system: str = SYSTEM) -> float:
+    """When the CLI itself last listed the cached models; 0 if a session has since
+    offered others, so that the list is asked for again."""
+    listed = _read_models_cache(system).get("listed_at")
+    return listed if isinstance(listed, (int, float)) else 0.0
+
+
+def remember_model_names(names: list[str], system: str = SYSTEM, *, listed: bool = False) -> None:
+    """Cache the model IDs an agent offers, for `cached_models`. `listed` when they are
+    from its CLI's own list rather than a session."""
+    if not names or (not listed and list(cached_models(system)) == names):
         return
     path = models_cache(system)
     with _locked(path):
         stored = _read_json(path, dict)
         stored["models"] = names
+        stored["listed_at"] = time.time() if listed else 0
         _write_json(path, stored)
 
 

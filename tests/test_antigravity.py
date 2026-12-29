@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestParameters
 
-from pcode import antigravity, antigravity_tools
+from pcode import account_models, antigravity, antigravity_tools
 from pcode.antigravity import AcpError, AcpModel, cached_models, replay_text
 from pcode.claude_sdk.workspace import CWD_SETTING
 
@@ -123,7 +123,7 @@ def test_one_turn_maps_text_thinking_tools_and_usage(fake_agy, tmp_path):
     }
     # pcode's own tools are never offered: the agent loop ends after one request.
     assert len(prompts(fake_agy)) == 1
-    assert cached_models() == ("fake-neon", "fake-flash", "fake-fixed")
+    assert cached_models() == OFFERED
 
 
 def test_follow_up_continues_the_session_and_a_new_model_resumes_it(fake_agy, tmp_path):
@@ -4958,6 +4958,43 @@ def test_stale_list_models_cache_is_ignored(monkeypatch, tmp_path):
     cache.write_text('["gemini-4-neon-high", "gemini-4-neon-low"]')
     assert cached_models() == ()
     assert model_catalog({"antigravity"}) == ["antigravity:gemini-4-neon"]
+
+
+# Before the suite stubs it out.
+FETCH_MODELS = account_models.fetch
+OFFERED = ("fake-neon", "fake-flash", "fake-fixed", "fake-lead-neon")
+
+
+@pytest.fixture
+def lists_models(monkeypatch):
+    monkeypatch.setattr(account_models, "fetch", FETCH_MODELS)
+    monkeypatch.setattr(account_models, "_retry_at", {})
+
+
+def test_the_cli_lists_the_models_a_session_takes_before_there_is_one(fake_agy, lists_models):
+    account_models.refresh({"antigravity"})
+    assert cached_models() == OFFERED
+    assert not fake_agy("session/new")
+
+
+def test_a_signed_out_cli_keeps_the_models_known(fake_agy, lists_models, monkeypatch):
+    antigravity.remember_model_names(["fake-neon"])
+    monkeypatch.setenv("FAKE_AGY_SIGNED_OUT", "1")
+    account_models.refresh({"antigravity"})
+    assert cached_models() == ("fake-neon",)
+
+
+def test_a_list_a_session_contradicts_is_asked_for_again(fake_agy, lists_models, monkeypatch):
+    account_models.refresh({"antigravity"})
+    antigravity.remember_model_names(["something-else"])
+    monkeypatch.setattr(account_models, "_retry_at", {})
+    account_models.refresh({"antigravity"})
+    assert cached_models() == OFFERED
+    # Agreeing with it, a session leaves it as fresh as it was.
+    antigravity.remember_model_names(list(OFFERED))
+    monkeypatch.setattr(account_models, "_retry_at", {})
+    account_models.refresh({"antigravity"})
+    assert sum(entry.get("argv") == ["models"] for entry in fake_agy()) == 2
 
 
 def test_antigravity_tool_started_emits_while_tool_is_still_running(

@@ -265,6 +265,14 @@ def list_models() -> list[dict]:
     return found
 
 
+def refresh_models() -> None:
+    """Ask the CLIs that know their account's models for them, unless asked lately."""
+    from pcode import account_models
+    from pcode.models import active_providers
+
+    account_models.refresh(active_providers(None))
+
+
 def _saved_state(found: Found) -> tuple[bool, int, str]:
     """Whether a session with no host works in a terminal, and what changes as it does."""
     from pcode.sessions import is_open
@@ -617,10 +625,15 @@ class _Connection:
 
         try:
             models = await asyncio.to_thread(list_models)
+            await self.send(type="models", models=models, efforts=EFFORTS)
+            # Asking the CLIs can take seconds, so what was known shows meanwhile.
+            await asyncio.to_thread(refresh_models)
+            if (now := await asyncio.to_thread(list_models)) != models:
+                await self.send(type="models", models=now, efforts=EFFORTS)
+        except ConnectionClosed:
+            raise
         except Exception:
-            logger.exception("Could not list the models")
-            return  # Sessions keep the one they have.
-        await self.send(type="models", models=models, efforts=EFFORTS)
+            logger.exception("Could not list the models")  # Sessions keep the one they have.
 
     async def _receive_file(self, message: dict) -> None:
         file, error = "", ""
