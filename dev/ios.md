@@ -145,7 +145,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **Both apps use `MarkdownSettler` and `RevealQueue`** (`app/shared/Streaming`). The phone's
   parser marks safe blank lines; a list can continue across one. `TextReveal` moves a mask over
   newly appended prose, not the text itself. A replacement or final row shows immediately.
-- **It scrolls along only from the end.** A finished answer opens at its first line.
+- **It scrolls along only from the end.** An answer is read from the "Worked"
+  line above it (`TranscriptItem.reading`): a finished one opens there, and one coming in stops
+  following there, once, instead of running off the top. Latest goes on past it.
   When rows must go (`Transcript.trim`), old steps go before anything that was said.
 - **It observes, it does not attach.** An attached terminal marks the session
   seen, and approvals go to the terminal attached last, falling back only when

@@ -3,9 +3,18 @@ import SwiftUI
 struct TranscriptView: View {
     /// How near the end still counts as reading along.
     private static let nearEnd: CGFloat = 48
+    private nonisolated static let content = "content"
 
     private struct Extent: Equatable {
         var offset, text, room, left: CGFloat
+        /// Where the part no bar covers begins, in the content.
+        var top: CGFloat
+    }
+
+    /// How far down the content an item begins.
+    private struct Mark: Equatable {
+        var id: String
+        var y: CGFloat
     }
 
     /// How much is below what shows. The visible part runs on under the bars.
@@ -32,6 +41,12 @@ struct TranscriptView: View {
     /// The reader's finger moved it, and it has not come to rest.
     @State private var isScrolling = false
     @State private var hasLanded = false
+    /// Where the last answer is read from (`TranscriptItem.Reading.start`).
+    @State private var start: Mark?
+    /// The answer that following has stopped at or been sent past. Each stops it once.
+    @State private var passed: String?
+    /// The answer the view rests at since following stopped there, until the reader moves it.
+    @State private var held: String?
     @State private var lastResize: ContinuousClock.Instant?
 
     private var transcript: Transcript? {
@@ -42,6 +57,7 @@ struct TranscriptView: View {
         let items = TranscriptItem.items(
             transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
             isWaiting: transcript?.queued.isEmpty == false)
+        let reading = TranscriptItem.reading(of: items)
         ScrollView {
             // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
             // most to begin with, and most of those fold into a line per turn.
@@ -80,6 +96,12 @@ struct TranscriptView: View {
                             }
                         })
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
+                        .onGeometryChange(for: Mark?.self) { geometry in
+                            item.id == reading?.start
+                                ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
+                        } action: { mark in
+                            if let mark { start = mark }
+                        }
                 }
                 ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
                     VStack(alignment: .trailing, spacing: 4) {
@@ -104,6 +126,7 @@ struct TranscriptView: View {
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+            .coordinateSpace(.named(Self.content))
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -118,11 +141,16 @@ struct TranscriptView: View {
         .onScrollGeometryChange(for: Extent.self) { geometry in
             Extent(
                 offset: geometry.contentOffset.y, text: geometry.contentSize.height,
-                room: geometry.containerSize.height, left: Self.left(geometry))
+                room: geometry.containerSize.height, left: Self.left(geometry),
+                top: geometry.visibleRect.minY + geometry.contentInsets.top)
         } action: { old, new in
             if new.room != old.room { lastResize = .now }
+            // A tap on the status bar: stopping only ever moved it down.
+            if held != nil, let start, new.offset < old.offset, new.top < start.y - Self.nearEnd { held = nil }
             guard isFollowing, hasLanded else { return }
-            if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
+            if new.text > old.text, let reading, stops(at: reading, in: new) {
+                stop(at: reading)
+            } else if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
                 // Follow incoming lines at the reveal's pace, not in network-sized jumps.
                 withAnimation(.linear(duration: RevealQueue.openCatchUpSeconds)) {
                     position.scrollTo(edge: .bottom)
@@ -142,6 +170,7 @@ struct TranscriptView: View {
             switch phase {
             case .tracking, .interacting:
                 isFollowing = false
+                held = nil
                 isScrolling = true
             case .idle:
                 // Not after a jump of our own: the text may have grown past it.
@@ -152,6 +181,10 @@ struct TranscriptView: View {
         }
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             if isLoaded, !hasLanded { land(on: items) }
+        }
+        .onChange(of: items.map(\.id)) { _, ids in
+            // It was progress after all and is folded away: go on with the work.
+            if let held, !ids.contains(held) { followToEnd() }
         }
         .overlay {
             if let transcript, transcript.rows.isEmpty, transcript.ended == nil {
@@ -296,14 +329,36 @@ struct TranscriptView: View {
         .padding(.top, 8)
     }
 
-    /// Where to start reading: a finished answer's first line, else what is happening now.
+    /// Whether going on to the end would take the start of the answer off the top. Not when
+    /// it is off already: the reader chose to be past it.
+    private func stops(at reading: TranscriptItem.Reading, in extent: Extent) -> Bool {
+        guard reading.answer != passed, let start, start.id == reading.start else { return false }
+        return extent.top <= start.y && extent.top + extent.left > start.y
+    }
+
+    private func stop(at reading: TranscriptItem.Reading) {
+        isFollowing = false
+        passed = reading.answer
+        held = reading.answer
+        withAnimation(reduceMotion ? nil : .linear(duration: RevealQueue.openCatchUpSeconds)) {
+            position.scrollTo(id: reading.start, anchor: .top)
+        }
+        Task {
+            // A scroll to the end already under way can carry on a line or two past it.
+            try? await Task.sleep(for: .seconds(RevealQueue.openCatchUpSeconds + 0.1))
+            if held == reading.answer { position.scrollTo(id: reading.start, anchor: .top) }
+        }
+    }
+
+    /// Where to start reading: a finished answer, under its line of work, else what is
+    /// happening now.
     private func land(on items: [TranscriptItem]) {
         Task {
             // Once it is laid out: scrolling to what has no place yet does nothing.
             try? await Task.sleep(for: .milliseconds(50))
-            if transcript?.isWorking != true, case .answer(let answer) = items.last {
+            if transcript?.isWorking != true, let reading = TranscriptItem.reading(of: items) {
                 isFollowing = false
-                position.scrollTo(id: answer.id, anchor: .top)
+                position.scrollTo(id: reading.start, anchor: .top)
             } else {
                 position.scrollTo(edge: .bottom)
             }
@@ -315,6 +370,7 @@ struct TranscriptView: View {
 
     private func followToEnd() {
         isFollowing = true
+        held = nil
         withAnimation { position.scrollTo(edge: .bottom) }
     }
 

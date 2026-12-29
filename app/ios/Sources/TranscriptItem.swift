@@ -84,6 +84,25 @@ enum TranscriptItem: Identifiable, Equatable {
         }
     }
 
+    /// The answer the conversation ends in, and the item to start reading it at: the line of
+    /// work above it, which says how long it took, or the answer itself when there is none.
+    struct Reading: Equatable {
+        let answer: String
+        let start: String
+    }
+
+    static func reading(of items: [TranscriptItem]) -> Reading? {
+        // A passing note after it is not news, as in `items`.
+        let last = items.lastIndex { item in
+            if case .note(let row) = item { row.state != "done" } else { true }
+        }
+        guard let last, case .answer(let answer) = items[last] else { return nil }
+        if last > 0, case .work(let work) = items[last - 1] {
+            return Reading(answer: answer.id, start: work.id)
+        }
+        return Reading(answer: answer.id, start: answer.id)
+    }
+
     /// The rows with each turn's work folded together. `isWaiting` when a message is still
     /// to be taken: what is thought about it comes after it, so nothing is shown yet.
     static func items(_ rows: [Row], isWorking: Bool, isWaiting: Bool = false) -> [TranscriptItem] {

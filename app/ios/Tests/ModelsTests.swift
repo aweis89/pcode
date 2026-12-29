@@ -225,6 +225,24 @@ struct ModelsTests {
         #expect(live.map(\.id) == ["ask", "text", "note"])
     }
 
+    @Test func anAnswerIsReadFromTheLineOfWorkAboveIt() {
+        func reading(_ rows: [Row], isWorking: Bool = false) -> TranscriptItem.Reading? {
+            TranscriptItem.reading(of: TranscriptItem.items(rows, isWorking: isWorking))
+        }
+        let worked = [row("ask", "prompt"), row("a", "tool", state: "done")]
+        let done = row("done", "answer", final: true)
+        #expect(reading(worked + [done]) == .init(answer: "done", start: "work after ask"))
+        // The same place while it is still coming in.
+        let coming = row("done", "answer", state: "running", final: false)
+        #expect(reading(worked + [coming], isWorking: true) == .init(answer: "done", start: "work after ask"))
+        #expect(reading([row("ask", "prompt"), done]) == .init(answer: "done", start: "done"))
+        #expect(reading(worked, isWorking: true) == nil)
+        // A passing note is not news; a failure is.
+        let passing = [row("ask", "prompt"), coming, row("note", "note", state: "done")]
+        #expect(reading(passing, isWorking: true) == .init(answer: "done", start: "done"))
+        #expect(reading(worked + [done, row("broke", "note", state: "failed")]) == nil)
+    }
+
     @Test func failuresAndLoneNotesAreNotFoldedAway() {
         let items = TranscriptItem.items([
             row("ask", "prompt"), row("note", "note", state: "done"), row("ask 2", "prompt"),
