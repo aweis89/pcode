@@ -3,7 +3,8 @@
 An answer names a picture, a clip or a page by its path, which a phone can't open. So each
 finished answer says what its files are (`media`), and the phone asks for them in pieces.
 
-A phone only gets what an answer of the session it has open shows (`AnswerFiles`), and
+A phone only gets files shown in answers or Pcode's own pictures pasted into prompts
+of the session it has open (`AnswerFiles`), and
 only files of the kinds an answer can show, judged by their real name once links are
 followed. It can already do more than that, by sending a message; this keeps a
 mistake here from turning into a way to read any file.
@@ -151,6 +152,13 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
         if not path.is_absolute():
             raise FileRefused("pcode can't tell where this file is.", is_final=True)
         real = path.resolve(strict=True)
+        # A saved paste must still be the file itself, not a link to another picture.
+        if (
+            path.name.startswith("paste-")
+            and path.parent.name == "pastes"
+            and real != path.parent.resolve() / path.name
+        ):
+            raise FileRefused("This picture is no longer on your Mac.", is_final=True)
     except OSError, RuntimeError, ValueError:
         raise FileRefused("This file is no longer on your Mac.") from None
     # The real one: a link called a.png can lead to anything.
@@ -206,7 +214,7 @@ def describe(name: str) -> dict:
 
 
 class AnswerFiles:
-    """What the answers of the session a phone has open show."""
+    """What the open session shows in answers and pasted pictures."""
 
     def __init__(self, session: str) -> None:
         self.session = session
@@ -214,15 +222,22 @@ class AnswerFiles:
         self._seen: set[str] = set()
 
     def take(self, rows: list[dict]) -> list[tuple[dict, list[str]]]:
-        """The answers among `rows` that finished since the last call and show files, with
-        their names. The phone may ask for those from now on. Each gets its `media`, where
-        nothing is known of the files yet."""
+        """New prompts and finished answers that show files. The phone may ask for those
+        from now on. Each gets its `media` before the files have been inspected."""
         found = []
         for row in rows:
-            if row["kind"] != "answer" or row.get("state") != "done" or row["id"] in self._seen:
+            if row["id"] in self._seen:
+                continue
+            if row["kind"] == "prompt" and "/pcode/pastes/" in row["text"]:
+                from pcode.prompt_images import pasted_images
+
+                names = pasted_images(row["text"])
+            elif row["kind"] == "answer" and row.get("state") == "done":
+                names = shown_files(row["text"])
+            else:
                 continue
             self._seen.add(row["id"])
-            if names := shown_files(row["text"]):
+            if names:
                 self._names.update(names)
                 row["media"] = [{"path": name, "pending": True} for name in names]
                 found.append((row, names))

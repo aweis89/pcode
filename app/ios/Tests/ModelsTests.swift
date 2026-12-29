@@ -488,6 +488,16 @@ struct ModelsTests {
         #expect(work.summary == "4 actions, 1 failed")
     }
 
+    @Test func promptThumbnailsMatchByPathAndKeepTheOrderOfThePrompt() {
+        let first = MediaFile(path: "~/state dir/pcode/pastes/paste-0123456789ab.png", stamp: "1")
+        let next = MediaFile(path: "~/state/pcode/pastes/paste-0123456789ac.png", pending: true)
+        let text = "Compare\n\"\(first.path)\"\n\(next.path)\n\(next.path)"
+        let sent = SentMessage(text, media: [next, first])
+        #expect(sent.text == "Compare")
+        #expect(sent.files.compactMap(\.media) == [first, next])
+        #expect(SentMessage(text).files.allSatisfy { $0.isImage && $0.media == nil })
+    }
+
     @Test func aSentMessageShowsItsFilesByNameAndNotByPath() {
         let image = "~/.local/state/pcode/pastes/paste-0123456789ab.png"
         let file = "/Users/me/.local/state/pcode/pastes/file-0123456789ab-My-notes.txt"

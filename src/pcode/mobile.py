@@ -82,8 +82,8 @@ From the app:
     {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
     {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
 
-The files an answer shows stay on the Mac until the phone asks for them. Once it is
-finished, an `answer` row that shows any has `media`, one entry for each:
+Files stay on the Mac until the phone asks for them. A finished `answer` showing files
+or a `prompt` with pasted pictures has `media`, one entry for each:
 
     {"path": as written, "bytes": int, "stamp": str}    # with "width" and "height" when a
                                                         # picture says, "title" for a page
@@ -657,7 +657,7 @@ class _Connection:
         self._sent_sessions: list[dict] | None = None
         self._models: list[dict] = []
         self._uploads = Uploads()
-        # What the open session's answers show, which is all the phone may ask for.
+        # Files shown by the open session, which are all the phone may ask for.
         self._files = AnswerFiles("")
         self._looking = asyncio.Semaphore(4)
         self._looks: set[asyncio.Task] = set()
