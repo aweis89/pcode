@@ -16,6 +16,7 @@ from pcode.compaction import CompactionResult
 from pcode.live import AgentRuntime
 from pcode.preferences import load_preferences
 from pcode.runtime import Message
+from pcode.sessions import SavedSession, read_info
 from pcode.ui import create_prompt
 
 
@@ -196,3 +197,75 @@ def test_autocompact_token_cap_sets_threshold_footer_and_preference(monkeypatch)
     app.controller.autocompact("200k")
     app.controller.autocompact("off")
     assert app.controller.context_label().endswith("/128k")
+
+
+def test_context_limit_is_the_sessions_own_until_saved_as_the_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1000000")
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(TestModel()), saved)
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    controller = app.controller
+    assert controller.context_limit_state() == {
+        "limit": 400_000,
+        "minimum": 50_000,
+        "maximum": 1_000_000,
+        "own": False,
+        "default": None,
+        "default_limit": 400_000,
+    }
+
+    controller.set_context_limit(250_000)
+    assert runtime.auto_compact_limit == 250_000
+    assert controller.context_label().endswith("/250k")
+    assert "autocompact_tokens" not in load_preferences()
+    state = controller.context_limit_state()
+    assert (state["limit"], state["own"], state["default_limit"]) == (250_000, True, 400_000)
+    # It is in the manifest already, so the session's next host has it; others don't.
+    info = read_info(saved.directory)
+    assert info.context_limit == 250_000
+    saved.close()
+    resumed = SavedSession.open(saved.info.id, tmp_path / "sessions")
+    assert AgentRuntime(Agent(TestModel()), resumed).auto_compact_limit == 250_000
+    resumed.close()
+    assert AgentRuntime(Agent(TestModel())).auto_compact_limit is None
+
+    controller.set_context_limit_default(300_000)
+    assert load_preferences()["autocompact_tokens"] == "300000"
+    assert controller.context_limit_state()["limit"] == 250_000
+    controller.set_context_limit(None)
+    assert controller.context_limit_state()["limit"] == 300_000
+    controller.set_context_limit_default(None)
+    assert "autocompact_tokens" not in load_preferences()
+
+
+def test_context_limit_ends_with_the_session_and_yields_to_the_command(monkeypatch):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1000000")
+    runtime = AgentRuntime(Agent(TestModel()))
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    controller = app.controller
+    # A limit of its own turns compaction on here, though new sessions have it off.
+    controller.set_context_limit_default(0)
+    runtime.set_context_limit(None)
+    assert not runtime.auto_compact
+    controller.set_context_limit(200_000)
+    assert runtime.auto_compact
+    state = controller.context_limit_state()
+    assert (state["default"], state["default_limit"]) == (0, 1_000_000)
+    runtime.reset()  # /new
+    assert not runtime.auto_compact and runtime.context_limit is None
+
+    controller.set_context_limit(200_000)
+    controller.autocompact("on")
+    assert runtime.auto_compact and runtime.auto_compact_limit is None
+    assert not controller.context_limit_state()["own"]
+    with pytest.raises(ValueError):
+        controller.set_context_limit(20_000)
+
+
+def test_context_limit_is_not_offered_without_room_to_choose(monkeypatch):
+    runtime = AgentRuntime(Agent(TestModel()))
+    app = PreviewApp(model="test:local", runtime=runtime, console=Console(file=StringIO()))
+    monkeypatch.delenv("PCODE_CONTEXT_WINDOW", raising=False)
+    assert app.controller.context_limit_state() is None
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "50000")
+    assert app.controller.context_limit_state() is None

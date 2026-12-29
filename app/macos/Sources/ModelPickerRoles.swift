@@ -44,7 +44,8 @@ enum ModelPickerWorkers {
             items.append(row(id: current, label: current, detail: "", search: [current], current: true))
         }
         items += offered.map {
-            row(id: $0.id, label: $0.label, detail: "", search: $0.search, current: $0.id == current)
+            row(id: $0.id, label: $0.label, detail: "", search: $0.search, current: $0.id == current,
+                pinned: $0.pinned == true)
         }
         return [
             "title": "Workers",
@@ -60,11 +61,11 @@ enum ModelPickerWorkers {
         ]
     }
 
-    private static func row(id: String, label: String, detail: String, search: [String], current: Bool)
-        -> [String: Any]
-    {
+    private static func row(
+        id: String, label: String, detail: String, search: [String], current: Bool, pinned: Bool = false
+    ) -> [String: Any] {
         ["id": id, "label": label, "detail": detail, "marker": current ? "current" : "", "depth": 0,
-         "search": search, "confirm": ""]
+         "search": search, "confirm": "", "pinned": pinned]
     }
 
     /// Tab, or a click on the other role: the session's workers, or back to its lead.

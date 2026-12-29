@@ -66,14 +66,17 @@ from pcode.notifications import UNATTENDED_SOURCES, message_sent
 from pcode.outside.session import OutsideSessions
 from pcode.preferences import (
     EFFORTS,
+    MIN_AUTO_COMPACT_TOKENS,
     SAVE_FLAG,
     SETTINGS,
     THINKING_MODES,
     apply_effort,
     apply_thinking,
     canonical,
+    default_compact_limit,
     from_project,
     load_preferences,
+    parse_token_count,
     save_preferences,
     subagent_models,
 )
@@ -236,6 +239,8 @@ INTENTS = frozenset(
         "set_thinking",
         "set_sandbox",
         "set_sandbox_default",
+        "set_context_limit",
+        "set_context_limit_default",
         "set_mcp_enabled",
         "set_mcp_default",
         "mcp_logout",
@@ -1106,6 +1111,8 @@ class SessionController:
             "effort": self.current_effort(),
             "reasoning_deadline": self.reasoning_deadline(),
             "context": self.context_label(),
+            # The limit behind that label, for Pcode.app's context card.
+            "context_limit": self.context_limit_state(),
             # False warns when an image is pasted, before the prompt is sent.
             "image_input": self.image_input(),
             "workspace": str(self.workspace),
@@ -1692,6 +1699,8 @@ class SessionController:
             self.set_cancel_policy("detach")
             self.turns.cancel()
         self.queue.put(text, mode, owner=owner, source=source)
+        if mode != "shell" and not source:
+            self.model_commands.record_use()
         # At once, so Enter + Ctrl+C in one input batch cancels the pending
         # request rather than clearing the user's draft.
         self.refresh_busy()
@@ -3025,7 +3034,6 @@ class SessionController:
         # Allowed mid-turn: AutoCompaction reads both settings before each request.
         if argument:
             from pcode.compaction import effective_window
-            from pcode.preferences import parse_token_count
 
             limit = None if argument in {"on", "off", "auto"} else parse_token_count(argument)
             enabling = argument == "on" or limit is not None
@@ -3034,6 +3042,10 @@ class SessionController:
                     "Unknown context window. Set PCODE_CONTEXT_WINDOW to the deployment's "
                     "token limit before enabling automatic compaction."
                 )
+            # The command changes the default, which this session follows again.
+            if getattr(self.runtime, "context_limit", None) is not None:
+                self.runtime.set_context_limit(None)
+                self._record_context_limit()
             if argument == "auto":
                 self.runtime.auto_compact_limit = None
                 self.forget_defaults("autocompact_tokens")
@@ -3052,6 +3064,71 @@ class SessionController:
             f"Automatic compaction: {self.autocompact_state()}. "
             "Usage: /autocompact on|off|200k|auto"
         )
+
+    def set_context_limit(self, tokens: int | None) -> None:
+        """Compact this session at `tokens`, leaving the default alone; None follows it."""
+        if self.context_limit_state() is None:
+            return
+        tokens = None if tokens is None else parse_token_count(str(tokens))
+        self.runtime.set_context_limit(tokens)
+        self._record_context_limit()
+        self._persist_session_context()
+        self.view.session_changed()
+
+    def set_context_limit_default(self, tokens: int | None) -> None:
+        """Save the limit new sessions start with: None is automatic, 0 never compacts."""
+        if tokens == 0:
+            self.persist_defaults(autocompact="off")
+        elif tokens is None:
+            self.forget_defaults("autocompact_tokens")
+            self.persist_defaults(autocompact="on")
+        else:
+            limit = parse_token_count(str(tokens))
+            self.persist_defaults(autocompact="on", autocompact_tokens=str(limit))
+        self.view.session_changed()
+
+    def _record_context_limit(self) -> None:
+        """Keep the session's own limit in its manifest now, so a restart before a turn has it."""
+        tokens = self.runtime.context_limit
+        session = getattr(self.runtime, "session", None)
+        if session is None or session.info.context_limit == tokens:
+            return
+        session.info.context_limit = tokens
+        with suppress(OSError):
+            session.save_info(touch=False)
+
+    def context_limit_state(self) -> dict | None:
+        """The session's context limit and what it can be set to; None while it can't be."""
+        from pcode.compaction import DEFAULT_COMPACT_AT, CompactionError, effective_window
+
+        model = getattr(getattr(self.runtime, "agent", None), "model", None)
+        if (
+            model is None
+            or not hasattr(self.runtime, "set_context_limit")
+            or self.startup_pending
+            or self.startup_error is not None
+        ):
+            return None
+        try:
+            window = effective_window(model)
+        except CompactionError:
+            return None
+        if window is None or window <= MIN_AUTO_COMPACT_TOKENS:
+            return None
+        default = default_compact_limit()
+        return {
+            "limit": min(self.compact_cap() or window, window),
+            "minimum": MIN_AUTO_COMPACT_TOKENS,
+            "maximum": window,
+            # Whether the session has a limit of its own instead of the default's.
+            "own": self.runtime.context_limit is not None,
+            # As `set_context_limit_default` takes it, so a client can put it back.
+            "default": default.tokens if default.enabled else 0,
+            # What a new session on this model gets.
+            "default_limit": min(
+                (default.tokens or DEFAULT_COMPACT_AT) if default.enabled else window, window
+            ),
+        }
 
     def compact_cap(self) -> int | None:
         """The token cap automatic compaction honors right now, if any."""
@@ -3586,6 +3663,7 @@ class SessionController:
     def _record_settings(self, info) -> None:
         """Copy the session's /advisor, /effort, team and Auto choices into its manifest."""
         info.effort = self.effort.recorded
+        info.context_limit = getattr(self.runtime, "context_limit", None)
         record_advisor(self.advisor, info)
         info.team = self.team.as_dict() if self.team else None
         info.auto = self.auto.as_dict() if self.auto else None

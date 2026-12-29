@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 from filelock import FileLock
 from rich.cells import cell_len
@@ -256,6 +257,23 @@ def parse_token_count(text: str) -> int:
             "cannot leave enough room."
         )
     return tokens
+
+
+class CompactLimit(NamedTuple):
+    """The saved automatic compaction setting: whether it is on, and its cap if one is set."""
+
+    enabled: bool
+    tokens: int | None
+
+
+def default_compact_limit() -> CompactLimit:
+    """What a new session starts with (`autocompact` and `autocompact_tokens`)."""
+    preferences = load_preferences()
+    tokens = preferences.get("autocompact_tokens")
+    return CompactLimit(
+        preferences.get("autocompact", SETTINGS["autocompact"].default) == "on",
+        parse_token_count(tokens) if tokens else None,
+    )
 
 
 def parse_height(value: str | None) -> float | None:

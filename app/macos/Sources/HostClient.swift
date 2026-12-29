@@ -643,7 +643,12 @@ enum SessionMetadataDisplay {
         return min(max(used / limit, 0), 1)
     }
 
-    private static func parseCompactTokens(_ raw: String) -> Double? {
+    /// The tokens used, from the same text (`"~42k/200k"` is 42,000).
+    static func contextTokensUsed(_ raw: String) -> Double? {
+        raw.split(separator: "/", maxSplits: 1).first.flatMap { parseCompactTokens(String($0)) }
+    }
+
+    static func parseCompactTokens(_ raw: String) -> Double? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("~") { text.removeFirst() }
         guard !text.isEmpty else { return nil }

@@ -648,6 +648,14 @@ class _Client:
         self.host.controller.set_sandbox_default(bool(enabled))
         self.host.push_state()
 
+    def set_context_limit(self, tokens: int | None) -> None:
+        self.host.controller.set_context_limit(tokens)
+        self.host.push_state()
+
+    def set_context_limit_default(self, tokens: int | None) -> None:
+        self.host.controller.set_context_limit_default(tokens)
+        self.host.push_state()
+
     def set_mcp_enabled(self, name: str, enabled: bool) -> None:
         profile = remote_profile.active()
         if enabled and profile is not None and not profile.mcp:

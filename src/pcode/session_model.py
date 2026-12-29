@@ -286,6 +286,7 @@ class SessionModel:
         previous, borrowed = self.model, self._turn_target
         running = self.controller.turns.running
         await self.activate(model, save=save)
+        self.controller.model_commands.record_use()
         if running and self.controller.turns.running and self.model != previous:
             chosen = self.model if self._auto is not None else model
             self.view.note(

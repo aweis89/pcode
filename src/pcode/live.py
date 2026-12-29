@@ -89,7 +89,7 @@ from pcode.openai_region import track
 from pcode.openai_region import wrong_host as wrong_openai_host
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
-from pcode.preferences import SETTINGS, load_preferences, parse_token_count
+from pcode.preferences import SETTINGS, default_compact_limit, load_preferences
 from pcode.profiling import activity as profiled_activity
 from pcode.prompt_content import BRIEFED_REQUEST, model_content
 from pcode.response_boundary import ResponseBoundary
@@ -295,11 +295,7 @@ class AgentRuntime:
 
         self.session_factory = session_factory
         preferences = load_preferences()
-        self.auto_compact = preferences.get("autocompact", "on") == "on"
-        # Tokens at which to compact even when the window has more room; None
-        # leaves the threshold to the model's window.
-        limit = preferences.get("autocompact_tokens")
-        self.auto_compact_limit: int | None = parse_token_count(limit) if limit else None
+        self.set_context_limit(session.info.context_limit if session is not None else None)
         # Snapshotted like autocompact: a saved default applies to the next launch.
         self.retry_attempts = int(
             preferences.get("retry_attempts", SETTINGS["retry_attempts"].default)
@@ -602,7 +598,18 @@ class AgentRuntime:
         info.cache_read_tokens = self.totals.cache_read
         info.cache_write_tokens = self.totals.cache_write
 
+    def set_context_limit(self, tokens: int | None) -> None:
+        """Compact at `tokens` in this session only; None follows the saved default."""
+        self.context_limit = tokens
+        default = default_compact_limit()
+        self.auto_compact = tokens is not None or default.enabled
+        # Tokens at which to compact even when the window has more room; None
+        # leaves the threshold to the model's window.
+        self.auto_compact_limit: int | None = default.tokens if tokens is None else tokens
+
     def reset(self) -> None:
+        if self.context_limit is not None:
+            self.set_context_limit(None)  # It was for the session left.
         reset = getattr(self.agent.model, "reset", None)
         if callable(reset):
             reset()
