@@ -303,6 +303,27 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.ghostty.requestClose(surface: surface)
             return
         }
+        // Pressing ⌘W while editing an open SourceViewer file closes that file tab (prompting if dirty)
+        // instead of closing the whole session pane and discarding unsaved edits.
+        if let pane = workspace.selectedPane,
+           pane.inspectorState.isOpen,
+           pane.inspectorState.activeTab == .files,
+           let activePath = pane.filesStore.activeFilePath,
+           let responder = window?.firstResponder as? NSView,
+           !pane.ownsInput(responder),
+           !(responder is TranscriptDocumentView)
+        {
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                if pane.filesStore.activeBuffer?.isDirty == true
+                    || String(describing: type(of: responder)).contains("TextView")
+                {
+                    pane.filesStore.requestCloseFile(path: activePath)
+                    return true
+                }
+                return false
+            }
+            if handled { return }
+        }
         if workspace.spaceLayout.focused == .sessions, workspace.runningGrid != nil, let pane = workspace.selectedPane {
             MainActor.assumeIsolated { workspace.removeFromRunningGrid(pane) }
             return

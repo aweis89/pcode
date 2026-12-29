@@ -150,6 +150,8 @@ final class ComposerTextView: NSTextView {
     var onViLeader: ((String) -> Void)?
     /// The vi leader was pressed: show what can follow it.
     var onViLeaderPending: (() -> Void)?
+    /// A pending vi leader sequence was cancelled without running a shortcut.
+    var onViLeaderCancel: (() -> Void)?
     private var viCaretColor = NSColor.textColor
 
     func configureVi(_ settings: ViSettings) {
@@ -174,6 +176,9 @@ final class ComposerTextView: NSTextView {
             self.breakUndoCoalescing()
             self.viModeChanged()
             self.onViModeChange?(mode)
+        }
+        vi?.onLeaderCancel = { [weak self] in
+            self?.onViLeaderCancel?()
         }
         // Without vi before or after, nothing about the caret changes.
         guard hadVi || vi != nil else { return }
@@ -200,6 +205,14 @@ final class ComposerTextView: NSTextView {
     /// A fresh prompt starts in insert mode, as the terminal's does after a send.
     func resetViMode() {
         vi?.reset()
+    }
+
+    /// Cancel any pending vi leader, operator, motion, or count state without discarding the draft.
+    @discardableResult
+    func cancelPendingVi() -> Bool {
+        guard let vi, vi.cancelPending() else { return false }
+        needsDisplay = true
+        return true
     }
 
     private var viShowsBlock: Bool { !hidesCaret && (vi.map { $0.mode != .insert } ?? false) }
@@ -300,6 +313,7 @@ final class ComposerTextView: NSTextView {
                menuOpen: isMenuOpen(), shortcutKey: Shortcut.key(of: event)),
            action != .newline
         {
+            if handleVi(event) { return true }
             return onAction?(action) == true
         }
         return super.performKeyEquivalent(with: event)

@@ -1546,6 +1546,13 @@ struct SidebarFilterControl: View {
             Divider()
             Toggle("Unread Only (\(unreadCount))", isOn: $unreadOnly)
                 .disabled(!unreadOnly && unreadCount == 0)
+            if active {
+                Divider()
+                Button("Clear Filters") {
+                    unreadOnly = false
+                    onChange([])
+                }
+            }
         } label: {
             Group {
                 if let badge {

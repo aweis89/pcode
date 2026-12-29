@@ -139,6 +139,25 @@ struct SpaceLayoutTests {
         #expect(!soloTerminal.isSplit)
     }
 
+    @Test func removingTerminalHiddenBehindMaximizedSessionsClearsSplitAndMaximize() {
+        for onLeft in [true, false] {
+            var layout = SpaceLayout()
+            layout.split(with: .terminal, onLeft: onLeft)
+            layout.activate(.sessions)
+            layout.maximize()
+            #expect(layout.maximized)
+            #expect(layout.visible == [.sessions])
+            #expect(layout.contains(.terminal))
+
+            layout.remove(.terminal)
+            #expect(!layout.contains(.terminal))
+            #expect(!layout.maximized)
+            #expect(!layout.isSplit)
+            #expect(layout.visible == [.sessions])
+            #expect(layout.focused == .sessions)
+        }
+    }
+
     @Test func togglingTerminalSplitOpensClosesAndUnmaximizes() {
         var layout = SpaceLayout()
         layout.toggleSplit(with: .terminal)

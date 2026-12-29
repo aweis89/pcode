@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Settings > Providers: what the profile has connected, the model new sessions start on, and
@@ -108,9 +109,7 @@ struct ProvidersSettingsPane: View {
         }
         let keyed = open.filter { $0.kind != .subscription }
         Section {
-            TextField("Find a provider", text: $filter, prompt: Text("Find a provider"))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
+            ProviderSearchField(text: $filter)
                 .settingsAnchor("providers.apiKeys")
             let shown = keyed.filter { $0.matches(filter) }
             if shown.isEmpty {
@@ -133,5 +132,45 @@ struct ProvidersSettingsPane: View {
                 .id("\(profileID)-\(provider.id)")
                 .settingsAnchor(SettingsSearch.Anchor.provider(provider.id))
         }
+    }
+}
+
+/// Search field with a trailing clear button whenever text is non-empty.
+struct ProviderSearchField: View {
+    @Binding var text: String
+    var prompt = "Find a provider"
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text, prompt: Text(prompt))
+                .labelsHidden()
+                .textFieldStyle(.plain)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+        )
     }
 }

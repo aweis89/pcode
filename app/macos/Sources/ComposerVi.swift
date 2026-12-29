@@ -208,7 +208,29 @@ struct ViKey: Equatable {
 /// i a I A o O. Enter still sends and Escape in normal mode still closes the /btw chat.
 /// The leader (`vi_key_prefix`) runs a `bindings.json` shortcut from normal mode.
 final class ViEngine {
-    enum Mode: Equatable { case insert, normal, visual, visualLine }
+    enum Mode: Equatable {
+        case insert, normal, visual, visualLine
+
+        /// Fixed 6-character monospaced badge label so switching modes never jumps layout.
+        var badgeLabel: String {
+            switch self {
+            case .insert: "INSERT"
+            case .normal: "NORMAL"
+            case .visual: "VISUAL"
+            case .visualLine: "V-LINE"
+            }
+        }
+
+        /// Spoken name for VoiceOver and tooltips.
+        var accessibilityName: String {
+            switch self {
+            case .insert: "Vi insert mode"
+            case .normal: "Vi normal mode"
+            case .visual: "Vi visual mode"
+            case .visualLine: "Vi visual line mode"
+            }
+        }
+    }
 
     enum Outcome: Equatable {
         /// Not vi's: the composer's own keys (or `NSTextView`'s) take it.
@@ -229,6 +251,8 @@ final class ViEngine {
         didSet { if mode != oldValue { onModeChange?(mode) } }
     }
     var onModeChange: ((Mode) -> Void)?
+    /// Fired when a pending leader sequence is cancelled without running a shortcut.
+    var onLeaderCancel: (() -> Void)?
 
     private var count: Int?
     private var operatorCount: Int?
@@ -264,6 +288,14 @@ final class ViEngine {
     var isPending: Bool {
         count != nil || pendingOperator != nil || pendingG || pendingFind != nil || pendingReplace
             || pendingLeader || pendingTextObject != nil
+    }
+
+    /// Cancel any pending leader, operator, motion, or count state. Returns true if anything was pending.
+    @discardableResult
+    func cancelPending() -> Bool {
+        guard isPending else { return false }
+        clearPending()
+        return true
     }
 
     func handle(
@@ -349,6 +381,11 @@ final class ViEngine {
         let mods = key.modifiers
         if pendingLeader, mods.contains(.control) || mods.contains(.command) || key.text == settings.leader {
             // As the terminal's leader menu: Ctrl+C or the leader again dismisses it.
+            clearPending()
+            return .handled
+        }
+        if isPending, mods == .control, key.text.lowercased() == "c" {
+            // Ctrl+C cancels a pending operator, motion, or count before clearing the draft.
             clearPending()
             return .handled
         }
@@ -1022,6 +1059,7 @@ final class ViEngine {
     }
 
     private func clearPending() {
+        let hadLeader = pendingLeader
         count = nil
         operatorCount = nil
         pendingOperator = nil
@@ -1030,6 +1068,7 @@ final class ViEngine {
         pendingReplace = false
         pendingLeader = false
         pendingTextObject = nil
+        if hadLeader { onLeaderCancel?() }
     }
 
     // MARK: Text objects

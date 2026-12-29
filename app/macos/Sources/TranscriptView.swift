@@ -261,6 +261,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             find.contentWillChange()
             find.contentDidChange()
             unfoldsForFind = isFinding && findScope == .everything
+            (enclosingScrollView as? TranscriptScrollView)?.refreshFindForScopeChange()
         }
     }
 
@@ -5817,6 +5818,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastClipOriginY = clipView.bounds.origin.y
             // A fold or collapse can bring a scrolled-up reader back near the bottom.
             refreshJumpToBottomVisibility()
+            (scrollView as? TranscriptScrollView)?.marks.refresh()
         }
 
         CATransaction.begin()
@@ -6127,8 +6129,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if item.action == #selector(selectAll(_:)) {
             return !items.isEmpty
         }
-        if item.action == #selector(performFindPanelAction(_:)) {
-            return find.validates(tag: item.tag)
+        if let valid = validateFindMenuItem(item) {
+            return valid
         }
         return false
     }

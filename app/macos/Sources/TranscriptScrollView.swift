@@ -345,6 +345,9 @@ final class WorkspacePreview: NSView {
         if player == nil { shown.play() }
     }
 
+    /// Top clearance below window title bar chrome so preview controls never crowd titlebar icons.
+    static let topControlClearance: CGFloat = 14
+
     private static func present(
         _ content: NSView, from source: NSView, focus: NSView, background: NSColor = .windowBackgroundColor,
         onClose: @escaping () -> Void = {}
@@ -358,15 +361,25 @@ final class WorkspacePreview: NSView {
             child.translatesAutoresizingMaskIntoConstraints = false
             overlay.addSubview(child)
         }
+        let topClearance = overlay.topClearance(for: source.window, in: root)
         NSLayoutConstraint.activate([
             close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -12),
-            close.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 6),
-            content.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 6),
+            close.topAnchor.constraint(equalTo: overlay.topAnchor, constant: topClearance),
+            content.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 10),
             content.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
         overlay.place(in: root, background: background, focus: focus)
+    }
+
+    private func topClearance(for window: NSWindow?, in root: NSView) -> CGFloat {
+        guard let window else { return Self.topControlClearance }
+        let layoutRect = root.convert(window.contentLayoutRect, from: nil)
+        let titlebarOverlap = max(0, root.bounds.maxY - layoutRect.maxY)
+        let safeTop = max(safeAreaInsets.top, window.contentView?.safeAreaInsets.top ?? 0)
+        let extra = max(0, safeTop - titlebarOverlap)
+        return Self.topControlClearance + extra
     }
 
     /// Cover `root`, the window's frame view. Above the content view, never inside it:
@@ -461,14 +474,31 @@ final class TranscriptScrollView: VirtualizedScrollView {
         get { MainActor.assumeIsolated { super.isFindBarVisible } }
         set {
             MainActor.assumeIsolated {
-                if newValue, !super.isFindBarVisible { transcriptDocumentView.onWillJump?() }
+                let wasVisible = super.isFindBarVisible
+                let focusWasInFindBar: Bool = {
+                    guard wasVisible, !newValue, let window else { return false }
+                    if let bar = findBarView, let view = window.firstResponder as? NSView,
+                       view === bar || view.isDescendant(of: bar) {
+                        return true
+                    }
+                    return window.firstResponder === window
+                }()
+                if newValue, !wasVisible { transcriptDocumentView.onWillJump?() }
                 super.isFindBarVisible = newValue
                 tile()
                 transcriptDocumentView.isFinding = newValue
+                if focusWasInFindBar, let window,
+                   window.firstResponder === window || window.firstResponder == nil {
+                    window.makeFirstResponder(transcriptDocumentView)
+                }
                 onFindBarChange?(newValue)
             }
         }
     }
+
+    let findScopeBackdrop = FindScopeBackdropView(frame: .zero)
+    /// Exposed for layout verification tests.
+    var findScopeBackdropView: NSView { findScopeBackdrop }
 
     /// What Find looks through, at the end of the finder's own bar.
     private(set) lazy var findScopeControl = FindScopeControl(scope: transcriptDocumentView.findScope) {
@@ -478,22 +508,41 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     /// AppKit gives its bar the whole width, and shows only a bar that is this view's own
-    /// child: narrow it and use the room.
+    /// child: narrow it and fill the trailing strip behind `findScopeControl` so no seam shows.
     override func tile() {
         super.tile()
         MainActor.assumeIsolated {
             guard isFindBarVisible, let bar = findBarView, bar.superview === self else {
                 if findScopeControl.superview != nil { findScopeControl.removeFromSuperview() }
+                if findScopeBackdrop.superview != nil { findScopeBackdrop.removeFromSuperview() }
                 return
             }
             // The bar needs its field and buttons; in a narrow pane symbols stand for the words.
             findScopeControl.showsWords = bounds.width > 460
             let size = findScopeControl.fittingSize
-            if findScopeControl.superview !== self { addSubview(findScopeControl) }
-            bar.frame.size.width = max(0, bounds.width - size.width - 18)
+            let leadingPad: CGFloat = 6
+            let trailingPad: CGFloat = 10
+            let trailingWidth = size.width + leadingPad + trailingPad
+            if findScopeBackdrop.superview !== self {
+                addSubview(findScopeBackdrop, positioned: .above, relativeTo: bar)
+            }
+            if findScopeControl.superview !== self {
+                addSubview(findScopeControl, positioned: .above, relativeTo: findScopeBackdrop)
+            }
+            bar.frame.size.width = max(0, bounds.width - trailingWidth)
+            findScopeBackdrop.frame = CGRect(
+                x: bar.frame.maxX,
+                y: bar.frame.minY,
+                width: max(0, bounds.width - bar.frame.maxX),
+                height: bar.frame.height)
+            findScopeBackdrop.appearance = appearance
+            findScopeBackdrop.match(findBar: bar)
+            let rowHeight = bar.frame.height <= 40 ? bar.frame.height : 32
             findScopeControl.frame = CGRect(
-                x: bounds.width - size.width - 10, y: bar.frame.minY + ((min(bar.frame.height, 32) - size.height) / 2).rounded(),
-                width: size.width, height: size.height)
+                x: bar.frame.maxX + leadingPad,
+                y: bar.frame.minY + ((rowHeight - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height)
         }
     }
 
@@ -1062,6 +1111,9 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     func applyTheme(_ theme: TranscriptTheme) {
+        appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        findScopeBackdrop.appearance = appearance
+        findScopeBackdrop.updateColors()
         marks.theme = theme
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
@@ -1129,6 +1181,16 @@ final class TranscriptScrollView: VirtualizedScrollView {
         return !(composerHasSelection?() ?? false)
     }
 
+    /// Whether `⌘E` should load the transcript's selection into Find (either when the transcript
+    /// owns focus, or when focus is in the composer with no composer selection).
+    private func canUseSelectionForFindFromShortcut(firstResponder: NSResponder?) -> Bool {
+        guard transcriptDocumentView.canUseSelectionForFind else { return false }
+        if let view = firstResponder as? NSView, view === self || view.isDescendant(of: self) {
+            return true
+        }
+        return !(composerHasSelection?() ?? false)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !isHiddenOrHasHiddenAncestor, let window, window.isKeyWindow else {
             return super.performKeyEquivalent(with: event)
@@ -1154,14 +1216,17 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 textFinder.performAction(.showFindInterface)
                 return true
             }
-            if chars == "g", isFindBarVisible, textFinder.validateAction(.nextMatch) {
+            if chars == "g", textFinder.validateAction(.nextMatch) {
                 textFinder.performAction(.nextMatch)
+                return true
+            }
+            if chars == "e", canUseSelectionForFindFromShortcut(firstResponder: window.firstResponder) {
+                transcriptDocumentView.selectionForFind(nil)
                 return true
             }
         } else if flags == [.command, .shift],
                   let chars = event.charactersIgnoringModifiers?.lowercased(),
                   chars == "g",
-                  isFindBarVisible,
                   textFinder.validateAction(.previousMatch)
         {
             textFinder.performAction(.previousMatch)

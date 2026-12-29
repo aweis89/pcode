@@ -138,4 +138,34 @@ struct KeyboardShortcutsTests {
         }
         #expect(PanelSwitcher.shortcut(.gui) == .inspectorApps)
     }
+
+    @Test func filePickerCloseChordFollowsInsertFileRebindingAndUnbinding() throws {
+        let store = ShortcutStore(defaults: freshDefaults())
+        let picker = TerminalPicker()
+
+        let defaultChord = try #require(ComposerSession.filePickerCloseChord(shortcuts: store))
+        #expect(defaultChord.key == "a" && defaultChord.modifiers == [.command, .shift])
+        picker.closeChord = defaultChord
+        #expect(picker.matchesCloseChord(characters: "A", modifiers: [.command, .shift]))
+        #expect(!picker.matchesCloseChord(characters: "e", modifiers: [.command, .control]))
+
+        // Rebinding Insert File updates the close chord so the old shortcut no longer closes it.
+        store.set(Shortcut("e", [.command, .control]), for: .insertFile)
+        let rebound = try #require(ComposerSession.filePickerCloseChord(shortcuts: store))
+        #expect(rebound.key == "e" && rebound.modifiers == [.command, .control])
+        picker.closeChord = rebound
+        #expect(!picker.matchesCloseChord(characters: "A", modifiers: [.command, .shift]))
+        #expect(picker.matchesCloseChord(characters: "e", modifiers: [.command, .control]))
+
+        // Shifted punctuation bindings match via the unshifted shortcutKey.
+        store.set(Shortcut("[", [.command, .shift]), for: .insertFile)
+        picker.closeChord = try #require(ComposerSession.filePickerCloseChord(shortcuts: store))
+        #expect(picker.matchesCloseChord(characters: "{", modifiers: [.command, .shift], shortcutKey: "["))
+
+        // Unbinding Insert File leaves closeChord nil cleanly.
+        store.set(nil, for: .insertFile)
+        #expect(ComposerSession.filePickerCloseChord(shortcuts: store) == nil)
+        picker.closeChord = nil
+        #expect(!picker.matchesCloseChord(characters: "a", modifiers: [.command, .shift]))
+    }
 }

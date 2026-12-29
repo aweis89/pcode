@@ -228,6 +228,8 @@ final class ComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: ComposerDraftMode = .normal
+    /// Active Vi editing mode when Vi keybindings are enabled, or nil in default/Emacs mode.
+    @Published private(set) var viMode: ViEngine.Mode?
     /// Transcript text the next message asks about, shown above the editor.
     @Published var quotes: [ComposerQuote] = []
     /// The pictures the draft names, shown above the editor.
@@ -513,6 +515,7 @@ final class ComposerSession: ObservableObject {
         let resolvedSeed = seed ?? SessionSeed.load(directory: directory, projectPath: projectPath)
         sendMode = Self.sendModes.contains(resolvedSeed.sendMode) ? resolvedSeed.sendMode : "steering"
         initialSandbox = resolvedSeed.sandbox
+        viMode = ViSettings.load().enabled ? .insert : nil
         var initialState = HostClientState()
         initialState.model = resolvedSeed.model
         initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
@@ -1447,7 +1450,7 @@ final class ComposerSession: ObservableObject {
     func attachForTesting() { connection = .attached }
     func failForTesting(_ message: String) { connection = .failed(message) }
 
-    private func setState(_ next: HostClientState) {
+    func setState(_ next: HostClientState) {
         guard next != currentState else { return }
         let visibleBefore = composerStatus
         heldState = next
@@ -1826,7 +1829,7 @@ final class ComposerSession: ObservableObject {
 
     /// Apply a chosen model immediately (optimistically updating model + effort pills)
     /// and deliver `/model <choice>` now if attached, or ahead of `outbox` on attach.
-    func selectModel(_ rawModel: String) {
+    func selectModel(_ rawModel: String, persistConductorModel: Bool = true) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
         if isConductor && (choice.hasPrefix("team:") || choice == AutoPickInfo.spec) { return }
@@ -1853,7 +1856,9 @@ final class ComposerSession: ObservableObject {
         if isConductor {
             let ownEffort = Conductor.loadEffort()
             next.effort = SessionSeed.supportsEffort(model: next.model) ? ownEffort : "n/a"
-            Conductor.saveModel(choice)
+            if persistConductorModel {
+                Conductor.saveModel(choice)
+            }
         } else {
             next.effort = SessionSeed.effort(
                 forModel: next.model,
@@ -2056,17 +2061,16 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    /// Grant write access to an extra path for this session, this project, or globally.
-    func allowSandboxWrite(_ path: String, scope: SandboxGrantScope = .session) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let command: String
-        switch scope {
-        case .session: command = "/allow-writes \(trimmed)"
-        case .project: command = "/allow-writes --project \(trimmed)"
-        case .global: command = "/allow-writes --global \(trimmed)"
-        }
-        send(.command(command, marksSent: false))
+    /// Update the published Vi mode indicator when the editor enables, disables, or changes Vi mode.
+    func setViMode(_ mode: ViEngine.Mode?) {
+        if viMode != mode { viMode = mode }
+    }
+
+    /// Clear a leader hint toast when the pending leader sequence is cancelled.
+    func dismissLeaderToast() {
+        guard toast?.hasPrefix("Leader:") == true else { return }
+        toastWork?.cancel()
+        toast = nil
     }
 
     /// A stale button must never answer a replacement request.
@@ -2263,6 +2267,9 @@ final class ComposerSession: ObservableObject {
             sendDraft(interrupt: true)
             return true
         case .clearOrCancel:
+            if textView.cancelPendingVi() {
+                return true
+            }
             // As the terminal editor: never discard a draft and interrupt in one keypress.
             if promptEdit != nil {
                 cancelPromptEdit()

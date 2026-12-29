@@ -6,6 +6,8 @@ struct NewSessionView: View {
 
     @Environment(Gateway.self) private var gateway
     @Environment(\.dismiss) private var dismiss
+    @State private var voice = VoiceDraft()
+    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
     @State private var project = ""
     @State private var text = ""
     @State private var files: [Attachment] = []
@@ -16,8 +18,9 @@ struct NewSessionView: View {
     @State private var problem: String?
 
     private var canStart: Bool {
-        !project.isEmpty && !isStarting && !isAttaching
-            && !(files.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        guard !project.isEmpty, !isStarting, !isAttaching else { return false }
+        if voice.active { return voice.listening }
+        return !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -33,19 +36,26 @@ struct NewSessionView: View {
                     }
                 }
                 .pickerStyle(.navigationLink)
+                .disabled(voice.active)
                 if !gateway.models.isEmpty {
                     ModelPill(title: "Model", choice: choice, isPicking: $isPicking)
+                        .disabled(voice.active)
                 }
                 Section {
-                    TextField("What should it do?", text: $text, axis: .vertical)
+                    TextField("What should it do?", text: Binding {
+                        voice.preview(text)
+                    } set: { if !voice.active { text = $0 } }, axis: .vertical)
+                        .disabled(voice.active)
                         .lineLimit(4...12)
                         .accessibilityIdentifier("first message")
                     if !files.isEmpty { AttachmentStrip(files: $files) }
                     AttachButton(files: $files, problem: $problem, isLoading: $isAttaching, showsTitle: true)
+                        .disabled(voice.active)
+                    DictationControls(voice: voice, draft: $text, showsTitle: true)
                 } footer: {
                     if isStarting {
                         Label { Text("Starting on your Mac") } icon: { ProgressView() }
-                    } else if let problem {
+                    } else if let problem = voice.problem ?? problem {
                         Label(problem, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
@@ -57,10 +67,22 @@ struct NewSessionView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // Closing it now would lose the text if the start fails.
-                    Button("Cancel") { dismiss() }.disabled(isStarting)
+                    Button("Cancel") {
+                        voice.cancel()
+                        dismiss()
+                    }.disabled(isStarting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Start", action: start).disabled(!canStart)
+                    Button(voice.active ? "Finish and Start" : "Start") {
+                        if voice.active {
+                            Task {
+                                await voice.finish(cleanup: cleanup) { complete in
+                                    text = voice.preview(text)
+                                    if complete { start() }
+                                }
+                            }
+                        } else { start() }
+                    }.disabled(!canStart)
                 }
             }
         }
@@ -69,11 +91,12 @@ struct NewSessionView: View {
             return nil
         }
         // A swipe would lose what was typed.
-        .interactiveDismissDisabled(isStarting || !text.isEmpty || !files.isEmpty)
+        .interactiveDismissDisabled(voice.active || isStarting || !text.isEmpty || !files.isEmpty)
         .onAppear { if project.isEmpty { project = gateway.projects.first?.path ?? "" } }
     }
 
     private func start() {
+        voice.problem = nil
         isStarting = true
         problem = nil
         Task {

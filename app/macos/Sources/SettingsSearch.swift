@@ -155,6 +155,8 @@ enum SettingsSearch {
                       ["model", "default model", "llm", "conductor profile", "global conductor"]),
                 Entry(.general, "general.conductorEffort", "Conductor effort", in: "Conductor",
                       ["effort", "reasoning", "thinking"]),
+                Entry(.general, "general.conductorProfile", "Conductor profile", in: "Conductor",
+                      ["profile", "account", "conductor", "global conductor"]),
                 Entry(.general, "general.modelAccess", "Model access to Pcode", in: "Automation",
                       ["model access", "automation", "app-ui", "screenshots", "control the app", "permission",
                        "screen recording", "drive", "debugging"]),
@@ -219,6 +221,14 @@ enum SettingsSearch {
                       ["reveal", "effect", "glow", "colour", "color"]),
                 Entry(.transcript, "transcript.effectOnBlocks", "Also on diffs, code and tool output", in: "Streaming",
                       ["reveal", "effect", "blocks"]),
+                Entry(.transcript, "transcript.effectEdgeWidth", "Edge width", in: "Effect Tuning",
+                      ["effect tuning", "reveal", "feather", "band", "streaming", "animation"]),
+                Entry(.transcript, "transcript.effectBlur", "Blur", in: "Effect Tuning",
+                      ["effect tuning", "reveal", "blur radius", "streaming", "animation"]),
+                Entry(.transcript, "transcript.effectRise", "Rise", in: "Effect Tuning",
+                      ["effect tuning", "reveal", "lift", "streaming", "animation"]),
+                Entry(.transcript, "transcript.effectTint", "Tint", in: "Effect Tuning",
+                      ["effect tuning", "reveal", "accent tint", "glow", "strength", "streaming"]),
             ]
             return rows
         case .editor:

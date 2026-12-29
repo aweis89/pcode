@@ -298,6 +298,8 @@ struct TaskDetailSheet: View {
     @State private var transientNotice: String?
     @State private var isRefreshingJira: Bool = false
     @State private var jiraError: String?
+    @State private var confirmDiscard: Bool = false
+    @State private var confirmDelete: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -380,12 +382,32 @@ struct TaskDetailSheet: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        title.trimmingCharacters(in: .whitespacesAndNewlines) != savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            || bodyText != savedTask.body
-            || model != savedTask.model
-            || effort != savedTask.effort
-            || done != savedTask.done
-            || blockedBy != Set(savedTask.blockedBy)
+        TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: savedTask,
+            title: title,
+            body: bodyText,
+            model: model,
+            effort: effort,
+            done: done,
+            blockedBy: blockedBy
+        )
+    }
+
+    private var closeShortcutEnabled: Bool {
+        TaskDetailSheetGuard.closeShortcutEnabled(isEditing: isEditing, hasUnsavedChanges: hasUnsavedChanges)
+    }
+
+    private var closeHelpText: String {
+        TaskDetailSheetGuard.closeHelp(isEditing: isEditing, hasUnsavedChanges: hasUnsavedChanges)
+    }
+
+    private func requestClose() {
+        switch TaskDetailSheetGuard.closeAction(hasUnsavedChanges: hasUnsavedChanges) {
+        case .dismiss:
+            onDismiss()
+        case .confirmDiscard:
+            confirmDiscard = true
+        }
     }
 
     private var statusBadge: (label: String, color: Color, icon: String?) {
@@ -444,6 +466,7 @@ struct TaskDetailSheet: View {
         .background(surfaceBackground)
         .background(TaskSheetWindowSizer(idealSize: NSSize(width: 780, height: 660), minSize: NSSize(width: 580, height: 460)))
         .preferredColorScheme(isDark ? .dark : .light)
+        .interactiveDismissDisabled(hasUnsavedChanges)
         .frame(
             minWidth: 580,
             idealWidth: 780,
@@ -565,7 +588,7 @@ struct TaskDetailSheet: View {
             )
 
             Button {
-                onDismiss()
+                requestClose()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
@@ -574,8 +597,16 @@ struct TaskDetailSheet: View {
                     .background(Color.primary.opacity(isDark ? 0.07 : 0.05), in: Circle())
             }
             .buttonStyle(.plain)
-            .help("Close (Esc)")
-            .modifier(CancelShortcutIf(enabled: !isEditing && !hasUnsavedChanges))
+            .help(closeHelpText)
+            .modifier(CancelShortcutIf(enabled: closeShortcutEnabled))
+            .alert("Discard unsaved changes?", isPresented: $confirmDiscard) {
+                Button("Keep Editing", role: .cancel) {}
+                Button("Discard Changes", role: .destructive) {
+                    onDismiss()
+                }
+            } message: {
+                Text("Your edits to this task have not been saved.")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -598,7 +629,7 @@ struct TaskDetailSheet: View {
             isDark: isDark,
             jira: activeJira,
             onAddDetails: { isEditing = true },
-            onOpenedSession: onDismiss,
+            onOpenedSession: requestClose,
             onCopyCode: { code in
                 SystemActions.copy(code)
                 flashNotice("Code copied")
@@ -734,10 +765,19 @@ struct TaskDetailSheet: View {
     private var footerBar: some View {
         HStack(spacing: 10) {
             Button("Delete", role: .destructive) {
-                workspace.deleteTask(id: savedTask.id, projectPath: projectPath)
-                onDismiss()
+                confirmDelete = true
             }
             .controlSize(.regular)
+            .alert("Delete Task?", isPresented: $confirmDelete) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    workspace.deleteTask(id: savedTask.id, projectPath: projectPath)
+                    onDismiss()
+                }
+            } message: {
+                let name = savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(name.isEmpty ? "This task will be permanently deleted." : "“\(name)” will be permanently deleted.")
+            }
 
             Button {
                 let draft = draftTask
@@ -878,20 +918,6 @@ struct TaskDetailSheet: View {
         let latest = TaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
         syncFromSavedTask(latest)
         return latest
-    }
-}
-
-/// Conditionally attaches `.keyboardShortcut(.cancelAction)` so Esc closes in Read mode
-/// and cancels the draft in Edit mode without colliding.
-private struct CancelShortcutIf: ViewModifier {
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.keyboardShortcut(.cancelAction)
-        } else {
-            content
-        }
     }
 }
 
@@ -2041,68 +2067,6 @@ struct TaskPeekCard: View {
             withAnimation(Motion.toast(isVisible: false, reduceMotion: reduceMotion)) {
                 if transientNotice == message {
                     transientNotice = nil
-                }
-            }
-        }
-    }
-}
-
-/// Configures the SwiftUI sheet window once on attach so it opens at a generous, readable
-/// size (clamped to the parent window) and can be drag-resized by the user.
-private struct TaskSheetWindowSizer: NSViewRepresentable {
-    let idealSize: NSSize
-    let minSize: NSSize
-
-    func makeNSView(context: Context) -> SizerView {
-        SizerView(idealSize: idealSize, minSize: minSize)
-    }
-
-    func updateNSView(_ nsView: SizerView, context: Context) {}
-
-    final class SizerView: NSView {
-        private let idealSize: NSSize
-        private let minSize: NSSize
-        private var configuredWindow: ObjectIdentifier?
-
-        init(idealSize: NSSize, minSize: NSSize) {
-            self.idealSize = idealSize
-            self.minSize = minSize
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            let id = ObjectIdentifier(window)
-            guard configuredWindow != id else { return }
-            configuredWindow = id
-            DispatchQueue.main.async { [weak window, idealSize, minSize] in
-                guard let window else { return }
-                window.styleMask.insert(.resizable)
-                window.contentMinSize = minSize
-                var target = idealSize
-                if let parent = window.sheetParent {
-                    let maxW = max(minSize.width, parent.frame.width - 72)
-                    let maxH = max(minSize.height, parent.frame.height - 72)
-                    target.width = min(target.width, maxW)
-                    target.height = min(target.height, maxH)
-                }
-                let current = window.contentRect(forFrameRect: window.frame).size
-                if abs(current.width - target.width) > 1 || abs(current.height - target.height) > 1 {
-                    let oldFrame = window.frame
-                    var newFrame = window.frameRect(forContentRect: NSRect(origin: .zero, size: target))
-                    if let parent = window.sheetParent {
-                        newFrame.origin.x = round(parent.frame.midX - newFrame.width / 2)
-                    } else {
-                        newFrame.origin.x = round(oldFrame.midX - newFrame.width / 2)
-                    }
-                    newFrame.origin.y = oldFrame.maxY - newFrame.height
-                    window.setFrame(newFrame, display: true)
                 }
             }
         }

@@ -316,4 +316,33 @@ struct SettingsSearchTests {
         #expect(Search.anchor("agents.advanced", isWithin: "agents.advanced"))
         #expect(!Search.anchor("agents.advancedLimits", isWithin: "agents.advanced"))
     }
+
+    @Test func conductorProfileAndEffectTuningAreSearchable() throws {
+        let profile = try entry("general.conductorProfile")
+        #expect(profile.pane == .general)
+        #expect(profile.title == "Conductor profile")
+        #expect(profile.section == "Conductor")
+        #expect(ids("conductor profile").first == "general.conductorProfile")
+
+        let expectedTuning: [(String, String)] = [
+            ("transcript.effectEdgeWidth", "Edge width"),
+            ("transcript.effectBlur", "Blur"),
+            ("transcript.effectRise", "Rise"),
+            ("transcript.effectTint", "Tint"),
+        ]
+        for (anchor, title) in expectedTuning {
+            let item = try entry(anchor)
+            #expect(item.pane == .transcript)
+            #expect(item.title == title)
+            #expect(item.section == "Effect Tuning")
+        }
+        #expect(ids("edge width").first == "transcript.effectEdgeWidth")
+        let tuningHits = Set(ids("effect tuning"))
+        for (anchor, _) in expectedTuning {
+            #expect(tuningHits.contains(anchor))
+        }
+        #expect(ids("blur").contains("transcript.effectBlur"))
+        #expect(ids("rise").contains("transcript.effectRise"))
+        #expect(ids("tint").contains("transcript.effectTint"))
+    }
 }

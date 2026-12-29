@@ -196,7 +196,7 @@ extension Typography {
         }
         set {
             switch newValue {
-            case .system: windowAppearance = .system
+            case .system: windowAppearance = nil
             case .light: windowAppearance = .light
             case .softDark, .dark, .hardDark:
                 if let tone = newValue.tone { darkCanvas = tone }

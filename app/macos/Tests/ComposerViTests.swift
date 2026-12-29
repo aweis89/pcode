@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -443,5 +444,172 @@ struct ComposerViTests {
         let (vi, _) = normal("text")
         vi.reset()
         #expect(vi.mode == .insert)
+    }
+
+    @Test func ctrlCCancelsPendingLeaderAndOperatorsBeforePassingThrough() {
+        let ctrlC = ViKey(text: "c", modifiers: .control)
+        let (vi, buffer) = normal("hello world", caret: 0, engine(leader: " "))
+
+        var leaderCancelled = 0
+        vi.onLeaderCancel = { leaderCancelled += 1 }
+
+        // Pending leader is dismissed by Ctrl+C without passing through.
+        #expect(type(" ", vi, buffer) == [.leaderPending])
+        #expect(vi.isPending)
+        #expect(vi.handle(ctrlC, in: buffer) == .handled)
+        #expect(!vi.isPending)
+        #expect(leaderCancelled == 1)
+
+        // Pending operator (`d`) and pending count (`2`) are also cancelled by Ctrl+C.
+        #expect(type("d", vi, buffer) == [.handled])
+        #expect(vi.isPending)
+        #expect(vi.handle(ctrlC, in: buffer) == .handled)
+        #expect(!vi.isPending)
+        #expect(leaderCancelled == 1)
+
+        #expect(type("2", vi, buffer) == [.handled])
+        #expect(vi.isPending)
+        #expect(vi.handle(ctrlC, in: buffer) == .handled)
+        #expect(!vi.isPending)
+
+        // Once nothing is pending, Ctrl+C passes through to the composer.
+        #expect(vi.handle(ctrlC, in: buffer) == .pass)
+    }
+
+    @Test @MainActor func performKeyEquivalentCtrlCCancelsPendingLeaderWithoutClearingDraft() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "deadbeef",
+            existingHostID: "deadbeef", history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let editor = session.editor
+        let textView = editor.textView
+        window.contentView = editor
+        window.makeFirstResponder(textView)
+
+        textView.configureVi(ViSettings(enabled: true, leader: " "))
+        session.replaceText(with: "keep this draft")
+
+        let esc = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53))
+        let space = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: 49))
+        let ctrlC = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{03}", charactersIgnoringModifiers: "c",
+            isARepeat: false, keyCode: 8))
+        let dKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "d", charactersIgnoringModifiers: "d",
+            isARepeat: false, keyCode: 2))
+
+        textView.keyDown(with: esc)
+        #expect(textView.vi?.mode == .normal)
+
+        // Start leader sequence, then press Ctrl+C via performKeyEquivalent: draft must survive.
+        textView.keyDown(with: space)
+        #expect(textView.vi?.isPending == true)
+        #expect(session.toast?.hasPrefix("Leader:") == true)
+
+        #expect(textView.performKeyEquivalent(with: ctrlC))
+        #expect(textView.vi?.isPending == false)
+        #expect(textView.string == "keep this draft")
+        #expect(session.toast == nil)
+
+        // Pending operator (`d`) + Ctrl+C cancels operator without discarding the draft.
+        textView.keyDown(with: dKey)
+        #expect(textView.vi?.isPending == true)
+        #expect(textView.performKeyEquivalent(with: ctrlC))
+        #expect(textView.vi?.isPending == false)
+        #expect(textView.string == "keep this draft")
+
+        // A second Ctrl+C with nothing pending clears the draft as usual.
+        #expect(textView.performKeyEquivalent(with: ctrlC))
+        #expect(textView.string.isEmpty)
+    }
+
+    @Test @MainActor func viModeBadgeTracksLiveComposerModeWithConstantWidth() throws {
+        #expect(ViEngine.Mode.insert.badgeLabel == "INSERT")
+        #expect(ViEngine.Mode.normal.badgeLabel == "NORMAL")
+        #expect(ViEngine.Mode.visual.badgeLabel == "VISUAL")
+        #expect(ViEngine.Mode.visualLine.badgeLabel == "V-LINE")
+
+        // Every mode badge has identical rendered width so switching modes never shifts layout.
+        let widths = [ViEngine.Mode.insert, .normal, .visual, .visualLine].map { mode in
+            NSHostingView(rootView: ComposerViModeBadge(
+                mode: mode, accent: .systemBlue, isDark: true)).fittingSize.width
+        }
+        for width in widths {
+            #expect(abs(width - widths[0]) <= 0.5, "Expected constant badge width, got \(widths)")
+        }
+
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "deadbeef",
+            existingHostID: "deadbeef", history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+        let textView = session.editor.textView
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = session.editor
+
+        textView.configureVi(ViSettings(enabled: false))
+        #expect(session.viMode == nil)
+
+        textView.configureVi(ViSettings(enabled: true))
+        #expect(session.viMode == .insert)
+
+        session.replaceText(with: "hello")
+        let esc = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53))
+        let vKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "v", charactersIgnoringModifiers: "v",
+            isARepeat: false, keyCode: 9))
+        let shiftV = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .shift,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "V", charactersIgnoringModifiers: "V",
+            isARepeat: false, keyCode: 9))
+        let iKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "i", charactersIgnoringModifiers: "i",
+            isARepeat: false, keyCode: 34))
+
+        textView.keyDown(with: esc)
+        #expect(session.viMode == .normal)
+        textView.keyDown(with: vKey)
+        #expect(session.viMode == .visual)
+        textView.keyDown(with: shiftV)
+        #expect(session.viMode == .visualLine)
+        textView.keyDown(with: esc)
+        #expect(session.viMode == .normal)
+        textView.keyDown(with: iKey)
+        #expect(session.viMode == .insert)
+
+        textView.configureVi(ViSettings(enabled: false))
+        #expect(session.viMode == nil)
     }
 }

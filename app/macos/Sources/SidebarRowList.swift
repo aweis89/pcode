@@ -300,3 +300,162 @@ enum SidebarRowList {
         return result
     }
 }
+
+/// Pure Up/Down keyboard navigation over the sidebar's currently visible sessions.
+/// Skips collapsed folders and collapsed sections, preserves on-screen top-to-bottom order
+/// across sections and trays, and clamps cleanly at the first and last visible rows.
+enum SidebarKeyboardNavigation {
+    enum Direction: Equatable {
+        case up
+        case down
+
+        var delta: Int { self == .down ? 1 : -1 }
+    }
+
+    struct FlatVisibility: Equatable {
+        var pinnedCollapsed: Bool = false
+        var unreadCollapsed: Bool = false
+        var runningCollapsed: Bool = false
+        var readCollapsed: Bool = true
+        var doneCollapsed: Bool = true
+        var historyLimit: Int = SidebarPreview.limit
+        var todoLimit: Int = HistoryStore.recentPageSize
+        /// The single row folded Read keeps visible, if any.
+        var foldedReadKey: String? = nil
+    }
+
+    /// Ordered visible row keys for Status / To Do views, matching vertical on-screen order:
+    /// top sections (`Pinned`, `Needs You`, `Drafts`, `Unread`, `To Do`), then `Running`,
+    /// then `Read` / `Done`.
+    static func visibleFlatKeys(
+        sections: [(kind: SidebarFlatSectionKind, keys: [String])],
+        selectedKey: String?,
+        visibility: FlatVisibility
+    ) -> [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ keys: [String]) {
+            for key in keys where seen.insert(key).inserted {
+                ordered.append(key)
+            }
+        }
+
+        // 1. Top list sections
+        for section in sections where ![.running, .read, .done].contains(section.kind) {
+            switch section.kind {
+            case .pinned:
+                if visibility.pinnedCollapsed {
+                    appendUnique(section.keys.filter { $0 == selectedKey })
+                } else {
+                    appendUnique(section.keys)
+                }
+            case .unread:
+                if visibility.unreadCollapsed {
+                    appendUnique(section.keys.filter { $0 == selectedKey })
+                } else {
+                    appendUnique(section.keys)
+                }
+            case .todo:
+                let visible = SidebarPreview.rows(
+                    section.keys,
+                    budget: visibility.todoLimit,
+                    priority: { _ in false },
+                    selected: { $0 == selectedKey }
+                )
+                appendUnique(visible)
+            case .needsYou, .drafts:
+                appendUnique(section.keys)
+            case .running, .read, .done:
+                break
+            }
+        }
+
+        // 2. Running tray
+        if !visibility.runningCollapsed,
+           let running = sections.first(where: { $0.kind == .running }) {
+            appendUnique(running.keys)
+        }
+
+        // 3. Bottom tray (Read in Status, Done in To Do)
+        for section in sections where section.kind == .read || section.kind == .done {
+            switch section.kind {
+            case .read:
+                if visibility.readCollapsed {
+                    if let foldedKey = visibility.foldedReadKey, section.keys.contains(foldedKey) {
+                        appendUnique([foldedKey])
+                    }
+                } else {
+                    let visible = SidebarPreview.rows(
+                        section.keys,
+                        budget: visibility.historyLimit,
+                        priority: { _ in false },
+                        selected: { $0 == selectedKey }
+                    )
+                    appendUnique(visible)
+                }
+            case .done:
+                if !visibility.doneCollapsed {
+                    let visible = SidebarPreview.rows(
+                        section.keys,
+                        budget: visibility.historyLimit,
+                        priority: { _ in false },
+                        selected: { $0 == selectedKey }
+                    )
+                    appendUnique(visible)
+                }
+            default:
+                break
+            }
+        }
+
+        return ordered
+    }
+
+    /// Ordered visible row keys for Projects view, skipping collapsed folders and
+    /// deduplicating repeated fork keys while preserving first-seen order.
+    static func visibleFolderKeys(
+        folders: [(path: String, rowKeys: [String])],
+        collapsedFolders: Set<String>
+    ) -> [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for folder in folders where !collapsedFolders.contains(folder.path) {
+            for key in folder.rowKeys where seen.insert(key).inserted {
+                ordered.append(key)
+            }
+        }
+        return ordered
+    }
+
+    /// Ordered visible row keys for Recent (`.none`) view, respecting history budget
+    /// while keeping the selected row reachable.
+    static func visibleUngroupedKeys(
+        keys: [String],
+        selectedKey: String?,
+        historyLimit: Int
+    ) -> [String] {
+        SidebarPreview.rows(
+            keys,
+            budget: historyLimit,
+            priority: { _ in false },
+            selected: { $0 == selectedKey }
+        )
+    }
+
+    /// Next row key when stepping `direction` from `currentKey` within `visibleKeys`.
+    /// Clamps at boundaries (`0` and `visibleKeys.count - 1`). When `currentKey` is nil or
+    /// absent from `visibleKeys`, Down starts at the first visible row and Up starts at the last.
+    static func targetKey(
+        direction: Direction,
+        from currentKey: String?,
+        in visibleKeys: [String]
+    ) -> String? {
+        guard !visibleKeys.isEmpty else { return nil }
+        guard let currentKey, let index = visibleKeys.firstIndex(of: currentKey) else {
+            return direction == .down ? visibleKeys.first : visibleKeys.last
+        }
+        let nextIndex = min(max(index + direction.delta, 0), visibleKeys.count - 1)
+        return visibleKeys[nextIndex]
+    }
+}

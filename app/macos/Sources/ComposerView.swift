@@ -87,6 +87,9 @@ struct NativeSessionPaneContent: View {
     @State private var transcriptHeight: CGFloat = 0
     /// Completions clear the whole frame, whether controls sit above or below the text.
     @State private var composerStackHeight: CGFloat = 0
+    /// Horizontal offset of the text editor inside `ComposerFrame` (accounts for the leading `+` button).
+    @State private var editorLeadingOffset: CGFloat = 0
+    private static let composerFrameSpace = "pcode.composerFrame"
     @AppStorage(ComposerStyle.key) private var style = ComposerStyle.classic
     @AppStorage(ModelPlacement.key) private var placement = ModelPlacement.aboveEditor
     /// True while `composerCard` is mounted so deferred composer-anchored popovers wait for their anchor.
@@ -490,6 +493,7 @@ struct NativeSessionPaneContent: View {
                         }
                         .onDisappear { composerCardMounted = false }
                     }
+                    .coordinateSpace(name: Self.composerFrameSpace)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerStackHeight = $0 }
                     .overlay(alignment: .topLeading) {
                         if interactive, workerID == nil, !hideComposer {
@@ -497,7 +501,7 @@ struct NativeSessionPaneContent: View {
                                 completion: session.completion,
                                 maxWidth: cardWidth,
                                 maxHeight: completionMaxHeight,
-                                anchorX: { session.menuAnchorX() },
+                                anchorX: { session.menuAnchorX(leadingOffset: editorLeadingOffset) },
                                 onAccept: { session.takeRow($0) })
                         }
                     }
@@ -729,9 +733,13 @@ struct NativeSessionPaneContent: View {
         }
     }
 
-    /// Context (when the controls row doesn't have it), microphone and send.
+    /// Vi mode badge (when enabled), context (when the controls row doesn't have it), microphone and send.
     private var trailingControls: some View {
         HStack(spacing: 5) {
+            if interactive, let viMode = session.viMode {
+                ComposerViModeBadge(
+                    mode: viMode, accent: theme.accent, isDark: theme.isDark, scale: controlScale)
+            }
             if !contextAboveEditor, !activeContext.isEmpty {
                 ContextUsageIndicator(raw: activeContext, scale: controlScale)
             }
@@ -769,6 +777,11 @@ struct NativeSessionPaneContent: View {
                     ComposerStaticText(
                         text: session.textView?.string ?? "", placeholder: editorPlaceholder, style: style)
                 }
+            }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.frame(in: .named(Self.composerFrameSpace)).minX
+            } action: { offset in
+                if abs(offset - editorLeadingOffset) > 0.5 { editorLeadingOffset = offset }
             }
             .background(alignment: .topLeading) {
                 if interactive, !session.isConductor {
@@ -852,12 +865,18 @@ struct NativeSessionPaneContent: View {
             conductorNewButton(workspace: workspace, iconOnly: width < 500)
         }
         if draftMode == .shell {
-            modeBadge(icon: "terminal", title: "Shell", tint: .orange)
+            StripDensityReader { density in
+                modeBadge(icon: "terminal", title: "Shell", tint: .orange, compact: !density.showsLabels)
+            }
         } else if draftMode == .unknownCommand {
             ComposerUnknownCommandBadge(
                 draft: session.draftCommand, catalog: session.completion.catalog, isDark: theme.isDark)
         }
-        if status.sendModeOnce || status.sendMode != "steering" { sendModeButton(status: status) }
+        if status.sendModeOnce || status.sendMode != "steering" {
+            StripDensityReader { density in
+                sendModeButton(status: status, density: density)
+            }
+        }
     }
 
     private var messageMenu: some View {
@@ -865,7 +884,7 @@ struct NativeSessionPaneContent: View {
             if !session.isConductor {
                 Button("Insert File…") { session.openFilePicker() }
             }
-            Button("Paste Image") { _ = session.pasteImage(from: .general) }
+            Button("Paste Image") { session.pasteImage(from: .general, notifyIfEmpty: true) }
             Button("Take Screenshot") { session.takeScreenshot() }
             Picker("Send Mode (Ctrl+S)", selection: Binding(
                 get: { session.nextSendMode }, set: { session.selectSendMode($0) }
@@ -880,19 +899,22 @@ struct NativeSessionPaneContent: View {
         .help("Attachments and send mode").accessibilityLabel("Message options")
     }
 
-    private func modeBadge(icon: String, title: String, tint: Color) -> some View {
+    private func modeBadge(icon: String, title: String, tint: Color, compact: Bool = false) -> some View {
         HStack(spacing: 3.5) {
             Image(systemName: icon)
                 .font(.system(size: 9.5 * controlScale, weight: .semibold))
-            Text(title)
-                .font(.system(size: Typography.secondarySize * controlScale, weight: .semibold))
-                .lineLimit(1)
+            if !compact {
+                Text(title)
+                    .font(.system(size: Typography.secondarySize * controlScale, weight: .semibold))
+                    .lineLimit(1)
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(tint.opacity(0.95))
-        .padding(.horizontal, 7)
+        .padding(.horizontal, compact ? 5.5 : 7)
         .padding(.vertical, 3)
         .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.16 : 0.12)))
+        .help("\(title) command")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title) command")
     }
@@ -991,29 +1013,54 @@ struct NativeSessionPaneContent: View {
         .accessibilityLabel("Clear Conductor conversation")
     }
 
+    /// Label for `sendModeButton` at `density`, or nil when compacting to its symbol.
+    static func sendModeLabel(mode: String, once: Bool, density: ComposerStripDensity) -> String? {
+        switch density {
+        case .full: once ? "\(mode) (once)" : mode
+        case .compact, .tight: once ? "\(mode) 1×" : mode
+        case .snug, .minimal: nil
+        }
+    }
+
     @ViewBuilder
-    private func sendModeButton(status: ComposerStatus) -> some View {
-        let labelText = status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode
+    private func sendModeButton(status: ComposerStatus, density: ComposerStripDensity = .full) -> some View {
+        let fullLabel = status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode
+        let visibleLabel = Self.sendModeLabel(mode: status.sendMode, once: status.sendModeOnce, density: density)
         let isInterrupt = status.sendMode == "interrupt"
         let pillTint: Color = isInterrupt
             ? .orange
             : (status.sendModeOnce ? Color(nsColor: theme.accent) : .primary)
-        let pill = Text(labelText)
-            .font(.system(size: Typography.secondarySize * controlScale, weight: labelText == "steering" ? .regular : .medium))
-            .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint : .secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.09 : 0)))
-            .contentShape(Capsule())
-            .accessibilityLabel("Send mode")
-            .accessibilityValue(labelText)
+        let pill = HStack(spacing: 3) {
+            if let visibleLabel {
+                Text(visibleLabel)
+                    .font(.system(
+                        size: Typography.secondarySize * controlScale,
+                        weight: fullLabel == "steering" ? .regular : .medium))
+                    .lineLimit(1)
+            } else {
+                Image(systemName: SendMode(named: status.sendMode).symbol)
+                    .font(.system(size: 9.5 * controlScale, weight: .semibold))
+                if status.sendModeOnce {
+                    Text("1×")
+                        .font(.system(size: Typography.secondarySize * controlScale, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint : .secondary)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, visibleLabel == nil ? 5.5 : 7)
+        .padding(.vertical, 3.5)
+        .background(Capsule().fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.09 : 0)))
+        .contentShape(Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Send mode")
+        .accessibilityValue(fullLabel)
 
         if interactive {
             Button { session.cycleSendMode() } label: { pill }
                 .modifier(ComposerControl())
-                .help("Send mode for the next message (Ctrl+S)")
+                .help("Send mode: \(fullLabel) (Ctrl+S)")
         } else {
             pill
         }
@@ -1215,6 +1262,7 @@ struct ComposerCompletionLayer: View {
         let visibleRows: Int
         let size: CGSize
         let scrollable: Bool
+        let showsFooter: Bool
 
         var isStacked: Bool { rowStyle == .stacked }
     }
@@ -1243,9 +1291,8 @@ struct ComposerCompletionLayer: View {
                         maxWidth: maxWidth,
                         maxHeight: maxHeight)
                     // The card's text starts at its own inset; the list's text lines up with the word.
-                    let rawX = (anchorX() ?? 0)
-                        - CompletionLayer.textInset - CompletionLayer.listPadding
-                    let x = min(max(0, rawX), max(0, maxWidth - layout.size.width))
+                    let x = Self.popupX(
+                        anchorX: anchorX(), cardWidth: layout.size.width, maxWidth: maxWidth)
                     CompletionList(
                         rows: completion.rows.map { ($0.display, $0.meta) },
                         selected: completion.selected,
@@ -1253,6 +1300,7 @@ struct ComposerCompletionLayer: View {
                         rowHeight: layout.rowHeight,
                         rowStyle: layout.rowStyle,
                         showsScrollIndicators: layout.scrollable,
+                        showsFooter: layout.showsFooter,
                         onAccept: onAccept)
                         .frame(width: layout.size.width, height: layout.size.height)
                         .pcodeCardSurface(style)
@@ -1284,6 +1332,13 @@ struct ComposerCompletionLayer: View {
             + 2 * CompletionLayer.stackedRowPadding
     }
 
+    /// Horizontal offset of the completion card inside its composer container, aligning
+    /// row text with `anchorX` while staying clamped within `[0, maxWidth - cardWidth]`.
+    static func popupX(anchorX: CGFloat?, cardWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let rawX = (anchorX ?? 0) - CompletionLayer.textInset - CompletionLayer.listPadding
+        return min(max(0, rawX), max(0, maxWidth - cardWidth))
+    }
+
     /// Adaptive layout for the native composer's completion card: inline two-column rows
     /// when descriptions have room to stay readable, switching to stacked name-over-
     /// description rows when a narrow card or large font would squeeze descriptions short.
@@ -1299,7 +1354,8 @@ struct ComposerCompletionLayer: View {
                 rowHeight: rowHeight(fonts),
                 visibleRows: 0,
                 size: .zero,
-                scrollable: false)
+                scrollable: false,
+                showsFooter: false)
         }
 
         let texts = rows.map(\.display)
@@ -1341,7 +1397,9 @@ struct ComposerCompletionLayer: View {
             rowCap = CompletionLayer.maxRows
         }
 
-        let verticalChrome = 2 * CompletionLayer.listPadding
+        let footerHeight = CompletionLayer.footerHeight(fonts: fonts)
+        let showsFooter = maxHeight.map { $0 >= heightPerRow + 2 * CompletionLayer.listPadding + footerHeight } ?? true
+        let verticalChrome = 2 * CompletionLayer.listPadding + (showsFooter ? footerHeight : 0)
         let maxFittingRows: Int
         if let maxHeight {
             let usable = max(0, maxHeight - verticalChrome)
@@ -1359,7 +1417,8 @@ struct ComposerCompletionLayer: View {
             rowHeight: heightPerRow,
             visibleRows: visibleRows,
             size: CGSize(width: cardWidth, height: cardHeight),
-            scrollable: scrollable)
+            scrollable: scrollable,
+            showsFooter: showsFooter)
     }
 }
 
@@ -1399,48 +1458,5 @@ private struct WorktreeOffer: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
-    }
-}
-
-/// A card above the composer for a startup state, with optional buttons.
-private struct ComposerNotice: View {
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    let title: String
-    let detail: String
-    let isError: Bool
-    let actions: [(String, () -> Void)]
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Circle()
-                .fill(isError ? Color.pcodeError : Color.pcodeAttention)
-                .frame(width: 7, height: 7)
-                .padding(.top, 5)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(surfaceColors.foreground.opacity(0.9))
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(surfaceColors.foreground.opacity(0.65))
-                    .lineLimit(8)
-                    .textSelection(.enabled)
-            }
-            Spacer(minLength: 8)
-            ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
-                Button(action.0, action: action.1)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 9)
-                .fill(surfaceColors.background)
-                .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isError ? Color.red.opacity(0.45) : surfaceColors.divider, lineWidth: 1))
     }
 }

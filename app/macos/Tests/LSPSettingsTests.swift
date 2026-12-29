@@ -72,6 +72,56 @@ struct LSPSettingsTests {
         try await Self.waitUntil { model.resolutions["go"] == .unavailable(.disabled) }
     }
 
+    @Test @MainActor func refreshIfNeededCachesProbesUntilExplicitCheckAgain() async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fakeGopls = try Self.writeExecutable("gopls", in: dir)
+        let captures = LSPCounter()
+        let defaults = try Self.scratchDefaults()
+        let model = LSPSettingsModel(
+            defaults: defaults,
+            dismissals: LSPHintDismissals(defaults: defaults),
+            environment: LSPEnvironment(capture: { _ in
+                captures.increment()
+                return ["PATH": dir.path]
+            }),
+            notificationCenter: NotificationCenter()
+        )
+
+        model.refreshIfNeeded()
+        try await Self.waitUntil { model.resolutions["go"] == .found(fakeGopls) }
+        #expect(captures.value == 1)
+
+        // Switching away and returning to Language Servers keeps cached resolutions without re-probing.
+        model.refreshIfNeeded()
+        #expect(model.resolutions["go"] == .found(fakeGopls))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(captures.value == 1)
+
+        // Explicit Refresh / Check Again re-captures the login shell environment and re-probes.
+        model.checkAgain()
+        #expect(model.resolutions["go"] == .checking)
+        try await Self.waitUntil { model.resolutions["go"] == .found(fakeGopls) }
+        #expect(captures.value == 2)
+    }
+
+    @Test @MainActor func resetAllClearsAllOverridesAndDismissals() throws {
+        let defaults = try Self.scratchDefaults()
+        let dismissals = LSPHintDismissals(defaults: defaults)
+        let model = Self.model(defaults: defaults, dismissals: dismissals)
+        #expect(!model.hasCustomizations)
+
+        model.setCommandLine("/opt/rust-analyzer", id: "rust")
+        model.setEnabled(false, id: "go")
+        dismissals.dismiss("python")
+        #expect(model.hasCustomizations)
+
+        model.resetAll()
+        #expect(!model.hasCustomizations)
+        #expect(LSPConfigStore.loadOverrides(defaults: defaults).isEmpty)
+        #expect(!dismissals.isDismissed("python"))
+    }
+
     // MARK: - Hint text
 
     @Test func installHintsAreInTheRegistry() {

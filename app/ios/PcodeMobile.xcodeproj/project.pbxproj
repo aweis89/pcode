@@ -52,6 +52,7 @@
 		AC10500000000000000000B3 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = UITests; sourceTree = "<group>"; };
 		AC10500000000000000000C1 /* Shared Figures */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Figures"; path = ../shared/Figures; sourceTree = "<group>"; };
 		AC10500000000000000000C6 /* Shared Names */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Names"; path = ../shared/Names; sourceTree = "<group>"; };
+		ACD1C70000000000000000F1 /* Shared Speech */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Speech"; path = ../shared/Speech; sourceTree = "<group>"; };
 		AC10500000000000000000C5 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
@@ -71,6 +72,7 @@
 				AC1050000000000000000008 /* Sources */,
 				AC10500000000000000000C1 /* Shared Figures */,
 				AC10500000000000000000C6 /* Shared Names */,
+				ACD1C70000000000000000F1 /* Shared Speech */,
 				AC1050000000000000000009 /* Tests */,
 				AC10500000000000000000C5 /* Shared Tests */,
 				AC10500000000000000000B3 /* UITests */,
@@ -114,6 +116,7 @@
 				AC1050000000000000000008 /* Sources */,
 				AC10500000000000000000C1 /* Shared Figures */,
 				AC10500000000000000000C6 /* Shared Names */,
+				ACD1C70000000000000000F1 /* Shared Speech */,
 			);
 			name = PcodeMobile;
 			packageProductDependencies = (
@@ -264,7 +267,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -280,7 +283,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 6.0;

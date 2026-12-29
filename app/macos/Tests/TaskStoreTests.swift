@@ -1902,4 +1902,59 @@ extension TaskStoreTests {
         #expect(sixtyFooter.footerWidth <= 448, "Footer must not overflow the 448pt content width (got \(sixtyFooter.footerWidth))")
         #expect(sixtyFooter.footerHeight > 0 && sixtyFooter.footerHeight < 36)
     }
+
+    @Test func taskDetailSheetGuardsUnsavedEditsAndCloseTooltip() {
+        // Clean read mode: Esc closes and the tooltip says so.
+        #expect(TaskDetailSheetGuard.closeShortcutEnabled(isEditing: false, hasUnsavedChanges: false))
+        #expect(TaskDetailSheetGuard.closeHelp(isEditing: false, hasUnsavedChanges: false) == "Close (Esc)")
+        #expect(TaskDetailSheetGuard.closeAction(hasUnsavedChanges: false) == .dismiss)
+
+        // Dirty read or edit mode: Esc is suppressed, tooltip drops "(Esc)", and Close confirms discard.
+        for editing in [false, true] {
+            #expect(!TaskDetailSheetGuard.closeShortcutEnabled(isEditing: editing, hasUnsavedChanges: true))
+            #expect(TaskDetailSheetGuard.closeHelp(isEditing: editing, hasUnsavedChanges: true) == "Close")
+            #expect(TaskDetailSheetGuard.closeAction(hasUnsavedChanges: true) == .confirmDiscard)
+        }
+
+        // Clean edit mode: Esc belongs to Cancel (preview), not Close, and closing needs no confirmation.
+        #expect(!TaskDetailSheetGuard.closeShortcutEnabled(isEditing: true, hasUnsavedChanges: false))
+        #expect(TaskDetailSheetGuard.closeHelp(isEditing: true, hasUnsavedChanges: false) == "Close")
+        #expect(TaskDetailSheetGuard.closeAction(hasUnsavedChanges: false) == .dismiss)
+
+        // Dirty detection checks title (trimmed), body, model, effort, done, and blockers.
+        var saved = BoardTask(
+            id: "edit0001", title: "Ship fix", body: "Original notes", done: false,
+            blockedBy: ["blk1"]
+        )
+        saved.model = "anthropic:claude-sonnet"
+        saved.effort = "medium"
+        #expect(!TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "  Ship fix  ", body: "Original notes",
+            model: "anthropic:claude-sonnet", effort: "medium", done: false, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix v2", body: "Original notes",
+            model: "anthropic:claude-sonnet", effort: "medium", done: false, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix", body: "Edited notes",
+            model: "anthropic:claude-sonnet", effort: "medium", done: false, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix", body: "Original notes",
+            model: "", effort: "medium", done: false, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix", body: "Original notes",
+            model: "anthropic:claude-sonnet", effort: "high", done: false, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix", body: "Original notes",
+            model: "anthropic:claude-sonnet", effort: "medium", done: true, blockedBy: ["blk1"]))
+        #expect(TaskDetailSheetGuard.hasUnsavedChanges(
+            saved: saved, title: "Ship fix", body: "Original notes",
+            model: "anthropic:claude-sonnet", effort: "medium", done: false, blockedBy: []))
+    }
+
+    @Test func boardDropValidationRejectsInboxLane() {
+        #expect(BoardLaneDropTarget.acceptsDrop(on: .backlog))
+        #expect(BoardLaneDropTarget.acceptsDrop(on: .running))
+        #expect(BoardLaneDropTarget.acceptsDrop(on: .done))
+        #expect(!BoardLaneDropTarget.acceptsDrop(on: .needsYou))
+    }
 }
