@@ -10,6 +10,8 @@ app/ios (SwiftUI) ── WebSocket, encrypted, a key per phone ── pcode mobi
 
 ## Run it
 
+Requires iOS 26 or later. Test [dictation](../docs/app/composer.md#dictation) on a physical phone for microphone routing, interruptions and on-device models.
+
 ```sh
 xcodebuild -downloadPlatform iOS     # once: the simulator, about 9 GB
 pcode mobile                         # leave running

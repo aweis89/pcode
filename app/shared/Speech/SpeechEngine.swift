@@ -2,8 +2,30 @@ import AVFoundation
 import Foundation
 import Speech
 
+/// What turns the microphone into text: `SpeechEngine`, or a stand-in in tests.
+@MainActor
+protocol SpeechTranscribing: AnyObject, Sendable {
+    /// Returns once transcription runs. The microphone may be listening well before that.
+    func start() async throws
+    /// Stops listening and returns all the text, waiting for `start` if it is still going.
+    func finish() async -> String
+    func cancel() async
+}
+
+/// What an engine reports while it runs. `level` comes from the audio thread.
+struct SpeechEvents {
+    /// The microphone opened, or closed again while the language model downloads.
+    let listening: @MainActor (Bool) -> Void
+    let text: @MainActor (_ finalized: String, _ volatile: String) -> Void
+    let level: @Sendable (Float) -> Void
+    /// The audio as the recogniser gets it, off the main thread. Nil unless it is being kept.
+    let audio: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    /// The audio route changed and the microphone stopped.
+    let interrupted: @MainActor () -> Void
+}
+
 /// Live on-device transcription: the microphone through `AVAudioEngine` into a
-/// `SpeechAnalyzer` running `SpeechTranscriber`. Nothing leaves the Mac, and no audio is
+/// `SpeechAnalyzer` running `SpeechTranscriber`. Nothing leaves the device, and no audio is
 /// kept unless the user turned on the dictation log (`DictationLog`).
 ///
 /// The microphone opens first and what it hears is queued until the model has loaded, so the
@@ -21,22 +43,30 @@ final class SpeechEngine: SpeechTranscribing {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedLocale: "Dictation doesn't support this Mac's language yet."
+            case .unsupportedLocale: "Dictation doesn't support this language yet."
             case .noMicrophone: "No microphone is available."
             case .noAudioFormat: "The microphone's audio format isn't supported."
             }
         }
     }
 
+    // A private copy handed off once, never mutated again after the tap yields it.
+    private struct Sample: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+    }
+
     private let audioEngine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     /// Audio straight from the microphone, waiting for the model.
-    private var heard: AsyncStream<AVAudioPCMBuffer>.Continuation?
+    private var heard: AsyncStream<Sample>.Continuation?
     private var startup: Task<Void, Error>?
     /// Hands queued and live audio to the analyzer in its own format.
     private var pump: Task<Void, Never>?
     private var results: Task<String, Error>?
+    #if os(iOS)
+    private var sessionActive = false
+    #endif
     private var tapInstalled = false
     private var cancelled = false
     private var routeObserver: NSObjectProtocol?
@@ -59,6 +89,7 @@ final class SpeechEngine: SpeechTranscribing {
     }
 
     private func run() async throws {
+        try checkCancelled()
         var (audio, natural) = try openMicrophone()
         var locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
         if locale == nil { locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) }
@@ -111,11 +142,17 @@ final class SpeechEngine: SpeechTranscribing {
     }
 
     /// Starts recording into a queue.
-    private func openMicrophone() throws -> (AsyncStream<AVAudioPCMBuffer>, AVAudioFormat) {
+    private func openMicrophone() throws -> (AsyncStream<Sample>, AVAudioFormat) {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker])
+        try session.setActive(true)
+        sessionActive = true
+        #endif
         let node = audioEngine.inputNode
         let natural = node.outputFormat(forBus: 0)
         guard natural.sampleRate > 0, natural.channelCount > 0 else { throw Failure.noMicrophone }
-        let (audio, continuation) = AsyncStream.makeStream(of: AVAudioPCMBuffer.self)
+        let (audio, continuation) = AsyncStream.makeStream(of: Sample.self)
         heard = continuation
         node.installTap(
             onBus: 0, bufferSize: 1024, format: natural,
@@ -169,29 +206,35 @@ final class SpeechEngine: SpeechTranscribing {
             tapInstalled = false
         }
         audioEngine.stop()
+        #if os(iOS)
+        if sessionActive {
+            sessionActive = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #endif
         heard?.finish()
         heard = nil
     }
 
     /// The tap block, made outside the main actor: it runs on the audio thread.
     nonisolated private static func tap(
-        onLevel: @escaping @Sendable (Float) -> Void, into queue: AsyncStream<AVAudioPCMBuffer>.Continuation
+        onLevel: @escaping @Sendable (Float) -> Void, into queue: AsyncStream<Sample>.Continuation
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             onLevel(level(of: buffer))
             // The engine may reuse its buffer once this returns.
-            if let kept = copy(buffer) { queue.yield(kept) }
+            if let kept = copy(buffer) { queue.yield(Sample(buffer: kept)) }
         }
     }
 
     /// Converts `audio` in order until it ends, then ends `input`.
     nonisolated private static func pump(
-        _ audio: AsyncStream<AVAudioPCMBuffer>, converter: AVAudioConverter?, format: AVAudioFormat,
+        _ audio: AsyncStream<Sample>, converter: sending AVAudioConverter?, format: AVAudioFormat,
         into input: AsyncStream<AnalyzerInput>.Continuation, onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
     ) -> Task<Void, Never> {
         Task.detached(priority: .userInitiated) {
-            for await buffer in audio {
-                if let converted = convert(buffer, with: converter, to: format) {
+            for await sample in audio {
+                if let converted = convert(sample.buffer, with: converter, to: format) {
                     onAudio?(converted)
                     input.yield(AnalyzerInput(buffer: converted))
                 }

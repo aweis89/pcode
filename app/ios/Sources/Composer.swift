@@ -13,6 +13,8 @@ struct Composer: View {
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
+    @State private var voice = VoiceDraft()
+    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
     @State private var isAttaching = false
 
     private var problem: String? {
@@ -36,7 +38,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let problem {
+            if let problem = voice.problem ?? problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.red)
@@ -47,35 +49,45 @@ struct Composer: View {
                 }
                 TextField(
                     isWorking ? "Add to this turn" : "Message",
-                    text: Binding { draft } set: { draft = $0 }, axis: .vertical)
+                    text: Binding { voice.preview(draft) } set: { if !voice.active { draft = $0 } }, axis: .vertical)
+                    .disabled(voice.active)
                     .font(.body)
                     .lineLimit(1...8)
                     .focused(isTyping)
                     .accessibilityIdentifier("message")
                 HStack(spacing: 10) {
-                    if !hasEnded {
+                    if !hasEnded && !voice.active {
                         AttachButton(
                             files: Binding { attachments } set: { attachments = $0 },
                             problem: Binding { problem } set: { problem = $0 }, isLoading: $isAttaching)
                     }
-                    if let choice, !hasEnded {
+                    if let choice, !hasEnded && !voice.active {
                         ModelPill(choice: choice, isPicking: $isPicking)
                     }
-                    Spacer(minLength: 0)
+                    if !voice.active { Spacer(minLength: 0) }
+                    if !hasEnded {
+                        DictationControls(voice: voice, draft: Binding { draft } set: { draft = $0 })
+                    }
                     // On the buttons alone: the pill's sheet would inherit the font too.
                     Group {
-                        if isWorking {
+                        if isWorking && !voice.active {
                             Button("Stop", systemImage: "stop.circle.fill") {
                                 Task { problem = await gateway.stop(session) }
                             }
                             .tint(.red)
                         }
                         // Without a connection too: it goes once there is one.
-                        Button("Send", systemImage: "arrow.up.circle.fill") {
-                            gateway.sendDraft(to: session)
-                            onSent()
+                        Button(voice.active ? "Finish and send" : "Send", systemImage: "arrow.up.circle.fill") {
+                            if voice.active {
+                                Task {
+                                    await voice.finish(cleanup: cleanup) { complete in
+                                        draft = voice.preview(draft)
+                                        if complete { send() }
+                                    }
+                                }
+                            } else { send() }
                         }
-                        .disabled(isEmpty || isAttaching || hasEnded)
+                        .disabled((voice.active ? !voice.listening : isEmpty) || isAttaching || hasEnded)
                     }
                     .labelStyle(.iconOnly)
                     .font(.title)
@@ -89,5 +101,12 @@ struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
+        .onChange(of: session) { voice.cancel() }
+    }
+
+    private func send() {
+        voice.problem = nil
+        gateway.sendDraft(to: session)
+        onSent()
     }
 }
