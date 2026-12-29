@@ -37,7 +37,7 @@ struct SessionListView: View {
                             description: isSearching ? nil : Text(gateway.projects.isEmpty
                                 ? "Start one in pcode on your Mac." : "Start one with the pencil above."))
                     case .connecting, .disconnected, .connected:
-                        ProgressView("Connecting")
+                        ProgressView("Connecting").progressViewStyle(ConnectingStyle())
                     case .failed:
                         EmptyView()
                     }
@@ -191,7 +191,7 @@ private struct StateMark: View {
         Image(systemName: symbol)
             .font(.system(size: group == .needs ? 13 : 9))
             .foregroundStyle(color)
-            .overlay { if isSpinning { ProgressView().controlSize(.mini).tint(.primary) } }
+            .overlay { if isSpinning { RunningDot() } }
             .frame(width: 14)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
@@ -221,5 +221,51 @@ private struct StateMark: View {
         case .running: "Working"
         case .read: "Read"
         }
+    }
+}
+
+/// The Mac sidebar's RunningDot: a steady center and a fading arc, one orbit every 1.5s.
+private struct RunningDot: View {
+    var size: CGFloat = 14
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var spinning = false
+
+    private var ink: Color {
+        scheme == .dark
+            ? Color(red: 0.60, green: 0.54, blue: 0.97)
+            : Color(red: 0.42, green: 0.33, blue: 0.85)
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(ink.opacity(0.85)).frame(width: size * 0.4, height: size * 0.4)
+            if reduceMotion {
+                Circle().strokeBorder(ink, lineWidth: 1.5)
+            } else {
+                Circle().trim(from: 0, to: 0.32)
+                    .stroke(
+                        AngularGradient(colors: [ink.opacity(0), ink], center: .center,
+                                        startAngle: .zero, endAngle: .degrees(360 * 0.32)),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .padding(0.8)
+                    .rotationEffect(.degrees(spinning ? 360 : 0))
+                    .animation(.linear(duration: 1.5).repeatForever(autoreverses: false), value: spinning)
+                    .onAppear { spinning = true }
+                    .onDisappear { spinning = false }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ConnectingStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack {
+            RunningDot(size: 24)
+            configuration.label
+        }
+        .foregroundStyle(.secondary)
     }
 }
