@@ -99,7 +99,8 @@ struct AppCanvasTests {
     @Test func tonesClassifyAndNamesAreUnique() {
         #expect(Set(Self.canvases.map(\.fileName)).count == Self.canvases.count)
         for canvas in Self.canvases {
-            #expect(AppTheme.appearance(ofThemeText: canvas.ghosttyTheme) == (canvas.tone.isLight ? .light : .dark))
+            #expect((canvas.background.luminance >= 0.18) == canvas.tone.isLight)
+            #expect(canvas.ghosttyTheme.contains("\nbackground = \(canvas.background.hexString)\n"))
             #expect(canvas.ghosttyTheme.split(separator: "\n").count == 22)
         }
         for palette in AppPalette.all {
@@ -115,8 +116,10 @@ struct AppCanvasTests {
         #expect(muted.prose == muted.foreground)
     }
 
-    @Test func overrideFilePointsAtTheCanvasesUntilGhosttyThemesAreOn() throws {
+    @Test func terminalUsesNativeCanvasesEvenWithLegacyThemePreferences() throws {
         let scratch = ScratchDefaults("canvas")
+        scratch.defaults.set(true, forKey: "PcodeUsesGhosttyThemes")
+        scratch.defaults.set("Nord Light", forKey: "PCodeThemeLight")
         defer { scratch.remove() }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -124,28 +127,20 @@ struct AppCanvasTests {
         let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
         typography.lightPalette = .forest
         typography.darkPalette = .midnight
-        typography.lightTheme = "Nord Light"
         typography.canvasMode = .hardDark
         #expect(typography.canvasMode == .hardDark)
 
-        func override() throws -> String {
-            try String(contentsOfFile: #require(typography.syncGhosttyOverrideFile(to: path)), encoding: .utf8)
-        }
-        var text = try override()
+        let written = try #require(typography.syncGhosttyOverrideFile(to: path, userConfig: .init()))
+        let text = try String(contentsOfFile: written, encoding: .utf8)
         #expect(text.contains("window-theme = dark\n"))
         #expect(text.contains("light:\"\(dir.path)/pcode-theme-forest-light\",dark:\"\(dir.path)/pcode-theme-midnight-hard-dark\""))
         #expect(try String(contentsOf: dir.appendingPathComponent("pcode-theme-forest-light"), encoding: .utf8)
             == AppCanvas(palette: .forest, tone: .light).ghosttyTheme)
 
-        // A picked Ghostty theme waits, unused, until it is asked for.
-        typography.usesGhosttyThemes = true
-        text = try override()
-        #expect(text.contains("light:\"Nord Light\""))
-        #expect(!text.contains("pcode-theme-"))
-        #expect(typography.canvasMode == .dark)
-
+        #expect(try String(contentsOf: dir.appendingPathComponent("pcode-theme-midnight-hard-dark"), encoding: .utf8)
+            == AppCanvas(palette: .midnight, tone: .hardDark).ghosttyTheme)
         typography.reset()
-        #expect(!typography.usesGhosttyThemes && typography.darkCanvas == .dark && typography.proseColor == .soft)
+        #expect(typography.darkCanvas == .dark && typography.proseColor == .soft)
     }
 
     @Test func followsMacOSWhateverTheGhosttyConfigSays() throws {
@@ -183,26 +178,6 @@ struct AppCanvasTests {
         text = try override("background = #fdf6e3\n", systemIsDark: false)
         #expect(text.hasSuffix(dark))
         #expect(!typography.overrideIsStale(systemIsDark: false))
-
-        // Asking for Ghostty themes keeps the user's own colours.
-        typography.usesGhosttyThemes = true
-        text = try override("background = #fdf6e3\n", systemIsDark: false)
-        #expect(!text.contains("background ="))
-    }
-
-    @Test func ghosttyThemesHaveOneDark() {
-        let scratch = ScratchDefaults("canvas-ghostty")
-        defer { scratch.remove() }
-        let typography = Typography(defaults: scratch.defaults, codeFamilyAvailable: true)
-        typography.canvasMode = .hardDark
-        typography.usesGhosttyThemes = true
-        #expect(typography.canvasModes == [.system, .light, .dark])
-        typography.canvasMode = .dark
-        typography.usesGhosttyThemes = false
-        #expect(typography.canvasMode == .hardDark, "the canvas choice survives a visit to Ghostty themes")
-        typography.windowAppearance = nil
-        typography.usesGhosttyThemes = true
-        #expect(typography.canvasMode == nil)
     }
 
     @Test func openResultsRedrawWhenTheirColorsChange() {

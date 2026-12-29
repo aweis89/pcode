@@ -232,7 +232,7 @@ enum NativeCommands {
             }
             return .usage("Usage: /prompt-style [band|left-wash|right-pill|bar]")
         case "/theme", "/syntax", "/theme-preview":
-            return .unsupported("Pcode.app follows macOS appearance and its Ghostty theme; \(name) styles the terminal editor only.")
+            return .unsupported("Choose a theme in Settings > Appearance; \(name) styles the terminal editor only.")
         case "/redraw":
             return .ignore
         case "/browser":

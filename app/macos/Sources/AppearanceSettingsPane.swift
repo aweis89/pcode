@@ -36,8 +36,8 @@ struct AppearanceSettingsPane: View {
 
             Section {
                 Picker("Appearance", selection: $typography.canvasMode) {
-                    ForEach(typography.canvasModes) { mode in
-                        Text(mode.label).tag(Typography.CanvasMode?.some(mode))
+                    ForEach(Typography.CanvasMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -160,40 +160,15 @@ struct AppearanceSettingsPane: View {
             }
 
             Section {
-                Toggle(isOn: $typography.usesGhosttyThemes) {
-                    SettingLabel(
-                        "Use Ghostty themes",
-                        detail: "Paint the background and text from a Ghostty theme. Colors above still set buttons and status.")
+                Button("Open Ghostty Config…") {
+                    (NSApp.delegate as? AppDelegate)?.ghostty.openConfig()
                 }
-                .settingsAnchor("appearance.usesGhosttyThemes")
-                LabeledContent {
-                    ThemePicker(selection: $typography.lightTheme, appearance: .light)
-                } label: {
-                    ghosttyThemeLabel("Light theme", .light)
-                }
-                .settingsAnchor("appearance.lightTheme")
-                .disabled(!typography.usesGhosttyThemes)
-                LabeledContent {
-                    ThemePicker(selection: $typography.darkTheme, appearance: .dark)
-                } label: {
-                    ghosttyThemeLabel("Dark theme", .dark)
-                }
-                .settingsAnchor("appearance.darkTheme")
-                .disabled(!typography.usesGhosttyThemes)
+                .settingsAnchor("appearance.ghosttyConfig")
             } header: {
-                Text("Ghostty Themes")
+                Text("Terminal")
             } footer: {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Themes Pcode only; your Ghostty terminal keeps its own.")
-                        .settingsFooter()
-                    Spacer()
-                    Button("Open Ghostty Config…") {
-                        if let delegate = NSApp.delegate as? AppDelegate {
-                            delegate.ghostty.openConfig()
-                        }
-                    }
-                    .controlSize(.small)
-                }
+                Text("Terminal splits use Pcode’s colors. Edit Ghostty’s config for keybindings, scrollback and cursor style.")
+                    .settingsFooter()
             }
 
             Section {
@@ -214,10 +189,6 @@ struct AppearanceSettingsPane: View {
                 monoFamilies = discovered.monospace
             }
         }
-    }
-
-    private func ghosttyThemeLabel(_ title: String, _ side: AppTheme.Appearance) -> some View {
-        SettingLabel(title, detail: typography.usesGhosttyThemes ? typography.usage(of: side, current: current) : nil)
     }
 
     /// Writes to the draft mid-drag, and straight through otherwise (keyboard, VoiceOver).
@@ -241,41 +212,10 @@ struct AppearanceSettingsPane: View {
             && typography.codeFamily == nil
             && typography.proseWidth == Typography.defaultProseWidth
             && typography.windowAppearance == nil
-            && typography.lightTheme == nil
-            && typography.darkTheme == nil
             && typography.palette == .standard
             && !typography.matchesModel
             && typography.proseColor == .defaultValue
             && typography.darkCanvas == .dark
-            && !typography.usesGhosttyThemes
-    }
-}
-
-/// Menu of Ghostty themes for one appearance: the user's config, featured themes, then
-/// every other bundled theme classified as that appearance.
-struct ThemePicker: View {
-    @Binding var selection: String?
-    let appearance: AppTheme.Appearance
-
-    var body: some View {
-        let options = AppTheme.pickerOptions(for: appearance, themes: AppTheme.bundledThemes)
-        Picker("", selection: $selection) {
-            Text("Ghostty Config (default)").tag(String?.none)
-            Divider()
-            ForEach(options.featured, id: \.self) { Text($0).tag(String?.some($0)) }
-            Divider()
-            ForEach(options.others, id: \.self) { Text($0).tag(String?.some($0)) }
-            // Keep a stored choice selectable even if it's no longer bundled.
-            if let selection, !options.featured.contains(selection),
-               !options.others.contains(selection)
-            {
-                Divider()
-                Text(selection).tag(String?.some(selection))
-            }
-        }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .fixedSize()
     }
 }
 

@@ -403,8 +403,6 @@ final class Typography: ObservableObject {
         static let codeFamily = "PCodeTypographyCodeFamily"
         static let proseWidth = "PCodeTypographyProseWidth"
         static let windowAppearance = "PCodeWindowAppearance"
-        static let lightTheme = "PCodeThemeLight"
-        static let darkTheme = "PCodeThemeDark"
         static let lightPalette = "PcodeLightPalette"
         static let darkPalette = "PcodeDarkPalette"
         /// Before each appearance had its own: one palette for both.
@@ -414,7 +412,6 @@ final class Typography: ObservableObject {
         static let darkCanvas = "PcodeDarkCanvas"
         /// Before Soft Dark, a Bool: whether the dark canvas was Hard Dark.
         static let hardDark = "PcodeHardDark"
-        static let usesGhosttyThemes = "PcodeUsesGhosttyThemes"
     }
 
     private let defaults: UserDefaults
@@ -493,35 +490,9 @@ final class Typography: ObservableObject {
         }
     }
 
-    /// Nil follows macOS, or with Ghostty themes in use, the user's Ghostty config.
+    /// Nil follows macOS.
     @Published var windowAppearance: AppTheme.WindowAppearance? {
         didSet { persistTheme(windowAppearance?.rawValue, key: Keys.windowAppearance) }
-    }
-
-    /// Pcode-only Ghostty theme for light appearance (`nil` = the user's Ghostty config).
-    @Published var lightTheme: String? {
-        didSet {
-            let normalized = AppTheme.normalized(lightTheme)
-            if normalized != lightTheme {
-                lightTheme = normalized
-                return
-            }
-            guard lightTheme != oldValue else { return }
-            persistTheme(lightTheme, key: Keys.lightTheme)
-        }
-    }
-
-    /// Pcode-only Ghostty theme for dark appearance (`nil` = the user's Ghostty config).
-    @Published var darkTheme: String? {
-        didSet {
-            let normalized = AppTheme.normalized(darkTheme)
-            if normalized != darkTheme {
-                darkTheme = normalized
-                return
-            }
-            guard darkTheme != oldValue else { return }
-            persistTheme(darkTheme, key: Keys.darkTheme)
-        }
     }
 
     /// The palette of light windows. Saved even when it is the default, which a value under
@@ -563,11 +534,6 @@ final class Typography: ObservableObject {
         didSet { defaults.set(darkCanvas.rawValue, forKey: Keys.darkCanvas) }
     }
 
-    /// Takes `lightTheme`/`darkTheme` (or the user's Ghostty config) instead of Pcode's canvases.
-    @Published var usesGhosttyThemes: Bool {
-        didSet { defaults.set(usesGhosttyThemes, forKey: Keys.usesGhosttyThemes) }
-    }
-
     /// Set while the override file holds one side's colours and the window follows macOS:
     /// whether that side is dark. The file has to be written again when macOS switches.
     private(set) var overrideSystemIsDark: Bool?
@@ -576,13 +542,6 @@ final class Typography: ObservableObject {
     /// also hear of appearances that didn't change, and reloading the config causes one.
     func overrideIsStale(systemIsDark: Bool) -> Bool {
         overrideSystemIsDark.map { $0 != systemIsDark } ?? false
-    }
-
-    /// Pcode's canvases for light and dark windows, or nil when Ghostty themes are in use.
-    var canvases: (light: AppCanvas, dark: AppCanvas)? {
-        usesGhosttyThemes ? nil : (
-            AppCanvas(palette: lightPalette, tone: .light),
-            AppCanvas(palette: darkPalette, tone: darkCanvas))
     }
 
     private func persistTheme(_ value: String?, key: String) {
@@ -598,11 +557,8 @@ final class Typography: ObservableObject {
     var ghosttyOverridePublisher: AnyPublisher<Void, Never> {
         Publishers.CombineLatest4(
             $codeFamily.map(TypographySnapshot.normalizedFamily),
-            $lightTheme.map(AppTheme.normalized),
-            $darkTheme.map(AppTheme.normalized),
-            $windowAppearance)
-            .combineLatest($lightPalette.combineLatest($darkPalette), $darkCanvas, $usesGhosttyThemes)
-            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue, $1.0.id, $1.1.id, $2.rawValue, "\($3)"] }
+            $windowAppearance, $lightPalette.combineLatest($darkPalette), $darkCanvas)
+            .map { [$0, $1?.rawValue, $2.0.id, $2.1.id, $3.rawValue] }
             .removeDuplicates()
             .dropFirst()
             // @Published emits in willSet; hop so didSet has run before the file is written.
@@ -674,8 +630,6 @@ final class Typography: ObservableObject {
             ? Self.clampProseWidth(storedProseWidth) : Self.defaultProseWidth
         self.windowAppearance = defaults.string(forKey: Keys.windowAppearance)
             .flatMap(AppTheme.WindowAppearance.init(rawValue:))
-        self.lightTheme = AppTheme.normalized(defaults.string(forKey: Keys.lightTheme))
-        self.darkTheme = AppTheme.normalized(defaults.string(forKey: Keys.darkTheme))
         let sharedPalette = AppPalette.named(defaults.string(forKey: Keys.sharedPalette))
         self.lightPalette = AppPalette.named(defaults.string(forKey: Keys.lightPalette))
             ?? sharedPalette ?? .defaultLight
@@ -686,7 +640,6 @@ final class Typography: ObservableObject {
         let storedCanvas = defaults.string(forKey: Keys.darkCanvas).flatMap(AppCanvas.Tone.init(rawValue:))
         self.darkCanvas = storedCanvas.flatMap { $0.isLight ? nil : $0 }
             ?? (defaults.bool(forKey: Keys.hardDark) ? .hardDark : .dark)
-        self.usesGhosttyThemes = defaults.bool(forKey: Keys.usesGhosttyThemes)
     }
 
     static func clampSize(_ value: Double) -> Double {
@@ -721,14 +674,11 @@ final class Typography: ObservableObject {
         codeFamily = nil
         proseWidth = Self.defaultProseWidth
         windowAppearance = nil
-        lightTheme = nil
-        darkTheme = nil
         lightPalette = .defaultLight
         darkPalette = .defaultDark
         matchesModel = false
         proseColor = .defaultValue
         darkCanvas = .dark
-        usesGhosttyThemes = false
     }
 
     /// Prose/body font according to the selected style preset.
@@ -825,14 +775,11 @@ final class Typography: ObservableObject {
         PCode.statePath("ghostty-typography.conf")
     }
 
-    /// Generates the Ghostty config snippet for the given monospace family and theme choice.
+    /// Generates the Ghostty config snippet for the given monospace family and window appearance.
     static func ghosttyOverrideConfigText(
         codeFamily: String?,
         codeFamilyAvailable: Bool,
-        theme: AppTheme.Pair = AppTheme.Pair(),
-        appearance: AppTheme.WindowAppearance? = nil,
-        userConfig: AppTheme.UserConfig = .init(),
-        noThemePath: String = ""
+        appearance: AppTheme.WindowAppearance = .system
     ) -> String {
         let resolved = TypographySnapshot.normalizedFamily(codeFamily)
             ?? (codeFamilyAvailable ? defaultCodeFamily : nil)
@@ -858,14 +805,7 @@ final class Typography: ObservableObject {
         // Ghostty's split grab handle floats over row 0 of every surface; Pcode lays out its
         // own panes and has no Ghostty splits to rearrange.
         lines.append("drag-handle = never")
-        if let window = userConfig.windowOverride(choice: theme, appearance: appearance) {
-            lines.append("window-theme = \(window.rawValue)")
-        }
-        if let themeLine = AppTheme.overrideLine(
-            choice: theme, fallback: userConfig.theme, noThemePath: noThemePath)
-        {
-            lines.append(themeLine)
-        }
+        lines.append("window-theme = \(appearance.rawValue)")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -888,44 +828,27 @@ final class Typography: ObservableObject {
         let targetPath = path ?? Self.ghosttyOverrideFilePath
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
-        let appearance = windowAppearance ?? (usesGhosttyThemes ? nil : .system)
-        overrideSystemIsDark = nil
-        // Colours in the user's Ghostty config win over a theme, but not over later lines.
-        var colors = ""
-        let choice: AppTheme.Pair
-        if let canvases {
-            func write(_ canvas: AppCanvas) -> String? {
-                let file = dir.appendingPathComponent(canvas.fileName)
-                let text = canvas.ghosttyTheme
-                if (try? String(contentsOf: file, encoding: .utf8)) != text {
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    guard (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil else { return nil }
-                }
-                return file.path
+        let appearance = windowAppearance ?? .system
+        let light = AppCanvas(palette: lightPalette, tone: .light)
+        let dark = AppCanvas(palette: darkPalette, tone: darkCanvas)
+        func write(_ canvas: AppCanvas) throws -> String {
+            let file = dir.appendingPathComponent(canvas.fileName)
+            let text = canvas.ghosttyTheme
+            if (try? String(contentsOf: file, encoding: .utf8)) != text {
+                try text.write(to: file, atomically: true, encoding: .utf8)
             }
-            choice = AppTheme.Pair(light: write(canvases.light), dark: write(canvases.dark))
-            if userConfig.setsColors {
-                if appearance == .system { overrideSystemIsDark = systemIsDark() }
-                let isDark = overrideSystemIsDark ?? (appearance == .dark)
-                // Pcode has no bold colour of its own; an empty value clears the user's.
-                colors = (isDark ? canvases.dark : canvases.light).ghosttyTheme + "bold-color =\n"
-            }
-        } else {
-            choice = AppTheme.Pair(light: lightTheme, dark: darkTheme)
+            return AppTheme.quoted(file.path)
         }
-        // Empty theme file for a defaulted side the user's config leaves unset.
-        let noThemePath = dir.appendingPathComponent("ghostty-theme-none").path
-        let content = Self.ghosttyOverrideConfigText(
-            codeFamily: codeFamily,
-            codeFamilyAvailable: codeFamilyAvailable,
-            theme: choice,
-            appearance: appearance,
-            userConfig: userConfig,
-            noThemePath: noThemePath) + colors
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: noThemePath) {
-                FileManager.default.createFile(atPath: noThemePath, contents: Data())
+            var content = Self.ghosttyOverrideConfigText(
+                codeFamily: codeFamily, codeFamilyAvailable: codeFamilyAvailable, appearance: appearance)
+            content += "theme = light:\(try write(light)),dark:\(try write(dark))\n"
+            // Explicit colours in Ghostty config win over a theme, but not over later lines.
+            overrideSystemIsDark = userConfig.setsColors && appearance == .system ? systemIsDark() : nil
+            if userConfig.setsColors {
+                let isDark = overrideSystemIsDark ?? (appearance == .dark)
+                content += (isDark ? dark : light).ghosttyTheme + "bold-color =\n"
             }
             if let existing = try? String(contentsOf: url, encoding: .utf8), existing == content {
                 return targetPath

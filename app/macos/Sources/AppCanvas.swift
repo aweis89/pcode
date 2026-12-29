@@ -182,23 +182,16 @@ extension Typography {
 
     /// The one appearance the setting keeps every window in; nil when light and dark both come up.
     var fixedAppearance: AppTheme.Appearance? {
-        canvasMode?.tone.map { $0.isLight ? .light : .dark }
+        canvasMode.tone.map { $0.isLight ? .light : .dark }
     }
 
-    /// Soft and Hard Dark are Pcode's canvases; a Ghostty theme has only one dark side.
-    var canvasModes: [CanvasMode] {
-        usesGhosttyThemes ? [.system, .light, .dark] : CanvasMode.allCases
-    }
-
-    /// System keeps the last dark canvas picked for its dark side. Nil: Ghostty themes
-    /// are in use and the user's Ghostty config decides.
-    var canvasMode: CanvasMode? {
+    /// System keeps the last dark canvas picked for its dark side.
+    var canvasMode: CanvasMode {
         get {
-            switch windowAppearance ?? (usesGhosttyThemes ? nil : .system) {
+            switch windowAppearance ?? .system {
             case .system: .system
             case .light: .light
-            case .dark: usesGhosttyThemes ? .dark : CanvasMode(darkCanvas)
-            case nil: nil
+            case .dark: CanvasMode(darkCanvas)
             }
         }
         set {
@@ -206,9 +199,8 @@ extension Typography {
             case .system: windowAppearance = .system
             case .light: windowAppearance = .light
             case .softDark, .dark, .hardDark:
-                if !usesGhosttyThemes, let tone = newValue?.tone { darkCanvas = tone }
+                if let tone = newValue.tone { darkCanvas = tone }
                 windowAppearance = .dark
-            case nil: windowAppearance = nil
             }
         }
     }
