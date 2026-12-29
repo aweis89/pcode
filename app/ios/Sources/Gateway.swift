@@ -29,6 +29,7 @@ final class Gateway {
         var cut = false
         var piece: ServerMessage.Piece?
         var media: MediaFile?
+        var plans: [UsagePlan]?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -62,6 +63,12 @@ final class Gateway {
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
+    /// What the plans on this Mac have used, as last asked for.
+    private(set) var plans: [UsagePlan] = []
+    /// Whether this Mac's pcode is new enough to say.
+    private(set) var hasUsage = false
+    /// Whether this Mac syncs read/unread state both ways.
+    private(set) var syncsRead = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -81,7 +88,17 @@ final class Gateway {
 
     /// The turn last seen on this phone (`Session.mark`), by session.
     private var seen: [String: String]
+    /// Optimistic read/unread changes sent to the Mac and waiting for its updated list.
+    private var pendingUnread: [String: PendingUnread] = [:]
+    /// The `Session.mark` already auto-read for the open transcript, so an explicit Mark as
+    /// Unread from the Mac (same mark) is not immediately undone while the transcript stays open.
+    private var openReadMark: String?
     private let defaults: UserDefaults
+
+    private struct PendingUnread: Equatable {
+        let unread: Bool
+        let tag: UUID
+    }
 
     private var connection: Task<Void, Never>?
     private var dialer: Dialer?
@@ -229,6 +246,11 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
+        plans = []
+        hasUsage = false
+        syncsRead = false
+        pendingUnread = [:]
+        openReadMark = nil
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -238,19 +260,23 @@ final class Gateway {
         if transcript?.session != session {
             media.leave()
             transcript = Transcript(session: session)
+            openReadMark = nil
         }
         isTranscriptCurrent = false
-        markRead(session)
+        autoReadOpen(session)
         send(["type": "open", "session": session, "appends": true])
     }
 
     /// Which group `session` is in, given what was read here.
     func group(of session: Session) -> SessionGroup {
         let isSeen = session.mark != nil && seen[session.id] == session.mark
+        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
+            return pending.unread ? .unread : .read
+        }
         switch session.group {
         case "needs": return session.state == "failed" && isSeen ? .read : .needs
         case "running": return .running
-        case "unread": return isSeen ? .read : .unread
+        case "unread": return (!syncsRead && isSeen) ? .read : .unread
         case "read": return .read
         default:
             if session.state == "waiting" { return .needs }
@@ -263,14 +289,47 @@ final class Gateway {
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
     func markRead(_ session: Session) {
-        guard let mark = session.mark, seen[session.id] != mark else { return }
-        seen[session.id] = mark
-        if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
-        defaults.set(seen, forKey: "seenTurns")
+        // Older Macs (without `read_sync`) and failed sessions remember reads on this phone.
+        if !syncsRead || session.state == "failed" {
+            if let mark = session.mark, seen[session.id] != mark {
+                seen[session.id] = mark
+                if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
+                defaults.set(seen, forKey: "seenTurns")
+            }
+        }
+        guard syncsRead else { return }
+        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread" || session.unseen)
+        guard isUnread else { return }
+        sendUnread(false, for: session.id)
     }
 
-    private func markRead(_ name: String) {
+    func markUnread(_ session: Session) {
+        guard syncsRead else { return }
+        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread")
+        guard !isUnread else { return }
+        sendUnread(true, for: session.id)
+    }
+
+    private func sendUnread(_ unread: Bool, for sessionID: String) {
+        guard status == .connected else { return }
+        let tag = UUID()
+        pendingUnread[sessionID] = PendingUnread(unread: unread, tag: tag)
+        deliveries += 1
+        Task {
+            defer { delivered() }
+            _ = await request(["type": "read", "session": sessionID, "unread": unread])
+            if pendingUnread[sessionID]?.tag == tag {
+                pendingUnread.removeValue(forKey: sessionID)
+            }
+        }
+    }
+
+    private func autoReadOpen(_ name: String) {
+        guard !syncsRead || status == .connected else { return }
         guard let session = sessions.first(where: { $0.isNamed(name) }) else { return }
+        let mark = session.mark ?? ""
+        guard openReadMark == nil || openReadMark != mark else { return }
+        openReadMark = mark
         markRead(session)
     }
 
@@ -278,6 +337,7 @@ final class Gateway {
         // A session opened since must not be closed by the screen going away.
         guard transcript?.session == session else { return }
         transcript = nil
+        openReadMark = nil
         media.leave()
         send(["type": "close"])
     }
@@ -462,6 +522,16 @@ final class Gateway {
         await request([
             "type": "tune", "session": session, "model": choice.model, "effort": choice.effort,
         ]).error
+    }
+
+    /// Update `plans`: what the Mac last read, or with `refresh` what the providers say now,
+    /// which can take half a minute. Nil once done, else why not.
+    func loadUsage(refresh: Bool) async -> String? {
+        let mac = server?.id
+        let reply = await request(["type": "usage", "refresh": refresh])
+        // Another computer may have been picked while this one was asking.
+        if let plans = reply.plans, reply.error == nil, server?.id == mac { self.plans = plans }
+        return reply.wasDropped ? "The connection dropped." : reply.error
     }
 
     /// Start a session in `project` with its first message.
@@ -659,7 +729,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let readSync, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -667,6 +737,8 @@ final class Gateway {
             status = .connected
             self.uploadLimit = uploadLimit
             answersPings = pings
+            hasUsage = usage
+            syncsRead = readSync
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -684,8 +756,8 @@ final class Gateway {
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
-            // Read as it arrives, while it is on screen.
-            if let open = transcript?.session { markRead(open) }
+            // Read as new turns arrive, while it is on screen.
+            if let open = transcript?.session { autoReadOpen(open) }
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true
@@ -693,11 +765,12 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
-                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media))
+                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
+                plans: plans))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

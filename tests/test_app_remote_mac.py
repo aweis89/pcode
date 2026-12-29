@@ -185,6 +185,34 @@ def test_a_mac_got_by_asking_again_runs_the_build(github, capsys):
     assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])
 
 
+def test_a_run_that_hangs_is_cancelled_so_the_caller_can_build(github):
+    ran, statuses = github
+    statuses[1] = {"status": "in_progress", "conclusion": None}
+    with pytest.raises(remote_mac.Unavailable, match="15 minutes"):
+        remote_mac.on_github("test", "", 60)
+    assert cancelled(ran) == ["1"] and deletes_branch(ran[-1])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "env", "limit"),
+    [
+        (["test"], {}, 900),
+        (["ios-test"], {}, 300),
+        (["ios-test"], {"PCODE_REMOTE_LIMIT": "60"}, 60),
+        (["ios-test"], {"PCODE_BUILD_ON": "github"}, remote_mac.RUN_SECONDS),
+    ],
+)
+def test_how_long_a_run_may_take(arguments, env, limit, monkeypatch):
+    for name in ("CI", "PCODE_BUILD_ON", "PCODE_REMOTE_LIMIT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    limits = []
+    monkeypatch.setattr(remote_mac, "on_github", lambda *given: limits.append(given[-1]) or 0)
+    monkeypatch.setattr(remote_mac.signal, "signal", lambda *_: None)
+    assert remote_mac.main(arguments) == 0 and limits == [limit]
+
+
 def test_immediately_cancelled_run_is_retried_within_wait(github):
     ran, statuses = github
     statuses[1] = {"status": "completed", "conclusion": "cancelled"}

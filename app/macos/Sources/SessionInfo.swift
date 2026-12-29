@@ -139,6 +139,11 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
     /// Read the current cumulative `turns` count directly from `sessions/<id>/session.json`,
     /// returning nil if the file does not exist or cannot be parsed.
     static func diskTurnCount(sessionID: String, root: URL = SessionInfo.root) -> Int? {
+        diskReadState(sessionID: sessionID, root: root)?.turns
+    }
+
+    /// Fresh turn count and archive flag from `session.json`, or nil when the session does not exist on disk.
+    static func diskReadState(sessionID: String, root: URL = SessionInfo.root) -> (turns: Int, archived: Bool)? {
         guard PCode.valid(sessionID, length: 1...64) else { return nil }
         let file = root
             .appendingPathComponent(sessionID, isDirectory: true)
@@ -147,7 +152,8 @@ final class SessionInfo: Identifiable, Hashable, Decodable, Sendable {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let turns = (obj["turns"] as? NSNumber)?.intValue
         else { return nil }
-        return turns
+        let archived = (obj["archived_at"] as? String).map { !$0.isEmpty } ?? false
+        return (turns, archived)
     }
 
     /// Whether a pcode process holds this session now: pcode keeps an

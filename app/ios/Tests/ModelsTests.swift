@@ -586,6 +586,28 @@ struct ModelsTests {
             == .done(tag: "t", error: "", session: nil, file: "~/a.png"))
     }
 
+    @Test func usageSaysWhatEachPlanHasLeft() throws {
+        func decode(_ text: String) throws -> ServerMessage {
+            try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8))
+        }
+        #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
+        #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
+        // As `plan_usage` in `src/pcode/auto_model.py` writes it.
+        let message = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "plans": [
+              {"provider": "claude", "name": "Claude", "at": 100.5, "error": "", "groups": [], "windows":
+                [{"key": "5h", "label": "5h", "used_percent": 24, "reset_at": 9000.0},
+                 {"key": "extra_usage", "label": "extra", "used_percent": 50,
+                  "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
+              {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
+            """#)
+        guard case .done(_, _, _, _, _, _, _, let plans?) = message else { Issue.record("no plans"); return }
+        #expect(plans.map(\.name) == ["Claude", "Grok"])
+        #expect(plans[0].windows.map { $0.titleBarValue(verbose: true) } == ["24%", "$5/$10"])
+        #expect(plans[0].readAt == Date(timeIntervalSince1970: 100.5) && plans[1].readAt == nil)
+    }
+
     @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

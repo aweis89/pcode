@@ -104,11 +104,12 @@ struct Composer: View {
             .padding(.leading, 14)
             .padding([.trailing, .bottom], 8)
             .padding(.top, 12)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 22))
+            // It floats over the conversation, as the buttons at the top do. A bar behind it
+            // would end in a straight edge on the keyboard's round corners.
+            .glassEffect(.regular, in: .rect(cornerRadius: 26))
         }
-        .padding(.horizontal)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
         .onChange(of: session) { voice.cancel() }
     }
 

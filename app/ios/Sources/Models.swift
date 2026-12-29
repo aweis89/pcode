@@ -123,12 +123,31 @@ struct MediaFile: Decodable, Equatable, Identifiable {
     }
 }
 
+/// One subscription, and what it has used of its limits.
+struct UsagePlan: Decodable, Identifiable, Equatable {
+    let provider: String
+    let name: String
+    /// When it was last read; 0 for never.
+    let at: Double
+    /// Why it could not be read since, or empty.
+    let error: String
+    let windows: [UsageWindow]
+    /// Limits by model family, which then say more than `windows`.
+    let groups: [UsageGroup]
+
+    var id: String { provider }
+    var readAt: Date? { at > 0 ? Date(timeIntervalSince1970: at) : nil }
+}
+
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
-    /// takes none. Without `pings` it doesn't answer a "ping" message. `addresses` is where
-    /// the computer is, empty when it doesn't say.
-    case hello(version: Int, uploadLimit: Int? = nil, pings: Bool = false, addresses: [String] = [])
+    /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
+    /// "usage" one, and without `readSync` read state stays on this phone. `addresses` is
+    /// where the computer is, empty when it doesn't say.
+    case hello(
+        version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
+        readSync: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String])
@@ -144,7 +163,7 @@ enum ServerMessage: Decodable, Equatable {
     /// For a piece of a file, `piece`; for one that changed since, `media` is what it is now.
     case done(
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
-        piece: Piece? = nil, media: MediaFile? = nil)
+        piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil)
     case changes(session: String, Changes)
     case unknown
 
@@ -163,6 +182,8 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
+        case usage, plans
+        case readSync = "read_sync"
         case uploadLimit = "upload_limit"
     }
 
@@ -174,6 +195,8 @@ enum ServerMessage: Decodable, Equatable {
                 version: try values.decode(Int.self, forKey: .version),
                 uploadLimit: try values.decodeIfPresent(Int.self, forKey: .uploadLimit),
                 pings: try values.decodeIfPresent(Bool.self, forKey: .pings) ?? false,
+                usage: try values.decodeIfPresent(Bool.self, forKey: .usage) ?? false,
+                readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
@@ -216,7 +239,8 @@ enum ServerMessage: Decodable, Equatable {
                 piece: try values.decodeIfPresent(Data.self, forKey: .data).map {
                     Piece(data: $0, total: try values.decode(Int.self, forKey: .bytes))
                 },
-                media: try values.decodeIfPresent(MediaFile.self, forKey: .media))
+                media: try values.decodeIfPresent(MediaFile.self, forKey: .media),
+                plans: try values.decodeIfPresent([UsagePlan].self, forKey: .plans))
         case "changes":
             self = .changes(
                 session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))

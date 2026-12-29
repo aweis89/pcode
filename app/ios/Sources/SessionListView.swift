@@ -10,6 +10,7 @@ struct SessionListView: View {
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
     @State private var isStarting = false
+    @State private var isShowingUsage = false
 
     var body: some View {
         let sections = self.sections
@@ -28,9 +29,16 @@ struct SessionListView: View {
                             }
                             .listRowBackground(rowBackground(for: section.group, hasFailed: session.state == "failed"))
                             .swipeActions(allowsFullSwipe: true) {
-                                if section.group == .unread, session.mark != nil {
+                                if section.group == .unread,
+                                   gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
                                     Button("Mark Read", systemImage: "envelope.open") {
                                         withAnimation { gateway.markRead(session) }
+                                    }
+                                    .tint(.blue)
+                                } else if section.group == .read, session.group != "needs",
+                                          gateway.syncsRead, gateway.status == .connected {
+                                    Button("Mark Unread", systemImage: "envelope.badge") {
+                                        withAnimation { gateway.markUnread(session) }
                                     }
                                     .tint(.blue)
                                 }
@@ -92,6 +100,9 @@ struct SessionListView: View {
                 } else {
                     ToolbarItem(placement: .topBarLeading) { computers }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if gateway.hasUsage {
+                            Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
+                        }
                         Button("Search", systemImage: "magnifyingglass") { isSearching = true }
                         Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
                             .disabled(gateway.status != .connected || gateway.projects.isEmpty)
@@ -108,11 +119,13 @@ struct SessionListView: View {
                 path = [session]
             }
         }
+        .sheet(isPresented: $isShowingUsage) { UsageSheet() }
         .onChange(of: shortcuts.pending, initial: true) { _, action in
             guard let action else { return }
             shortcuts.pending = nil
             store.isAdding = false
             store.isShowingComputers = false
+            isShowingUsage = false
             path = []
             switch action {
             case .newSession:

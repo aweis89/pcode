@@ -9,7 +9,8 @@ build.sh and ios.sh ask it first, since compiling loads a machine for minutes an
 sessions want it at once. The checkout's app sources, uncommitted edits included, go to a
 throwaway branch, and the `app-tests` workflow runs on that. It prints the build's output
 and exits with its result, or with 75 when the caller should build on this Mac: GitHub has
-no Mac within a short wait, can't be reached, or failed at anything but the build itself.
+no Mac within a short wait, can't be reached, takes far longer than usual, or failed at
+anything but the build itself.
 
 The repository is public, so the branch is too, until it is deleted at the end. It holds
 only `PATHS`, on top of origin/master: nothing else of the checkout leaves this machine.
@@ -17,6 +18,8 @@ only `PATHS`, on top of origin/master: nothing else of the checkout leaves this 
 Env:
   PCODE_BUILD_ON        "local" to build here, "github" to never do so (default: either)
   PCODE_REMOTE_WAIT     seconds to try for a Mac before building here (default 90)
+  PCODE_REMOTE_LIMIT    seconds a run may then take before building here (default 900, or
+                        300 for ios-test)
 """
 
 from __future__ import annotations
@@ -44,7 +47,12 @@ BUILD_HERE = 75  # EX_TEMPFAIL, as build_slot.py has it.
 # A job gets a Mac within seconds of being asked for, or else 5 or 10 minutes later, or
 # never. So one that hasn't by now is cancelled and asked for again.
 TRY_SECONDS = 25
-# Longer than the workflow's own limit: only for a run GitHub lost track of.
+# Most runs take 8 to 11 minutes, and one that hangs would take the workflow's whole hour.
+LIMIT_SECONDS = 15 * 60
+# These take a minute or two here, and often hang there as the simulator boots.
+IOS_LIMIT_SECONDS = 5 * 60
+# With nowhere else to build. Longer than the workflow's own limit: only for a run GitHub
+# lost track of.
 RUN_SECONDS = 90 * 60
 RUNNER_CHECKOUT = "/Users/runner/work/pcode/pcode/"
 RUNNER_SLOT = re.compile(r"/Users/runner/Library/Caches/pcode/build-slots/\d+/src/")
@@ -217,8 +225,8 @@ class Remote:
                     time.sleep(2)
         return None
 
-    def finish(self) -> int:
-        deadline = time.monotonic() + RUN_SECONDS
+    def finish(self, limit: float) -> int:
+        deadline = time.monotonic() + limit
         doing, missed = "", 0
         while time.monotonic() < deadline:
             try:
@@ -243,7 +251,7 @@ class Remote:
                 doing = steps[0]
                 say(doing)
             time.sleep(POLL_SECONDS)
-        raise Unavailable("the run took too long")
+        raise Unavailable(f"the run wasn't done after {limit / 60:.0f} minutes")
 
     def fetch(self, app: Path) -> None:
         """Put the app that was built at `app`."""
@@ -279,7 +287,9 @@ class Remote:
                 signal.signal(sig, handler)
 
 
-def on_github(target: str, only: str, wait: float, app: Path | None = None) -> int:
+def on_github(
+    target: str, only: str, wait: float, app: Path | None = None, limit: float = LIMIT_SECONDS
+) -> int:
     remote = Remote(target, only)
     try:
         remote.push()
@@ -291,7 +301,7 @@ def on_github(target: str, only: str, wait: float, app: Path | None = None) -> i
             url = ""
         label = f"running {target} {only}".rstrip()
         say(f"{label}: {url}" if url else label)
-        status = remote.finish()
+        status = remote.finish(limit)
         if status == 0 and app is not None:
             remote.fetch(app)
         return status
@@ -328,7 +338,10 @@ def main(arguments: list[str]) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     try:
-        return on_github(target, only, float(os.environ.get("PCODE_REMOTE_WAIT", "90")), app)
+        wait = float(os.environ.get("PCODE_REMOTE_WAIT", "90"))
+        usual = IOS_LIMIT_SECONDS if target == "ios-test" else LIMIT_SECONDS
+        limit = float(os.environ.get("PCODE_REMOTE_LIMIT", usual))
+        return on_github(target, only, wait, app, RUN_SECONDS if where == "github" else limit)
     except KeyboardInterrupt:
         return 130
     except Unavailable as error:
