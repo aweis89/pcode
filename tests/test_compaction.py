@@ -260,14 +260,14 @@ def test_adjacent_requests_in_the_kept_tail_do_not_cut_a_call_from_its_result(mo
                 ModelResponse(parts=[ToolCallPart("shell", {"command": "ls"}, f"c{step}")]),
                 ModelRequest(parts=[ToolReturnPart("shell", "word " * 800, f"c{step}")]),
             ]
-        source += [
-            ModelRequest(parts=[UserPromptPart("[j1] exit 0")]),
-            ModelResponse(parts=[TextPart("Done")]),
-        ]
-        assert is_provider_valid(source)
-        result = await summarize(source, model=summary_model([]))
-        assert result.changed and is_provider_valid(result.messages)
-        assert "[j1] exit 0" in str(result.messages)
+        source.append(ModelRequest(parts=[UserPromptPart("[j1] exit 0")]))
+        for ending in ([], [ModelResponse(parts=[TextPart("Done")])]):
+            whole = [*source, *ending]
+            result = await summarize(whole, model=summary_model([]))
+            assert result.changed and is_provider_valid(result.messages)
+            # Kept as they were, not merged: what is put on a message stays with it.
+            tail = 2 + len(ending)
+            assert [m.parts for m in result.messages[-tail:]] == [m.parts for m in whole[-tail:]]
 
     asyncio.run(run())
 
