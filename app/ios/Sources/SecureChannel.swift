@@ -86,8 +86,10 @@ struct NoiseHandshake {
 final class SecureChannel {
     /// Why there is none, when trying again would end the same way.
     enum Refusal: Error {
-        /// It is not the computer this phone knows, or it doesn't know this phone.
+        /// The computer this phone knows doesn't know this phone.
         case refused
+        /// It is not that computer, or can't prove it.
+        case stranger
         /// It is a pcode from before this was encrypted.
         case incompatible
     }
@@ -121,19 +123,19 @@ final class SecureChannel {
             shake.mixHash(other)
             try shake.mixKey(own, other)
             guard try shake.open(Data(answer.dropFirst(NoiseHandshake.keyBytes))).isEmpty else {
-                throw Refusal.refused
+                throw Refusal.stranger
             }
             let (writing, reading) = shake.split()
             channel = SecureChannel(over: socket, reading: reading, writing: writing)
         } catch {
-            throw Refusal.refused
+            throw Refusal.stranger
         }
 
         let proof = try await channel.step()
         guard proof.type == "mac", let signature = proof.signature,
-              PhoneKey.isSigned(PhoneKey.statement("mac", in: shake.hash, access.computer), signature, by: access.computer),
-              let introduction = key.introduction(in: shake.hash, to: access, name: name)
-        else { throw Refusal.refused }
+              PhoneKey.isSigned(PhoneKey.statement("mac", in: shake.hash, access.computer), signature, by: access.computer)
+        else { throw Refusal.stranger }
+        guard let introduction = key.introduction(in: shake.hash, to: access, name: name) else { throw Refusal.refused }
         channel.send(introduction)
         guard try await channel.step().type == "welcome" else { throw Refusal.refused }
         return channel
@@ -141,7 +143,7 @@ final class SecureChannel {
 
     private func step() async throws -> Step {
         let message = try await opened()
-        guard let step = try? JSONDecoder().decode(Step.self, from: message) else { throw Refusal.refused }
+        guard let step = try? JSONDecoder().decode(Step.self, from: message) else { throw Refusal.stranger }
         return step
     }
 

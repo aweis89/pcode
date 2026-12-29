@@ -85,7 +85,10 @@ final class Gateway {
     private var dialer: Dialer?
     private var socket: URLSessionWebSocketTask?
     /// Whether the connection goes through a relay.
-    private(set) var isRelayed = false
+    var isRelayed: Bool { address.map(Server.isRelay) ?? false }
+    private var address: URL?
+    /// The direct way opened and then went silent, so the relay goes first.
+    private var directStalls = false
     /// The direct way was tried and didn't work, though the computer answered there.
     private var foundNoWay = false
     private var isLookingForWay = false
@@ -120,7 +123,7 @@ final class Gateway {
     /// way that it goes on.
     func connect(to server: Server, again: Bool = false) {
         disconnect()
-        if !again { foundNoWay = false }
+        if !again { (foundNoWay, directStalls) = (false, false) }
         self.server = server
         media.machine = server.id.uuidString
         connection = Task { [weak self] in
@@ -173,7 +176,7 @@ final class Gateway {
         connection = nil
         dialer?.cancel()
         dialer = nil
-        isRelayed = false
+        address = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         status = .disconnected
@@ -502,7 +505,7 @@ final class Gateway {
             status = .failed(.unreachable("This phone's key can't be read. Unlock it and try again."))
             return true
         }
-        let dialer = Dialer(to: server, as: key, name: UIDevice.current.name, limit: answerSeconds)
+        let dialer = Dialer(to: server, as: key, name: UIDevice.current.name, limit: answerSeconds, relayFirst: directStalls)
         self.dialer = dialer
         channel = nil
         answersPings = false
@@ -515,7 +518,7 @@ final class Gateway {
             defer { socket.cancel(with: .goingAway, reason: nil) }
             self.socket = socket
             self.channel = channel
-            isRelayed = Server.isRelay(opened.address)
+            address = opened.address
             if !isRelayed { foundNoWay = false }
             watch = Task { [weak self] in await self?.watch(socket) }
             if server.access.code != nil { forgetCode(of: server) }
@@ -556,7 +559,7 @@ final class Gateway {
 
     /// Leave the relay once the computer can be reached without it.
     private func goDirect() async {
-        guard let server, let socket, !foundNoWay, !isLookingForWay else { return }
+        guard let server, let socket, !foundNoWay, !directStalls, !isLookingForWay else { return }
         isLookingForWay = true
         defer { isLookingForWay = false }
         let direct = server.addresses.filter { !Server.isRelay($0) }
@@ -572,7 +575,7 @@ final class Gateway {
 
     /// The phone has another network, or its VPN went on or off.
     func networkChanged() {
-        foundNoWay = false
+        (foundNoWay, directStalls) = (false, false)
         guard status == .connected else { return retry() }
         Task {
             await pingSocket()
@@ -591,13 +594,14 @@ final class Gateway {
     /// Where the computer says it is, for the next time: a relay that was turned on, say.
     private func learn(_ addresses: [String]) {
         guard var changed = server else { return }
-        changed.setAddresses(addresses)
+        changed.learn(addresses, over: address)
         if changed != server, onAccess(changed) { server = changed }
     }
 
     private func giveUp(on socket: URLSessionWebSocketTask) {
         guard self.socket === socket else { return }
         wentSilent = true
+        directStalls = address != nil && !isRelayed && server?.hasRelay == true
         // `receive` ends with it, which reports it and reconnects.
         socket.cancel(with: .goingAway, reason: nil)
     }

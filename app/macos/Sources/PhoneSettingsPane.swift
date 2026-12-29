@@ -79,6 +79,8 @@ final class PhoneAccessStore: ObservableObject {
     /// The `pcode mobile` action running, to show and to keep a second one from starting.
     @Published private(set) var running: String?
     @Published private(set) var failure: String?
+    /// What was wrong with the relay's address, until the next one: a look at the state doesn't know.
+    @Published private(set) var relayFailure: String?
     /// What the code holds, while it is shown.
     @Published private(set) var link: String?
     /// A phone used the code that was shown.
@@ -149,9 +151,16 @@ final class PhoneAccessStore: ObservableObject {
     /// Through the relay at `address`, or none. True when it was taken.
     func setRelay(_ address: String?) async -> Bool {
         hideCode()
+        struct Reply: Decodable { let error: String }
+        relayFailure = nil
         guard let output = await perform("relay", address ?? "off") else { return false }
+        guard Self.decode(PhoneAccess.self, from: output) != nil else {
+            relayFailure = Self.decode(Reply.self, from: output)?.error ?? output.errorMessage
+                ?? "pcode did not answer."
+            return false
+        }
         read(output)
-        return failure == nil
+        return true
     }
 
     func reset() async {
@@ -322,6 +331,9 @@ struct PhoneSettingsPane: View {
                         Button("Connect", action: connectRelay)
                             .disabled(store.isBusy || relayAddress.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                }
+                if let failure = store.relayFailure {
+                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

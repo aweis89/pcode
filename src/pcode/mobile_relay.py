@@ -123,8 +123,13 @@ def _why(error: Exception) -> str:
 
 def addresses() -> list[str]:
     """Where phones find this Mac, the direct way first."""
-    direct, relay = mobile_network.known_url(), saved()
-    return [url for url in (direct, phone_url(relay) if relay else "") if url]
+    found = []
+    # A phone must get in though one of the files can't be read.
+    with contextlib.suppress(OSError, ValueError):
+        found.append(mobile_network.known_url())
+    with contextlib.suppress(OSError, ValueError):
+        found.append(phone_url(relay) if (relay := saved()) else "")
+    return [url for url in found if url]
 
 
 def _room() -> str:

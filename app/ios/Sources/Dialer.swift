@@ -31,10 +31,11 @@ final class Dialer {
     private let name: String
     /// How long one address may take.
     private let limit: Double
+    private let relayFirst: Bool
     private var sockets: [URLSessionWebSocketTask] = []
 
-    init(to server: Server, as key: PhoneKey, name: String, limit: Double) {
-        (self.server, self.key, self.name, self.limit) = (server, key, name, limit)
+    init(to server: Server, as key: PhoneKey, name: String, limit: Double, relayFirst: Bool = false) {
+        (self.server, self.key, self.name, self.limit, self.relayFirst) = (server, key, name, limit, relayFirst)
     }
 
     /// End every try, and with it `open`.
@@ -43,10 +44,13 @@ final class Dialer {
         sockets = []
     }
 
-    /// The first that opens. Throws `SecureChannel.Refusal` when a computer answered and
-    /// won't have this phone, else `Unreachable`.
+    /// The first that opens. Throws `SecureChannel.Refusal` when the computer won't have this
+    /// phone, or something else is at every address, else `Unreachable`: at one of several
+    /// addresses a stranger says nothing about the computer.
     func open() async throws -> Connection {
-        var left = server.addresses[...]
+        let addresses = relayFirst ? server.addresses.reversed() : server.addresses
+        var left = addresses[...]
+        var strangers = 0
         var opened: Connection?
         var refusal: SecureChannel.Refusal?
         var failure = Unreachable(error: URLError(.cannotConnectToHost), isSilent: false)
@@ -75,10 +79,14 @@ final class Dialer {
                     running = 0
                 case .failed(let error, let isSilent):
                     running -= 1
-                    if let refused = error as? SecureChannel.Refusal { refusal = refusal ?? refused }
+                    if let refused = error as? SecureChannel.Refusal {
+                        strangers += 1
+                        if refused == .refused || strangers == addresses.count { refusal = refused }
+                        if refused == .refused { running = 0 }
+                    }
                     // What the last one says counts: it had the best chance.
                     failure = Unreachable(error: error, isSilent: isSilent)
-                    wantsNext = true
+                    wantsNext = refusal == nil
                 case .waited:
                     wantsNext = true
                 }
@@ -111,7 +119,7 @@ final class Dialer {
             return .opened(Connection(socket: socket, channel: channel, address: address))
         } catch {
             if (socket.response as? HTTPURLResponse)?.statusCode == 401 {
-                return .failed(SecureChannel.Refusal.refused, isSilent: false)
+                return .failed(SecureChannel.Refusal.stranger, isSilent: false)
             }
             return .failed(error, isSilent: isSilent)
         }

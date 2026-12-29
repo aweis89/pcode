@@ -212,11 +212,13 @@ struct PhoneAccessTests {
         #expect(await store.setRelay("wss://relay.example.com"))
         #expect(store.access?.relay?.host == "relay.example.com" && store.access?.relay?.ready == true)
         #expect(await store.setRelay("nonsense") == false)
-        #expect(store.failure == "Not an address." && store.access?.relay?.ready == true)
+        #expect(store.relayFailure == "Not an address." && store.access?.relay?.ready == true)
+        await store.poll()
+        #expect(store.relayFailure == "Not an address.")
         #expect(await store.setRelay(nil))
-        #expect(store.access?.relay?.address == "")
+        #expect(store.access?.relay?.address == "" && store.relayFailure == nil)
         #expect(ran.withLock { $0.map { $0.suffix(2) } } == [
-            ["relay", "wss://relay.example.com"], ["relay", "nonsense"], ["relay", "off"],
+            ["relay", "wss://relay.example.com"], ["relay", "nonsense"], ["mobile", "status"], ["relay", "off"],
         ])
     }
 }

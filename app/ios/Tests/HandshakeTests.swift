@@ -282,8 +282,41 @@ struct HandshakeTests {
         gateway.onAccess = { kept = $0; return true }
         gateway.connect(to: server)
         try await until { kept != nil }
-        #expect(kept?.addresses.map(\.absoluteString) == Array(mac.addresses.dropLast()))
+        #expect(kept?.addresses.map(\.absoluteString) == [server.url.absoluteString] + mac.addresses.dropLast())
         #expect(kept?.id == server.id && gateway.status == .connected)
+        gateway.disconnect()
+    }
+
+    @Test func aStrangerAtOneOfItsAddressesIsNotTheEndOfIt() async throws {
+        // At the direct address is another computer, and the relay is away for a moment.
+        let stranger = try FakeMac(), relay = try FakeMac()
+        defer { stranger.stop(); relay.stop() }
+        let direct = try await stranger.start()
+        let server = try #require(Server(
+            address: direct, others: ["ws://127.0.0.1:9/phone/key"], access: Access(computer: relay.publicKey)))
+        let gateway = try gateway()
+        gateway.connect(to: server)
+        try await until { gateway.status == .failed(.unreachable(NoAnswer.absent)) }
+        #expect(gateway.status == .failed(.unreachable(NoAnswer.absent)) && stranger.answers.isEmpty)
+        // With the relay back, it gets through.
+        let whole = try #require(Server(
+            address: direct, others: [try await relay.start() + "/phone/key"], access: server.access))
+        gateway.connect(to: whole)
+        try await until { gateway.status == .connected }
+        #expect(gateway.status == .connected && gateway.isRelayed)
+        gateway.disconnect()
+    }
+
+    @Test func aDirectWayThatGoesSilentIsLeftForTheRelay() async throws {
+        let relay = try FakeMac(), direct = try FakeMac(key: relay.key)
+        defer { relay.stop(); direct.stop() }
+        (direct.saysItPings, direct.isAsleep, relay.saysItPings) = (true, true, true)
+        let gateway = try gateway(answerSeconds: 0.5)
+        gateway.connect(to: try await ways(direct: direct, relay: relay))
+        try await until { gateway.status == .connected }
+        #expect(!gateway.isRelayed)
+        try await until { gateway.isRelayed && gateway.status == .connected }
+        #expect(gateway.isRelayed && gateway.status == .connected && direct.answers.count == 1)
         gateway.disconnect()
     }
 }

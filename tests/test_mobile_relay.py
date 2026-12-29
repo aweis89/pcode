@@ -317,6 +317,8 @@ def test_a_phone_is_told_every_way_to_this_mac():
             mobile_relay.save("wss://relay.example.com")
             through = mobile_relay.phone_url("wss://relay.example.com")
             assert (await hello(server))["addresses"] == ["ws://mac.example.ts.net:8790", through]
+            mobile_relay._path().write_bytes(b"\xff")
+            assert (await hello(server))["addresses"] == ["ws://mac.example.ts.net:8790"]
         async with mobile.listen(0) as server:
             assert (await hello(server))["addresses"] == []
 

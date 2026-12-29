@@ -74,7 +74,7 @@ struct PcodeMobileApp: App {
                 Button("Connect") { saveFailed = !store.add(server) }
                 Button("Cancel", role: .cancel) {}
             } message: { server in
-                Text(store.servers.contains { $0.isSameComputer(as: server) }
+                Text(store.replaced(by: server) != nil
                     ? "This replaces how it was connected before. Only do this for a computer of your own."
                     : "It calls itself \(server.name). Only connect to a computer of your own.")
             }
@@ -84,9 +84,9 @@ struct PcodeMobileApp: App {
             }
             .environment(gateway)
             .environment(store)
-            .onChange(of: store.selected?.id, initial: true) {
+            .onChange(of: store.selection, initial: true) { old, new in
                 gateway.onAccess = { store.update($0) }
-                gateway.forget()
+                if old.id != new.id { gateway.forget() }
                 reconnect()
             }
             // Tailscale came on, or there is Wi-Fi again: no need to wait for the next try.

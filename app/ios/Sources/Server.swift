@@ -4,7 +4,7 @@ import Security
 
 /// A computer running `pcode mobile`.
 struct Server: Equatable, Identifiable {
-    let id: UUID
+    private(set) var id: UUID
     let name: String
     /// Where it is, at least one: the direct ways first, then through a relay.
     private(set) var addresses: [URL]
@@ -22,10 +22,16 @@ struct Server: Equatable, Identifiable {
         return url
     }
 
-    /// Takes those of `texts` that are addresses, in place of the ones before unless none is.
-    mutating func setAddresses(_ texts: [String]) {
+    /// The most direct ways that are kept: each that doesn't work takes a moment to find out.
+    private static let maxDirect = 3
+
+    /// Where the computer says it is, over a connection to `current`. Its relays are those it
+    /// names. Direct ways that it doesn't name stay, as it can't know all of them.
+    mutating func learn(_ texts: [String], over current: URL?) {
         let given = texts.compactMap(Self.address)
-        if !given.isEmpty { addresses = Self.ordered(given) }
+        guard !given.isEmpty else { return }
+        let direct = ([current].compactMap { $0 } + given + addresses).filter { !Self.isRelay($0) }
+        addresses = Array(Self.ordered(direct).prefix(Self.maxDirect)) + Self.ordered(given.filter(Self.isRelay))
     }
 
     private static func ordered(_ addresses: [URL]) -> [URL] {
@@ -34,8 +40,14 @@ struct Server: Equatable, Identifiable {
         return unique.filter { !isRelay($0) } + unique.filter(isRelay)
     }
 
-    func isSameComputer(as other: Server) -> Bool {
-        access.computer == other.access.computer || addresses.contains(where: other.addresses.contains)
+    /// By its key alone: another computer can have taken over an address.
+    func isSameComputer(as other: Server) -> Bool { access.computer == other.access.computer }
+
+    /// This one in the place of `other`, with what is kept here by its ID.
+    func replacing(_ other: Server) -> Server {
+        var replacement = self
+        replacement.id = other.id
+        return replacement
     }
 
     /// This one, also at the addresses of `other`.
@@ -100,6 +112,15 @@ final class ServerStore {
 
     private(set) var servers: [Server] = []
     private(set) var selected: Server?
+
+    /// Changes when the app has to connect anew: to another computer, or with a new code.
+    struct Selection: Equatable {
+        var id: UUID?
+        var additions = 0
+    }
+
+    var selection: Selection { Selection(id: selected?.id, additions: additions) }
+    private var additions = 0
     /// Whether the sheet that adds a computer is open.
     var isAdding = false
     /// Whether the sheet that lists the computers is open.
@@ -182,12 +203,19 @@ final class ServerStore {
         return store
     }
 
-    /// Save `server` and switch to it, in place of the same computer from before. False when
-    /// the keychain refused it.
+    /// The one that adding `server` replaces: the same computer, or else what was at its address.
+    func replaced(by server: Server) -> Server? {
+        servers.first { $0.isSameComputer(as: server) } ?? servers.first { $0.url == server.url }
+    }
+
+    /// Save `server` and switch to it, in place of the one it replaces. False when the
+    /// keychain refused it.
     func add(_ server: Server) -> Bool {
+        let old = replaced(by: server)
+        // Messages that wait are for the computer with this ID.
+        let server = old.map { $0.isSameComputer(as: server) ? server.replacing($0) : server } ?? server
         guard keychain.write(server.access.saved, for: server.id.uuidString) else { return false }
-        if let index = servers.firstIndex(where: { $0.isSameComputer(as: server) }) {
-            let old = servers[index]
+        if let old, let index = servers.firstIndex(where: { $0.id == old.id }) {
             if old.id != server.id { keychain.delete(old.id.uuidString) }
             servers[index] = server
         } else {
@@ -198,6 +226,7 @@ final class ServerStore {
         }
         unreadable.removeAll { $0.address == server.url.absoluteString }
         selected = server
+        additions += 1
         save()
         return true
     }
