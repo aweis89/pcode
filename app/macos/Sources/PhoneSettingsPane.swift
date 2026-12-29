@@ -353,9 +353,12 @@ struct PhoneSettingsPane: View {
         } header: {
             Text("Relay").settingsAnchor("phone.relay")
         } footer: {
-            Text("Lets your iPhone in from anywhere without \(access.network), which it still uses when it can. "
-                + "The relay passes on what the two say, encrypted, and can't read it. "
-                + "[Run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md)")
+            // One literal: only that has its link shown as one.
+            Text("""
+                Lets your iPhone in from anywhere without \(access.network), which it still uses when it can. \
+                The relay passes on what the two say, encrypted, and can't read it. \
+                [Run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md)
+                """)
                 .settingsFooter()
         }
     }
