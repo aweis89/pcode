@@ -79,7 +79,7 @@ Pending messages float above the composer as preview bubbles. `Ctrl+C` is two-st
 
 ## Live Full access / Sandbox toggle
 
-**Access** in the title bar's **ⓘ** card (`⌃⌘I`; a pill by the editor in Peek) shows **`Full access`** or **`Sandbox`** (with a lock icon if enforced by a remote profile). Click it to flip sandboxing on or off live for the current session, inspect the active backend (**Seatbelt** on macOS, **Files only**, or **Locked**), or set the default for new sessions.
+**Access** in the title bar's **ⓘ** card (`⌃⌘I`; [pin it](sessions.md) for a button of its own; a pill by the editor in Peek) shows **`Full access`** or **`Sandbox`** (with a lock icon if enforced by a remote profile). Click it to flip sandboxing on or off live for the current session, inspect the active backend (**Seatbelt** on macOS, **Files only**, or **Locked**), or set the default for new sessions.
 
 When sandboxed, writes are restricted to the workspace, caches, and temp directories, credential files are unreadable, and network access stays open. You can grant extra writable roots right inside the popover (scoped to `session`, `project`, or `global`) without typing `/allow-writes`.
 

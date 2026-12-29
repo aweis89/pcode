@@ -64,7 +64,7 @@ Once a turn finishes, everything between your prompt and the answer folds into o
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
-Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with `⌃⌘T`, the switch in the title bar's [**ⓘ** card](sessions.md), or `/show-thinking` (in Peek, there is a button above the composer); hidden thoughts stay recorded and appear immediately when turned back on.
+Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with `⌃⌘T`, the eye in the title bar, the switch in the [**ⓘ** card](sessions.md) (which also has the pin that keeps the eye there), or `/show-thinking` (in Peek, there is a button above the composer); hidden thoughts stay recorded and appear immediately when turned back on.
 
 When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers.
 
