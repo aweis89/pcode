@@ -249,6 +249,29 @@ def test_unmeasured_history_tokens_are_not_carried_forward_as_overhead(monkeypat
     asyncio.run(run())
 
 
+def test_adjacent_requests_in_the_kept_tail_do_not_cut_a_call_from_its_result(monkeypatch):
+    """A background job's notice lands as a request of its own, which core merges."""
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "80000")
+
+    async def run():
+        source = history()
+        for step in range(40):
+            source += [
+                ModelResponse(parts=[ToolCallPart("shell", {"command": "ls"}, f"c{step}")]),
+                ModelRequest(parts=[ToolReturnPart("shell", "word " * 800, f"c{step}")]),
+            ]
+        source += [
+            ModelRequest(parts=[UserPromptPart("[j1] exit 0")]),
+            ModelResponse(parts=[TextPart("Done")]),
+        ]
+        assert is_provider_valid(source)
+        result = await summarize(source, model=summary_model([]))
+        assert result.changed and is_provider_valid(result.messages)
+        assert "[j1] exit 0" in str(result.messages)
+
+    asyncio.run(run())
+
+
 def test_media_in_the_kept_tail_is_counted_apart_from_text_density(monkeypatch):
     from pydantic_ai.messages import BinaryContent
 

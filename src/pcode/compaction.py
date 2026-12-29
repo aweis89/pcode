@@ -33,6 +33,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UploadedFile,
     UserPromptPart,
+    repair_messages,
 )
 from pydantic_ai.models import infer_model
 from pydantic_ai.models.wrapper import WrapperModel
@@ -388,7 +389,11 @@ async def summarize(
         raise CompactionError(f"{native.backend.label} compacts its own context; use /compact.")
     await refresh_context(model)
     # The summary request is made outside the agent, so past its own redaction.
-    messages = redact_messages(messages)
+    # Repaired as core will: it merges adjacent requests (a background job's notice
+    # after a tool result), and `compact_now` counts the messages to keep on the
+    # merged history but takes them from the one given. Each merge there moved the
+    # cut a message later, which could leave a tool result without its call.
+    messages = repair_messages(redact_messages(messages), repair_last_response=False)
     window = window or effective_window(model)
     keep = tail_budget(window)
     measured = measure(messages, parameters)
