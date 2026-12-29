@@ -176,4 +176,59 @@ struct ModelPickerEffortTests {
         #expect(effort.session.workers.effort == "xhigh" && answers.all == [nil])
         #expect(effort.session.pendingEffort == nil)
     }
+
+    @Test func nativePickerInitialScrollKeepsTopRowsUncroppedAndScrollsDeepSelection() {
+        let manyValues = (0..<24).map { "claude:model-\($0)" }
+        let longList = NativeCommands.modelList(
+            manyValues,
+            providers: ["claude"],
+            current: "claude:model-2",
+            frequent: ["claude:model-0", "claude:model-1", "claude:model-2"]
+        )
+        let longPicker = TerminalPicker(preferModelsFrom: "claude:model-2")
+        longPicker.showLocal(longList) { _, _ in }
+        defer { longPicker.cancel() }
+
+        // Selections already visible at the top of the 340pt popover stay at the top so row 0
+        // is never sliced in half by `.center` anchoring.
+        for index in 0...4 {
+            #expect(NativePickerView.initialScrollTarget(
+                selected: index,
+                rows: longPicker.rows,
+                query: "",
+                viewportHeight: 340
+            ) == nil)
+        }
+
+        // Selections below the initial viewport still scroll into view.
+        #expect(NativePickerView.initialScrollTarget(
+            selected: 14,
+            rows: longPicker.rows,
+            query: "",
+            viewportHeight: 340
+        ) == 14)
+        #expect(NativePickerView.initialScrollTarget(
+            selected: longPicker.rows.count - 1,
+            rows: longPicker.rows,
+            query: "",
+            viewportHeight: 340
+        ) == longPicker.rows.count - 1)
+
+        // Short lists that fit completely inside the popover never scroll on open.
+        let shortList = NativeCommands.modelList(
+            ["claude:a", "claude:b", "claude:c", "claude:d"],
+            providers: ["claude"],
+            current: "claude:d",
+            frequent: []
+        )
+        let shortPicker = TerminalPicker()
+        shortPicker.showLocal(shortList) { _, _ in }
+        defer { shortPicker.cancel() }
+        #expect(NativePickerView.initialScrollTarget(
+            selected: shortPicker.rows.count - 1,
+            rows: shortPicker.rows,
+            query: "",
+            viewportHeight: 340
+        ) == nil)
+    }
 }

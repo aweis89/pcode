@@ -437,4 +437,27 @@ struct SessionSearchTests {
         #expect(currentScope == .all)
         #expect(selectCalls == 2)
     }
+
+    @Test @MainActor func peekHeaderHidesAlongsideButtonWhenNoSessionIsSelected() throws {
+        #expect(!PeekHeader<EmptyView, EmptyView>.showsAlongsideButton(hasSelectedPane: false))
+        #expect(PeekHeader<EmptyView, EmptyView>.showsAlongsideButton(hasSelectedPane: true))
+
+        // Confirm why it is hidden when selectedPane == nil: both previews resolve to `.show`.
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        #expect(workspace.selectedPane == nil)
+        let target = PeekTarget(
+            sessionID: "saved-session",
+            title: "Saved",
+            subtitle: nil,
+            directory: "/tmp",
+            turnsHint: 1,
+            updatedDate: nil,
+            isOpen: false,
+            paneID: nil,
+            info: nil
+        )
+        #expect(workspace.previewOpening(target).effect == .show)
+        #expect(workspace.previewOpeningAlongside(target).effect == .show)
+    }
 }

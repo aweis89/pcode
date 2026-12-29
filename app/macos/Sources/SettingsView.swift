@@ -634,22 +634,78 @@ struct SettingLabel: View {
     let title: String
     let detail: String?
     var detailColor: Color = .secondary
+    var detailSymbol: String? = nil
+    var dimmedTitle = false
 
-    init(_ title: String, detail: String? = nil, detailColor: Color = .secondary) {
+    init(
+        _ title: String,
+        detail: String? = nil,
+        detailColor: Color = .secondary,
+        detailSymbol: String? = nil,
+        dimmedTitle: Bool = false
+    ) {
         self.title = title
         self.detail = detail
         self.detailColor = detailColor
+        self.detailSymbol = detailSymbol
+        self.dimmedTitle = dimmedTitle
     }
+
+    static func titleOpacity(dimmed: Bool) -> Double {
+        dimmed ? SettingsToggleDimming.disabledOpacity : 1
+    }
+
+    /// Detail explanations keep full opacity even when `dimmedTitle` dims the row title,
+    /// so disabled dependency notes stay legible at `.secondary` contrast.
+    static let detailOpacity: Double = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
+                .opacity(Self.titleOpacity(dimmed: dimmedTitle))
             if let detail {
+                detailView(detail)
+                    .opacity(Self.detailOpacity)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailView(_ detail: String) -> some View {
+        if let detailSymbol {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Image(systemName: detailSymbol)
+                    .font(.caption)
+                    .accessibilityHidden(true)
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(detailColor)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .foregroundStyle(detailColor)
+        } else {
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(detailColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A grouped-form toggle whose dependency explanation sits outside `.disabled(...)`,
+/// so only the switch and title dim while the explanation stays readable at `.secondary` contrast.
+struct SettingsToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var disabled = false
+    var detail: String? = nil
+
+    var body: some View {
+        LabeledContent {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .disabled(disabled)
+        } label: {
+            SettingLabel(title, detail: detail, dimmedTitle: disabled)
         }
     }
 }

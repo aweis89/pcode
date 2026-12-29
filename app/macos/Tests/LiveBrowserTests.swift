@@ -485,6 +485,41 @@ import Testing
         #expect(longSize.width <= LiveBrowserTabs.maxTabWidth + 0.5)
     }
 
+    @Test func managedAndSaveStripsStackAtNarrowInspectorWidthWithoutTruncatingCopy() {
+        let managedText = "Your organization manages Google Chrome. Extensions it adds run here too, and some can read every page."
+        let managedStrip = LiveBrowserStrip(image: "building.2", text: managedText) {
+            Button("Use Microsoft Edge") {}
+            Button("OK") {}
+        }
+        let narrowManaged = NSHostingController(rootView: managedStrip)
+            .sizeThatFits(in: CGSize(width: 320, height: 400))
+        let wideManaged = NSHostingController(rootView: managedStrip)
+            .sizeThatFits(in: CGSize(width: 720, height: 400))
+        let fullProseOnly = NSHostingController(
+            rootView: Text(managedText)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+        ).sizeThatFits(in: CGSize(width: 296, height: 400))
+
+        // At 320pt the strip stacks buttons under the full unwrapped warning instead of
+        // squeezing text beside fixed-width buttons.
+        #expect(narrowManaged.height > wideManaged.height + 16)
+        #expect(narrowManaged.height >= fullProseOnly.height + 24)
+
+        let saveText = "Signed in to github.com? Stay signed in to it in pcode, saved each time you sign in."
+        let saveStrip = LiveBrowserStrip(image: "key.fill", text: saveText) {
+            Button("Not Now") {}
+            Button("Always Save This Site") {}.buttonStyle(.borderedProminent)
+        }
+        let narrowSave = NSHostingController(rootView: saveStrip)
+            .sizeThatFits(in: CGSize(width: 320, height: 400))
+        let wideSave = NSHostingController(rootView: saveStrip)
+            .sizeThatFits(in: CGSize(width: 720, height: 400))
+        #expect(narrowSave.height > wideSave.height + 16)
+    }
+
     @Test func dialogShortcutsAnswerWithoutWebSurfaceFocus() throws {
         let browser = try browser()
         let window = NSWindow(

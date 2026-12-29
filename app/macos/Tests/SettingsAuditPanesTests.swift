@@ -247,4 +247,101 @@ struct SettingsAuditPanesTests {
         }
         #expect(!succeeded && failed && !controller.saving && controller.error == "Invalid API key")
     }
+
+    // MARK: - R3-12: Editor segmented rows span full card width for .settingsAnchor
+
+    @Test func editorSegmentedRowsSpanFullWidthForAnchorHighlight() {
+        let containerWidth: CGFloat = 520
+
+        func measureWidth<Selection: Hashable, Options: View>(
+            title: String,
+            detail: String,
+            selection: Selection,
+            @ViewBuilder options: @escaping () -> Options
+        ) -> CGFloat {
+            var measured: CGFloat = 0
+            let row = EditorSettingsPane.SegmentedRow(
+                title: title,
+                detail: detail,
+                selection: .constant(selection),
+                options: options
+            )
+            .background(GeometryReader { proxy in
+                let _ = measured = proxy.size.width
+                Color.clear
+            })
+            .frame(width: containerWidth, height: 64)
+
+            let host = NSHostingView(rootView: row)
+            host.frame = NSRect(x: 0, y: 0, width: containerWidth, height: 64)
+            host.layoutSubtreeIfNeeded()
+            return measured
+        }
+
+        let keyBindingsWidth = measureWidth(
+            title: "Key bindings",
+            detail: "For the composer and the terminal prompt (editing_mode).",
+            selection: false
+        ) {
+            Text("Emacs").tag(false)
+            Text("Vi").tag(true)
+        }
+        #expect(keyBindingsWidth == containerWidth)
+
+        let placementWidth = measureWidth(
+            title: "Model and effort",
+            detail: "Panes without a dedicated title bar keep these controls with the editor.",
+            selection: ModelPlacement.aboveEditor
+        ) {
+            Text(ModelPlacement.aboveEditor.label).tag(ModelPlacement.aboveEditor)
+            Text(ModelPlacement.titleBar.label).tag(ModelPlacement.titleBar)
+        }
+        #expect(placementWidth == containerWidth)
+    }
+
+    @Test func editorSettingsAnchorsDoNotImmediatelyFollowFixedSize() throws {
+        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let file = here.appendingPathComponent("../Sources/EditorSettingsPane.swift").standardizedFileURL
+        let source = try String(contentsOf: file, encoding: .utf8)
+
+        #expect(source.contains(#".settingsAnchor("editor.keyBindings")"#))
+        #expect(source.contains(#".settingsAnchor("editor.modelPlacement")"#))
+
+        let badOrderPattern = try NSRegularExpression(
+            pattern: #"\.fixedSize\([^)]*\)\s*\.settingsAnchor\("#
+        )
+        let range = NSRange(source.startIndex..., in: source)
+        #expect(badOrderPattern.firstMatch(in: source, range: range) == nil)
+    }
+
+    @Test func editorValidationColorsMeetContrastInLightAndDarkModes() throws {
+        let lightCard = NSColor(
+            srgbRed: CGFloat(0xF7) / 255, green: CGFloat(0xF7) / 255, blue: CGFloat(0xF7) / 255, alpha: 1
+        )
+        let darkCard = NSColor(
+            srgbRed: CGFloat(0x28) / 255, green: CGFloat(0x2C) / 255, blue: CGFloat(0x34) / 255, alpha: 1
+        )
+        func contrast(_ a: NSColor, _ b: NSColor) throws -> Double {
+            let ca = try #require(a.usingColorSpace(.sRGB))
+            let cb = try #require(b.usingColorSpace(.sRGB))
+            func luminance(_ color: NSColor) -> Double {
+                func linear(_ v: CGFloat) -> Double {
+                    v <= 0.04045 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4)
+                }
+                return 0.2126 * linear(color.redComponent)
+                    + 0.7152 * linear(color.greenComponent)
+                    + 0.0722 * linear(color.blueComponent)
+            }
+            let (low, high) = (min(luminance(ca), luminance(cb)), max(luminance(ca), luminance(cb)))
+            return (high + 0.05) / (low + 0.05)
+        }
+
+        for isError in [false, true] {
+            let color = EditorSettingsPane.validationColor(isError: isError)
+            for palette in [AppPalette.standard] + AppPalette.all {
+                #expect(try contrast(color.resolved(isDark: false, palette: palette), lightCard) >= 4.5)
+                #expect(try contrast(color.resolved(isDark: true, palette: palette), darkCard) >= 4.5)
+            }
+        }
+    }
 }

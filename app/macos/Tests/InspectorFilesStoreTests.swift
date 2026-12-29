@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -565,5 +566,101 @@ struct InspectorFilesStoreTests {
         #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 300, visibleMaxX: 300, wrapLines: false))
         #expect(SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: false))
         #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: true))
+    }
+
+    /// Simulates CodeEditTextView 0.12.1 clamping `documentView.frame.width` to the viewport
+    /// while its visible `LineFragmentView` subviews extend beyond the right edge.
+    private final class ClampedSourceDocumentView: NSView {}
+
+    @Test @MainActor func sourceEditorClipCoordinatorExpandsUnwrappedSubviewsAndPreservesHorizontalScroll() {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let documentView = ClampedSourceDocumentView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let wideFragment = NSView(frame: NSRect(x: 42, y: 0, width: 640, height: 18))
+        let hiddenPooledFragment = NSView(frame: NSRect(x: 42, y: 18, width: 1200, height: 18))
+        hiddenPooledFragment.isHidden = true
+        documentView.addSubview(wideFragment)
+        documentView.addSubview(hiddenPooledFragment)
+        scrollView.documentView = documentView
+
+        SourceEditorClipCoordinator.configureScrollView(scrollView, wrapLines: false, backgroundColor: .black)
+
+        // Mimic TextView.updateFrameIfNeeded() shrinking frame.size.width to contentSize.width
+        // on every boundsDidChangeNotification because CodeEditTextView's maxLineWidth stays 0.
+        let shrinkObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { _ in
+            let viewportWidth = scrollView.contentSize.width
+            if documentView.frame.size.width != viewportWidth {
+                documentView.frame.size.width = viewportWidth
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(shrinkObserver) }
+
+        #expect(SourceEditorClipCoordinator.measuredContentWidth(of: documentView) == 682)
+
+        let coordinator = SourceEditorClipCoordinator()
+        var reported: [Bool] = []
+        coordinator.onOverflowChanged = { reported.append($0) }
+
+        // Initial sync expands documentView to fit the overflowing subview + trailing padding
+        // and reports trailing overflow even though documentView started clamped at 320pt.
+        coordinator.syncOverflow(in: scrollView, wrapLines: false, forceNotify: true, resetTrackedWidth: true)
+        let expectedExpandedWidth = ceil(682 + SourceEditorClipCoordinator.unwrappedTrailingPadding)
+        #expect(documentView.frame.width == expectedExpandedWidth)
+        #expect(coordinator.hasTrailingOverflow == true)
+        #expect(reported == [true])
+
+        // Scrolling horizontally mid-way keeps origin.x (not snapped back to 0) and keeps the fade.
+        scrollView.contentView.scroll(to: NSPoint(x: 200, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(scrollView.contentView.bounds.origin.x == 200)
+        #expect(documentView.frame.width == expectedExpandedWidth)
+        #expect(coordinator.hasTrailingOverflow == true)
+
+        // Scrolling to the right end clears the trailing fade while keeping scroll position intact.
+        let rightEndX = expectedExpandedWidth - scrollView.contentView.bounds.width
+        scrollView.contentView.scroll(to: NSPoint(x: rightEndX, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(abs(scrollView.contentView.bounds.origin.x - rightEndX) < 0.5)
+        #expect(coordinator.hasTrailingOverflow == false)
+
+        // Resizing wider than the longest line clears overflow and restores normal width.
+        scrollView.setFrameSize(NSSize(width: 800, height: 200))
+        scrollView.contentView.scroll(to: .zero)
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(documentView.frame.width == 800)
+        #expect(coordinator.hasTrailingOverflow == false)
+
+        // Resizing narrow again re-enables horizontal overflow and the trailing fade.
+        scrollView.setFrameSize(NSSize(width: 320, height: 200))
+        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        #expect(documentView.frame.width == expectedExpandedWidth)
+        #expect(coordinator.hasTrailingOverflow == true)
+
+        // Turning line wrap on removes the width floor, shrinks back to 320pt, and hides the fade.
+        coordinator.syncOverflow(in: scrollView, wrapLines: true, resetTrackedWidth: true)
+        #expect(scrollView.hasHorizontalScroller == false)
+        #expect(documentView.frame.width == 320)
+        #expect(coordinator.hasTrailingOverflow == false)
+
+        // Switching to a short-line file resets tracked width and does not show overflow.
+        wideFragment.frame = NSRect(x: 42, y: 0, width: 120, height: 18)
+        coordinator.syncOverflow(in: scrollView, wrapLines: false, forceNotify: true, resetTrackedWidth: true)
+        #expect(documentView.frame.width == 320)
+        #expect(coordinator.hasTrailingOverflow == false)
+    }
+
+    @Test @MainActor func untrustedLSPBannerWrapsFullWarningAtNarrowInspectorWidth() {
+        #expect(UntrustedLSPBanner.message.contains("untrusted"))
+        let banner = UntrustedLSPBanner(scopePath: "/tmp/untrusted-repo", isDark: true, onTrust: {})
+        let narrow = NSHostingController(rootView: banner)
+            .sizeThatFits(in: CGSize(width: 320, height: 120))
+        let wide = NSHostingController(rootView: banner)
+            .sizeThatFits(in: CGSize(width: 540, height: 120))
+        #expect(narrow.height > wide.height)
     }
 }
