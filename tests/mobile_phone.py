@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import zlib
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -12,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from websockets.asyncio.client import connect
 
 from pcode import mobile_access
-from pcode.mobile_channel import Channel, Handshake
+from pcode.mobile_channel import PACKED, Channel, Handshake
 
 
 class Refused(Exception):
@@ -66,6 +67,17 @@ class Phone:
             yield channel
 
 
+class PhoneChannel(Channel):
+    """The phone's end, which gets the longer messages packed."""
+
+    def _open(self, frame: str | bytes) -> str:
+        assert isinstance(frame, bytes)
+        message = self._reading.open(frame)
+        if message.startswith(PACKED):
+            message = zlib.decompress(message[1:], wbits=-zlib.MAX_WBITS)
+        return message.decode()
+
+
 async def begin(socket) -> Channel:
     """The channel, from the side that begins it."""
     shake, own = Handshake(), X25519PrivateKey.generate()
@@ -77,7 +89,7 @@ async def begin(socket) -> Channel:
     shake.mix_key(own, reply[:32])
     assert shake.open(reply[32:]) == b""
     writing, reading = shake.split()
-    return Channel(socket, reading, writing, shake.hash)
+    return PhoneChannel(socket, reading, writing, shake.hash)
 
 
 @contextlib.asynccontextmanager

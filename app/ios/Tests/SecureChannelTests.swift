@@ -60,6 +60,28 @@ struct SecureChannelTests {
         }
     }
 
+    /// `test_the_iphone_app_begins_the_same` has the same values.
+    @Test func theMacBeginsTheSame() throws {
+        let phone = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))
+        let mac = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 2, count: 32))
+        var shake = NoiseHandshake()
+        shake.mixHash(phone.publicKey.rawRepresentation)
+        _ = try shake.seal(Data())
+        shake.mixHash(mac.publicKey.rawRepresentation)
+        try shake.mixKey(phone, mac.publicKey.rawRepresentation)
+        _ = try shake.seal(Data())
+        #expect(shake.hash == Self.bytes("b5e146c1214bcd17e97608421d78483001f833b98b618e60fa75fac2172361cf"))
+        var (_, reading) = shake.split()
+        #expect(try reading.open(Self.bytes("135708d176996d82ac2851a629311a10ceb231885b")) == Data("hello".utf8))
+    }
+
+    @Test func aLongerMessageIsUnpacked() throws {
+        let packed = Self.bytes("004b4c4a1c85a370148ec251380a47e1108700")
+        #expect(try SecureChannel.unpacked(packed) == Data(String(repeating: "ab", count: 1000).utf8))
+        #expect(try SecureChannel.unpacked(Data("{}".utf8)) == Data("{}".utf8))
+        #expect(throws: (any Error).self) { try SecureChannel.unpacked(Data([0, 255, 255])) }
+    }
+
     @Test func aMessageThatWasChangedRepeatedOrLeftOutIsNotOpened() throws {
         let key = SymmetricKey(size: .bits256)
         var writing = NoiseCipher(key: key)

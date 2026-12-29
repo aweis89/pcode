@@ -57,6 +57,37 @@ def test_it_is_the_noise_protocol(vector):
         assert receiving[number % 2].open(sent) == message
 
 
+def test_the_iphone_app_begins_the_same():
+    """`SecureChannelTests` in app/ios/Tests has the same values."""
+    phone, mac = (X25519PrivateKey.from_private_bytes(bytes([n]) * 32) for n in (1, 2))
+    shake = Handshake()
+    shake.mix_hash(phone.public_key().public_bytes_raw())
+    shake.open(b"")
+    shake.mix_hash(mac.public_key().public_bytes_raw())
+    shake.mix_key(mac, phone.public_key().public_bytes_raw())
+    shake.seal(b"")
+    assert shake.hash.hex() == "b5e146c1214bcd17e97608421d78483001f833b98b618e60fa75fac2172361cf"
+    _, writing = shake.split()
+    assert writing.seal(b"hello").hex() == "135708d176996d82ac2851a629311a10ceb231885b"
+
+
+def test_a_longer_message_is_made_smaller_and_a_phone_cannot_send_one_so():
+    long = json.dumps({"type": "rows", "text": "the same again " * 500})
+    assert mobile_channel.pack(b"{}") == b"{}"
+    assert len(mobile_channel.pack(long.encode())) < len(long) / 10
+    noise = bytes(range(256)) * 4  # Nothing to gain.
+    assert len(mobile_channel.pack(noise)) <= len(noise)
+
+    async def run():
+        async with relayed() as (relay, url), scanned().connected(url) as channel:
+            await channel._send(mobile_channel.pack(long.encode()))
+            with pytest.raises(ConnectionClosed):
+                while True:
+                    await channel.recv()
+
+    asyncio.run(run())
+
+
 class Relay:
     """Passes on what both sides send, keeps it, and may change it."""
 
@@ -218,9 +249,12 @@ def test_a_send_that_is_cancelled_keeps_the_messages_in_step(caplog):
 
         def __init__(self) -> None:
             self.sent: list[bytes] = []
+            self.calls = 0
 
         async def send(self, frame: bytes) -> None:
-            await asyncio.sleep(0.01)
+            # The first the longest: without a queue the others would overtake it.
+            self.calls += 1
+            await asyncio.sleep(0.03 if self.calls == 1 else 0.01)
             if len(self.sent) == 5:
                 raise OSError("gone")
             self.sent.append(frame)

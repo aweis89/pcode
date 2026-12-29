@@ -140,12 +140,22 @@ final class SecureChannel {
     }
 
     private func step() async throws -> Step {
-        let message = try await receive()
+        let message = try await opened()
         guard let step = try? JSONDecoder().decode(Step.self, from: message) else { throw Refusal.refused }
         return step
     }
 
-    func receive() async throws -> Data {
+    /// The next message, unpacked. Only for once the computer proved who it is: a small one
+    /// can unpack to more than this phone can hold.
+    func receive() async throws -> Data { try Self.unpacked(await opened()) }
+
+    /// A longer message comes as a zero byte, then raw deflate (`pack` in `mobile_channel.py`).
+    nonisolated static func unpacked(_ message: Data) throws -> Data {
+        guard message.first == 0 else { return message }
+        return try (Data(message.dropFirst()) as NSData).decompressed(using: .zlib) as Data
+    }
+
+    private func opened() async throws -> Data {
         guard case .data(let sealed) = try await socket.receive() else { throw URLError(.badServerResponse) }
         return try reading.open(sealed)
     }

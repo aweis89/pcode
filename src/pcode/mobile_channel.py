@@ -15,6 +15,10 @@ The phone begins. Each line is one binary WebSocket message:
 Messages are numbered, so one that was changed, repeated, left out or moved ends the
 connection. A relay still sees when they are sent, and how long they are. Noise limits a
 message to 64 KB so that it fits a small buffer; ours can be longer, which the cipher allows.
+
+A longer message from this Mac is made smaller first, as encrypted ones can't be: a zero byte,
+then raw deflate. Each on its own, so its length says nothing about those before it. Only this
+way round: the Mac must not unpack what someone sends before it knows who they are.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import zlib
 from collections.abc import AsyncIterator
 
 from cryptography.exceptions import InvalidTag
@@ -32,6 +37,9 @@ NAME = b"Noise_NN_25519_ChaChaPoly_SHA256"
 # Both sides have to mean the same by what follows. Change it when that changes.
 PROLOGUE = b"pcode mobile 1"
 KEY_BYTES = 32
+# From how many bytes a message is made smaller. The handshake's are all shorter.
+PACK_BYTES = 1024
+PACKED = b"\0"  # What no JSON begins with.
 
 
 class Broken(Exception):
@@ -101,6 +109,13 @@ class Handshake:
         return Cipher(first), Cipher(second)
 
 
+def pack(message: bytes) -> bytes:
+    if len(message) < PACK_BYTES:
+        return message
+    packed = PACKED + zlib.compress(message, wbits=-zlib.MAX_WBITS)
+    return packed if len(packed) < len(message) else message
+
+
 class Channel:
     """A WebSocket, which only the two ends can read. Used as one that carries text."""
 
@@ -115,7 +130,7 @@ class Channel:
 
     async def send(self, text: str) -> None:
         # A task that is cancelled in here must not leave out the number its message has.
-        sending = asyncio.create_task(self._send(text.encode()))
+        sending = asyncio.create_task(self._send(pack(text.encode())))
         self._sending.add(sending)
         sending.add_done_callback(self._sent)
         await asyncio.shield(sending)
