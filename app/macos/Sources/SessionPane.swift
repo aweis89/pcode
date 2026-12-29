@@ -717,7 +717,8 @@ final class SessionPane: ObservableObject, Identifiable {
     func showAgentThread(worker id: String, in workspace: Workspace?, messageID: String? = nil) -> Bool {
         guard !id.isEmpty else { return false }
         flushDeferredInspectorEvents()
-        guard let agent = agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
+        guard let agent = messageID.flatMap({ agentsStore.agentForExchange($0) })
+            ?? agentsStore.agent(for: id) ?? TranscriptEventTarget.worker(id, in: agentsStore.agents)
         else { return false }
         makeRoomForAgentOverview(in: workspace)
         agentsStore.overview.openThread(agent.id, messageID: messageID)

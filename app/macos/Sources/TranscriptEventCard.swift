@@ -114,6 +114,7 @@ struct TranscriptEventCard {
             target = first
             let question = source == "worker_question"
             let report = source == "worker"
+            quiet = report
             let body = lines.dropFirst().first ?? ""
             preview = report ? Self.reportPreview(body) : String(body.drop(while: { $0.isWhitespace }).prefix { !$0.isNewline })
             neutral = true
@@ -137,8 +138,9 @@ struct TranscriptEventCard {
         source == "worker_question" ? "Question from \(name)" : name
     }
 
-    /// A worker exchange is one quiet line that opens the worker's thread; it only unfolds in place where
-    /// there is no thread to open, or for a search match inside it.
+    var directionPrefix: String { source == "worker_message" ? "To " : "" }
+
+    /// An exchange only unfolds in place where there is no thread to open, or for a search match.
     var isThreadLine: Bool { !expanded && (source == "worker" || source == "worker_message" || source == "worker_question") }
 
     /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.

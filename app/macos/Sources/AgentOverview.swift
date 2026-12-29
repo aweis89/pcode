@@ -116,6 +116,10 @@ final class AgentOverviewState: ObservableObject {
         }
     }
 
+    func consumeThreadScrollRequest(_ nonce: UUID) {
+        if threadScrollRequest?.nonce == nonce { threadScrollRequest = nil }
+    }
+
     func consumeScrollRequest(_ nonce: UUID) {
         if scrollRequest?.nonce == nonce {
             scrollRequest = nil
@@ -200,6 +204,7 @@ final class AgentOverviewState: ObservableObject {
     }
 
     func collapse() {
+        threadScrollRequest = nil
         pendingOpen = false
         prefersCollapsed = true
         pinnedID = nil

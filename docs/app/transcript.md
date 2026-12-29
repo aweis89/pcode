@@ -52,9 +52,11 @@ When you open an unread session after the turn finishes, the transcript shows th
 
 Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Right Soft Pill** by default, **Left Soft Wash**, **Full-Bleed Band**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
-Messages from `/btw`, other sessions and Conductor, plus questions and messages exchanged with sub-agents, appear in **left-aligned bubbles**. Click the source label to reopen the side thread, go to the sending session, or open the sub-agent’s card in the split below. The chevron folds the message without following the link. Older messages may not identify their sender: you may see a choice of side threads or a link to Conductor instead.
+Messages from `/btw`, other sessions and Conductor appear in **left-aligned bubbles**. Click the source label to reopen the side thread or go to the sending session. The chevron folds the message without following the link. Older messages may not identify their sender: you may see a choice of side threads or a link to Conductor instead.
 
-Finished jobs, scheduled follow-ups and agent reports start compact. Click a report to open the worker’s thread. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
+Sub-agent messages, questions and reports each take one line. Click anywhere on the line to [open the thread](agents.md#sub-agent-overview) at that exchange, or right-click and choose **Copy Message** for the full text. Clicking the delegation opens the worker’s card instead.
+
+Finished jobs and scheduled follow-ups start compact. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
 
 Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 

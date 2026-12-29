@@ -349,8 +349,14 @@ extension TranscriptTests {
             #expect(row.threadLabel.stringValue.hasSuffix("First line"))
             #expect(row.eventAction.isHidden && row.isThreadLink)
             row.setHovered(true)
+            #expect(row.threadLabel.attributedStringValue.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int == 1)
             let point = CGPoint(x: row.bounds.midX, y: row.bounds.midY)
             #expect(doc.hitTest(row.convert(point, to: doc.superview)) === row.eventDisclosure)
+            let click = try #require(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: row.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let copy = try #require(doc.menu(for: click)?.item(withTitle: "Copy Message"))
+            #expect(copy.representedObject as? String == "First line\nSecond line")
             row.eventDisclosure.performClick(nil)
             doc.toggleExpansionForAccessibility(id: item.id)
             #expect(!doc.eventIsExpanded(item) && doc.layoutEngine.entries.last?.yOffset == initial)
@@ -387,6 +393,7 @@ extension TranscriptTests {
         doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
         #expect(opened == ["a", "worker:a", "worker:a"])
         #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
+        #expect(doc.threadMessageID(for: doc.items[1]) == "report:a")
         #expect(report.threadLabel.stringValue == "Report: Advise on SVG · Use one gradient.")
 
         // The icon is part of the button, and rows say what a press does.

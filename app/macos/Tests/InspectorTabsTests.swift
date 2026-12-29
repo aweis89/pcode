@@ -56,6 +56,8 @@ struct InspectorTabsTests {
         #expect(Set(messages.map(\.id)).count == messages.count)
         store.apply(.history(events))
         #expect(store.conversation(for: second) == messages)
+        #expect(store.agentForExchange("tool:first:q")?.id == first.id)
+        #expect(store.agentForExchange("tool:message")?.id == second.id)
         store.reset()
         #expect(store.conversation(for: first).isEmpty)
     }

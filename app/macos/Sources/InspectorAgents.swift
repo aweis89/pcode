@@ -140,6 +140,13 @@ final class InspectorAgentsStore: ObservableObject {
         recordsByID[id]?.makeItem()
     }
 
+    /// The store already resolved numeric worker aliases and nested worker namespaces at send time.
+    func agentForExchange(_ messageID: String) -> InspectorAgentItem? {
+        guard messageID.hasPrefix("tool:"),
+              let run = exchangesByAgent.first(where: { $0.value.contains { $0.id == messageID } }) else { return nil }
+        return agent(for: run.key)
+    }
+
     func conversationAgents(for agent: InspectorAgentItem) -> [InspectorAgentItem] {
         guard let current = recordsByID[agent.id] else { return [] }
         if let workerID = current.workerID, let runs = runsByWorker[workerID] { return runs }

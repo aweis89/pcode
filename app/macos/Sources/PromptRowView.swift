@@ -709,7 +709,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             eventDisclosure.title = ""
             eventDisclosure.image = nil
             eventDisclosure.toolTip = "Open thread"
-            eventDisclosure.setAccessibilityLabel("\(label.string), open thread")
+            eventDisclosure.setAccessibilityLabel("\(card.directionPrefix)\(label.string), open thread")
             eventDisclosure.frame = surfaceRect
             updateThreadLink()
             contentMaxX = right

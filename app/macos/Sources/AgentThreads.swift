@@ -95,8 +95,14 @@ struct AgentThreads: View {
         .buttonStyle(.plain).help(label(agent))
     }
 
+    private struct ThreadPosition: Equatable {
+        let request: OverviewScrollTarget<String>?
+        let latest: String?
+    }
+
     private func conversation(_ current: Agent) -> some View {
         let messages = store.conversation(for: current)
+        let position = ThreadPosition(request: scrollRequest, latest: messages.last?.id)
         let runs = store.conversationAgents(for: current)
         let byRun = Dictionary(grouping: messages, by: \.agentID)
         return VStack(spacing: 0) {
@@ -122,23 +128,20 @@ struct AgentThreads: View {
                     }
                     .padding(14)
                 }
-                .onChange(of: scrollRequest?.nonce, initial: true) { _, _ in
-                    guard let target = scrollRequest?.id, messages.contains(where: { $0.id == target }) else { return }
-                    pendingMessage = target == messages.last?.id ? nil : messages.last?.id
-                    if pendingMessage == nil { store.overview.readThrough[current.id] = target }
-                    proxy.scrollTo(target, anchor: .top)
-                }
-                .onChange(of: messages.last?.id, initial: true) { old, id in
-                    guard let id else { return }
-                    if old == id {
-                        if let target = scrollRequest?.id, messages.contains(where: { $0.id == target }) { return }
-                        pendingMessage = nil
-                        store.overview.readThrough[current.id] = id
-                        proxy.scrollTo(id, anchor: .top)
-                    } else {
-                        // Don't pull someone away from a brief or an expanded tool call.
-                        pendingMessage = id
+                .onChange(of: position, initial: true) { old, new in
+                    if let request = new.request {
+                        store.overview.consumeThreadScrollRequest(request.nonce)
+                    } else if old != new {
+                        // A consumed link must not snap back to the latest message.
+                        // Subsequent arrivals offer a jump instead of pulling the reader away.
+                        if old.latest != new.latest { pendingMessage = new.latest }
+                        return
                     }
+                    guard let latest = new.latest else { return }
+                    let target = new.request.flatMap { request in messages.first { $0.id == request.id }?.id } ?? latest
+                    pendingMessage = target == latest ? nil : latest
+                    if target == latest { store.overview.readThrough[current.id] = latest }
+                    proxy.scrollTo(target, anchor: .top)
                 }
                 if let id = pendingMessage {
                     Button("Show latest message ↓") {

@@ -661,6 +661,16 @@ struct AgentOverviewTests {
             #expect(overview.threadScrollRequest?.id == "tool:m")
             #expect(overview.threadScrollRequest?.nonce != previous)
         }
+        if let request = overview.threadScrollRequest {
+            overview.consumeThreadScrollRequest(UUID())
+            #expect(overview.threadScrollRequest == request)
+            overview.consumeThreadScrollRequest(request.nonce)
+            #expect(overview.threadScrollRequest == nil)
+        }
+        overview.openThread("a", messageID: "tool:m")
+        overview.collapse()
+        #expect(overview.threadScrollRequest == nil)
+        overview.openThread("a", messageID: "tool:m")
         overview.threadID = "b"
         #expect(overview.threadScrollRequest == nil)
     }
