@@ -186,6 +186,8 @@ class AppDelegate: NSObject,
             "ApplePressAndHoldEnabled": false,
         ])
 
+        AlertSound.muteIfUnattended()
+
         // A socket for scripts to inspect and drive the app, if one is asked for.
         DebugSocket.startIfRequested()
 

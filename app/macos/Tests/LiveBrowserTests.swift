@@ -172,7 +172,7 @@ import Testing
     }
 
     @Test func theAppsTabGoesBackToWhatItReplacedOnceTheAppsAreGone() {
-        let state = InspectorState(windowWidth: 1600)
+        let state = InspectorState()
         state.close()
         state.selectTab(.gui)
         state.leaveApps()
@@ -201,7 +201,7 @@ import Testing
     }
 
     @Test func aSplitClosingTheAppsTabKeepsWhatItReplaced() {
-        let state = InspectorState(windowWidth: 1600)
+        let state = InspectorState()
         state.close()
         state.selectTab(.gui)
         state.closeForSplit()
@@ -462,7 +462,7 @@ import Testing
     }
 
     @Test func theBrowserHasAWidthOfItsOwnAndLeavesNoEmptyTabBehind() {
-        let state = InspectorState(windowWidth: 1600)
+        let state = InspectorState()
         state.selectTab(.activity)
         let list = state.splitFraction
         state.selectTab(.live)
@@ -496,7 +496,7 @@ import Testing
     }
 
     @Test func theAppsTabIsAsWideAsTheAppNeeds() {
-        let state = InspectorState(windowWidth: 1600)
+        let state = InspectorState()
         state.selectTab(.gui)
         #expect(state.panelWidth(in: 1600) == 800)  // Not measured yet.
         state.appsWidth = GUIStageFit.width(for: CGSize(width: 230, height: 408), height: 900)

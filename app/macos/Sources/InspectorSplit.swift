@@ -864,7 +864,6 @@ struct InspectorSplit<MainContent: View>: View {
                 changesStore: changesStore,
                 filesStore: filesStore,
                 pane: pane,
-                workspace: workspace,
                 actions: resolvedActions,
                 typography: typography.snapshot,
                 codeFont: typography.snapshot.diffCodeNSFont(),

@@ -104,5 +104,5 @@ private extension View {
 }
 
 extension ChartSpec: Identifiable {
-    var id: String { "\(shape.rawValue)|\(title)|\(unit)|\(csv)" }
+    var id: String { "\(shape.rawValue)|\(title)|\(unit)|\(csv)\(markLines)" }
 }

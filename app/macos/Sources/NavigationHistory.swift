@@ -20,6 +20,7 @@ struct NavigationLocation {
         let scope: DiffScope
         let source: String?
         let lines: ClosedRange<Int>?
+        let following: Bool
 
         @MainActor init(_ pane: SessionPane) {
             let state = pane.inspectorState
@@ -33,6 +34,7 @@ struct NavigationLocation {
             let buffer = pane.filesStore.activeBuffer
             source = buffer?.path
             lines = buffer?.highlightedLineRange ?? buffer?.selectedLineRange
+            following = state.followAgent
         }
 
         @MainActor func restore(in pane: SessionPane) {
@@ -43,6 +45,7 @@ struct NavigationLocation {
             state.viewerMode = mode
             state.diffScope = scope
             state.focusedFilePath = diff
+            if state.followAgent != following { state.followAgent = following }
             if mode == .diff, diff != nil { state.fileScrollToken &+= 1 }
             if let source, mode == .source {
                 pane.filesStore.openFile(path: source, line: lines?.lowerBound, endLine: lines?.upperBound)

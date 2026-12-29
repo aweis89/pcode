@@ -64,7 +64,7 @@ Once a turn finishes, everything between your prompt and the answer folds into o
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
-Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill in the title bar (an eye icon in narrow windows; above the composer in Peek) or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with `⌃⌘T`, the switch in the title bar's [**ⓘ** card](sessions.md), or `/show-thinking` (in Peek, there is a button above the composer); hidden thoughts stay recorded and appear immediately when turned back on.
 
 When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers.
 
@@ -147,7 +147,7 @@ They play without sound. **Open large view** is with the buttons over the pictur
 
 ### Charts
 
-Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
+Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 

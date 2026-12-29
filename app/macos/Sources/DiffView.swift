@@ -208,7 +208,7 @@ struct DiffViewer: View {
     @State private var selection: DiffSelection?
     @State private var selectionAnchor: (path: String, line: Int)?
     @State private var expandedGaps: [DiffExpandedGapKey: [DiffLine]] = [:]
-    @State private var lastModifiedByPath: [String: Date] = [:]
+    @State private var updates = DiffUpdateTracker()
     @State private var copiedPath: String?
     @State private var containerWidth: CGFloat = 460
     @State private var scrollToBottomToken: Int = 0
@@ -276,7 +276,7 @@ struct DiffViewer: View {
             contentArea
             .onAppear {
                 containerWidth = geo.size.width
-                seedTrackingState()
+                updates = DiffUpdateTracker(showing: diffs)
             }
             .onChange(of: geo.size.width) { newWidth in
                 containerWidth = newWidth
@@ -370,9 +370,11 @@ struct DiffViewer: View {
                             return true
                         },
                         onUserScrolledAwayFromBottom: {
-                            if followsBottom && state.followAgent {
-                                state.followAgent = false
-                            }
+                            if followsBottom { state.pauseFollowing() }
+                        },
+                        onUserScrolled: {
+                            // The edit stream keeps following near its end (above).
+                            if !followsBottom { state.pauseFollowing() }
                         },
                         onToggleWrap: { state.wrapDiffLines.toggle() },
                         showsFileHeaders: showsFileHeaders
@@ -384,7 +386,7 @@ struct DiffViewer: View {
                             scrollToBottomToken += 1
                         }
                     }
-                    .onChange(of: state.focusedFilePath) { targetPath in
+                    .onChange(of: state.focusedFilePath) { _, targetPath in
                         if suppressNextFocusScroll {
                             suppressNextFocusScroll = false
                             return
@@ -404,22 +406,22 @@ struct DiffViewer: View {
                     value: selection)
             }
         }
-        .onChange(of: state.diffScope) { _ in
+        .onChange(of: state.diffScope) {
             resetTransientDiffState()
         }
-        .onChange(of: state.uncommittedOnly) { _ in
+        .onChange(of: state.uncommittedOnly) {
             resetTransientDiffState()
         }
-        .onChange(of: state.fileScrollToken) { _ in
+        .onChange(of: state.fileScrollToken) {
             requestScrollToFocusedFile(state.focusedFilePath, animated: true)
         }
-        .onChange(of: state.sessionDiffViewMode) { _ in
+        .onChange(of: state.sessionDiffViewMode) {
             resetTransientDiffState()
             if followsBottom && state.followAgent {
                 scrollToBottomToken += 1
             }
         }
-        .onChange(of: state.followAgent) { following in
+        .onChange(of: state.followAgent) { _, following in
             guard following else { return }
             state.unseenUpdatedFiles.removeAll()
             if followsBottom {
@@ -432,7 +434,7 @@ struct DiffViewer: View {
                 }
             }
         }
-        .onChange(of: diffTrackingFingerprint) { _ in
+        .onChange(of: diffTrackingFingerprint) {
             handleDiffUpdates()
         }
     }
@@ -442,10 +444,11 @@ struct DiffViewer: View {
         selectionAnchor = nil
         expandedGaps.removeAll()
         state.unseenUpdatedFiles.removeAll()
-        lastModifiedByPath.removeAll()
+        updates = DiffUpdateTracker()
     }
 
     private func expandContextGap(_ payload: DiffExpandGapPayload) {
+        state.pauseFollowing()
         let key = DiffExpandedGapKey(fileID: payload.fileID, gapID: payload.gapID)
         let loaded = expandedGaps[key] ?? []
         let newlyLoaded = DiffParser.expandContext(
@@ -523,6 +526,7 @@ struct DiffViewer: View {
             suppressNextFocusScroll = true
             state.focusedFilePath = filePath
         }
+        state.pauseFollowing()
         state.unseenUpdatedFiles.remove(filePath)
 
         if isShiftHeld, let anchor = selectionAnchor, anchor.path == filePath {
@@ -663,31 +667,15 @@ struct DiffViewer: View {
         }.joined(separator: ";")
     }
 
-    private func seedTrackingState() {
-        var initialDates: [String: Date] = [:]
-        for diff in diffs {
-            initialDates[diff.id] = diff.lastModifiedAt
-        }
-        lastModifiedByPath = initialDates
-    }
-
     private func handleDiffUpdates() {
-        var touchedFiles: [FileDiff] = []
-
-        for diff in diffs {
-            let prevDate = lastModifiedByPath[diff.id]
-            let fileUpdated = prevDate == nil || (prevDate != nil && diff.lastModifiedAt > prevDate!)
-            if fileUpdated || diff.isStreaming {
-                touchedFiles.append(diff)
-            }
-            lastModifiedByPath[diff.id] = diff.lastModifiedAt
-        }
-
+        let touchedFiles = updates.touched(in: diffs, isFollowing: state.followAgent)
         guard let latest = touchedFiles.max(by: { $0.lastModifiedAt < $1.lastModifiedAt }) else {
             return
         }
 
         if state.followAgent {
+            // One commit or edit, or the file picked in the tree, has nothing to follow.
+            guard !state.diffScope.isOpenedFromTranscript, state.fileListFilter == .changed else { return }
             state.collapsedFiles.remove(latest.id)
             state.unseenUpdatedFiles.remove(latest.path)
             if !followsBottom {
@@ -702,6 +690,29 @@ struct DiffViewer: View {
             for file in touchedFiles {
                 state.unseenUpdatedFiles.insert(file.path)
             }
+        }
+    }
+}
+
+/// Tells an edit landing in the diff from files that are only being listed for the first time.
+struct DiffUpdateTracker {
+    private var lastModified: [String: Date]
+    private let since: Date
+
+    init(showing diffs: [FileDiff] = [], since: Date = Date()) {
+        lastModified = Dictionary(diffs.map { ($0.id, $0.lastModifiedAt) }, uniquingKeysWith: { $1 })
+        self.since = since
+    }
+
+    /// The files edited since the last call. While following, a file seen for the first time
+    /// counts whatever its age, so a list that loads late still opens on its newest file; while
+    /// paused it would only be marked as changed when it isn't.
+    mutating func touched(in diffs: [FileDiff], isFollowing: Bool) -> [FileDiff] {
+        diffs.filter { diff in
+            let previous = lastModified.updateValue(diff.lastModifiedAt, forKey: diff.id)
+            if diff.isStreaming { return true }
+            guard let previous else { return isFollowing || diff.lastModifiedAt > since }
+            return diff.lastModifiedAt > previous
         }
     }
 }
