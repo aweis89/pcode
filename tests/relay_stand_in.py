@@ -87,7 +87,7 @@ class StandIn:
             return await self._pass_on(socket, socket.mac)
         if phone:
             self._waiting[phone].set_result(socket)
-            return await self._pass_on(socket, await self._phones[phone])
+            return await self._pass_on(socket, await self._phones[phone], is_mac=True)
         if old := self.macs.get(key):
             await old.close(4000)
         self.macs[key] = socket
@@ -99,8 +99,11 @@ class StandIn:
         if self.macs.get(key) is socket:
             del self.macs[key]
 
-    async def _pass_on(self, source, target) -> None:
+    async def _pass_on(self, source, target, *, is_mac: bool = False) -> None:
         with contextlib.suppress(ConnectionClosed):
             async for frame in source:
-                await target.send(frame)
+                if is_mac and isinstance(frame, str):
+                    assert frame == "known"  # For the relay.
+                else:
+                    await target.send(frame)
         await target.close()

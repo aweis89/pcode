@@ -49,6 +49,10 @@ HANDSHAKE_SECONDS = 15.0
 # Codes that work at once: Settings may show one while `make ios-device` uses another.
 MAX_CODES = 5
 MAX_NAME = 40
+# The header by which `pcode.mobile_relay` says it is the one that connects, and what it passes
+# on to the relay, before the welcome: from here on a phone that may come in is speaking. No
+# phone gets to see that, as it would not be encrypted.
+RELAYED, KNOWN = "X-Pcode-Relayed", "known"
 
 
 def state_dir() -> Path:
@@ -296,5 +300,7 @@ async def shake_hands(socket) -> tuple[Phone, Channel] | None:
         reason = "code" if answer.get("code") else "phone"
         await channel.send(json.dumps({"type": "refused", "reason": reason}))
         return None
+    if RELAYED in socket.request.headers:
+        await socket.send(KNOWN)
     await channel.send(json.dumps({"type": "welcome"}))
     return phone, channel

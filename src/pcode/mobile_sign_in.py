@@ -61,8 +61,6 @@ def _ask(relay: str, action: str, body: str = "") -> tuple[int, dict]:
         raise Refused(problem or f"The relay answered {error.code}.", error.code) from None
     except (OSError, http.client.HTTPException) as error:
         raise ValueError(f"The relay can't be reached: {error}") from None
-    if status == HTTPStatus.ACCEPTED:
-        return status, {}
     try:
         reply = json.loads(text)
     except ValueError:
@@ -72,6 +70,12 @@ def _ask(relay: str, action: str, body: str = "") -> tuple[int, dict]:
     return status, reply
 
 
+def _pause(reply: dict) -> dict:
+    """GitHub turns away whoever asks sooner, and then wants a longer pause still."""
+    interval = float(reply.get("interval") or 5)
+    return {"interval": interval, "next": time.time() + interval}
+
+
 def start(relay: str = "") -> None:
     """Begin to sign in to `relay`, or else the chosen one, or else the public one."""
     relay = mobile_relay.checked(relay) if relay else mobile_relay.saved() or mobile_relay.PUBLIC
@@ -79,6 +83,7 @@ def start(relay: str = "") -> None:
     try:
         found = {name: str(reply[name]) for name in ("code", "url", "device")}
         found |= {"relay": relay, "expires": float(reply["expires"])}
+        found |= _pause(reply)
     except KeyError, TypeError, ValueError:
         raise ValueError("The relay gave an answer that makes no sense.") from None
     if not found["url"].startswith(GITHUB):
@@ -92,6 +97,8 @@ def check() -> bool:
     if not now:
         _pending_path().unlink(missing_ok=True)
         raise ValueError("That code doesn't work any more. Sign in again.")
+    if time.time() < now["next"]:
+        return False
     try:
         status, reply = _ask(now["relay"], "finish", now["device"])
     except Refused as error:
@@ -99,6 +106,8 @@ def check() -> bool:
             _pending_path().unlink(missing_ok=True)
         raise
     if status == HTTPStatus.ACCEPTED:
+        waiting = now | _pause({"interval": now["interval"]} | reply)
+        mobile_access.write_private(_pending_path(), json.dumps(waiting))
         return False
     mobile_relay.save_account(now["relay"], str(reply.get("login", "")))
     mobile_relay.save(now["relay"])
@@ -115,6 +124,10 @@ def leave(*, delete: bool = False) -> None:
     relay = mobile_relay.saved()
     if not relay:
         raise ValueError("This Mac uses no relay.")
-    _ask(relay, "delete" if delete else "leave")
+    try:
+        _ask(relay, "delete" if delete else "leave")
+    except Refused as error:
+        if error.status != HTTPStatus.FORBIDDEN:  # Else it was done before.
+            raise
     mobile_relay.save("")
     mobile_relay.save_account("", "")

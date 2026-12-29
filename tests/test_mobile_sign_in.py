@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from mobile_phone import Phone
+from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from pcode import mobile, mobile_relay, mobile_setup, mobile_sign_in
@@ -59,7 +60,12 @@ def serving(answer):
         server.server_close()
 
 
-CODE = {"code": "ABCD-1234", "url": "https://github.com/login/device", "device": "d", "interval": 5}
+CODE = {
+    "code": "ABCD-1234",
+    "url": "https://github.com/login/device",
+    "device": "d",
+    "interval": 0.05,
+}
 
 
 def test_a_mac_signs_in_and_out(monkeypatch):
@@ -72,10 +78,15 @@ def test_a_mac_signs_in_and_out(monkeypatch):
     monkeypatch.setattr(mobile_setup.mobile_network, "answers", lambda url: False)
     with serving(answer) as host:
         relay = f"ws://{host}"
-        replies += [(200, CODE | {"expires": time.time() + 900}), (202, "Not yet."), (429, "Wait.")]
+        replies += [(200, CODE | {"expires": time.time() + 900}), (202, {"interval": 0.3})]
+        replies.append((429, "Wait."))
         shown = mobile_setup.sign_in(relay)["sign_in"]
         assert shown["code"] == "ABCD-1234" and "device" not in shown
-        assert mobile_setup.sign_in("check")["sign_in"] == shown
+        assert mobile_setup.sign_in("check")["sign_in"] == shown and len(asked) == 1  # Too soon.
+        time.sleep(0.05)
+        assert mobile_setup.sign_in("check")["sign_in"] == shown and len(asked) == 2
+        assert mobile_setup.sign_in("check")["sign_in"] == shown and len(asked) == 2
+        time.sleep(0.3)
         with pytest.raises(ValueError, match="Wait."):
             mobile_setup.sign_in("check")
         assert mobile_setup.status()["sign_in"] == shown and not mobile_relay.saved()
@@ -111,6 +122,7 @@ def test_a_code_that_was_refused_or_expired_or_canceled_is_gone():
             mobile_sign_in.start(f"ws://{host}")
 
         start()
+        time.sleep(0.05)
         replies.append((403, "GitHub was told not to sign in."))
         with pytest.raises(ValueError, match="told not to"):
             mobile_sign_in.check()
@@ -150,7 +162,7 @@ class Worker:
 def github(path, headers, body):
     fields = parse_qs(body)
     if path == "/login/device/code":
-        expires = {"expires_in": 900, "interval": 5}
+        expires = {"expires_in": 900, "interval": 0.01}
         about = {"user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device"}
         return 200, {"device_code": "none"} | about | expires
     if path == "/login/oauth/access_token":
@@ -204,7 +216,7 @@ def fresh(worker):
 def sign_in(relay: str, account: str) -> None:
     mobile_sign_in.start(relay)
     path = mobile_sign_in._pending_path()
-    path.write_text(json.dumps(json.loads(path.read_text()) | {"device": account}))
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"device": account, "next": 0}))
     assert mobile_sign_in.check()
 
 
@@ -224,6 +236,7 @@ def test_only_signed_in_macs_get_in(fresh, tmp_path, monkeypatch):
     refused = lambda: asyncio.run(refusal(fresh.url))  # noqa: E731
     assert refused() == "sign-in"
     mobile_sign_in.start(fresh.url)
+    time.sleep(0.02)
     assert mobile_sign_in.check() is False
     for device, words in (("no", "told not to"), ("old", "Sign in again")):
         with pytest.raises(ValueError, match=words):
@@ -317,6 +330,44 @@ def test_what_passes_is_counted_and_ends_at_the_days_limit(fresh, monkeypatch):
                 await asyncio.gather(following, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_a_stranger_uses_up_nothing_and_no_mac_gets_around_the_count(fresh):
+    sign_in(fresh.url, "1")
+    seen: list = []
+
+    async def run():
+        async def join(phone: str) -> None:
+            async with mobile_relay._dial(fresh.url, phone) as joined:
+                with contextlib.suppress(ConnectionClosed):
+                    async for frame in joined:
+                        seen.append(frame)
+
+        async with mobile_relay._dial(fresh.url) as control:
+            url = mobile_relay.phone_url(fresh.url)
+            dialing = asyncio.create_task(connect(url).__aenter__())
+            joining = asyncio.create_task(join(json.loads(await control.recv())["phone"]))
+            stranger = await dialing
+            with contextlib.suppress(ConnectionClosed):
+                for _ in range(300):
+                    await stranger.send(b"x" * 100)
+            await joining
+            assert len(seen) == 10
+            # One message that is too long doesn't get through either.
+            dialing = asyncio.create_task(connect(url).__aenter__())
+            joining = asyncio.create_task(join(json.loads(await control.recv())["phone"]))
+            await (await dialing).send(b"x" * 100_000)
+            await joining
+            assert len(seen) == 10
+        for nonsense in ("{}", json.dumps({"check": "x" * 2000, "answer": ""})):
+            async with mobile_relay._dial(fresh.url) as control:
+                await control.send(nonsense)
+                async with asyncio.timeout(20):
+                    await control.wait_closed()
+                assert control.protocol.close_rcvd.code == 1000
+
+    asyncio.run(run())
+    assert fresh.run("SELECT * FROM usage") == []
 
 
 async def until(condition, seconds: float = 15) -> None:

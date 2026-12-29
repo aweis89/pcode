@@ -8,7 +8,8 @@
 //                             {"check": ID, "challenge": str}, which it answers with
 //                             {"check": ID, "answer": str}.
 //   wss /mac/KEY?phone=ID     and it takes that phone in here. From then on each gets what
-//                             the other sends, as it is.
+//                             the other sends, as it is. Only the Mac's text "known" is for
+//                             the relay: it has let that phone in.
 //   wss /phone/KEY            a phone. It is not let in before the Mac took it.
 //   GET /phone/KEY            whether the Mac is there, as `mobile_network.answers` asks.
 //
@@ -31,7 +32,13 @@ const MAX_CHALLENGE = 128;
 const ABSENT = "That Mac isn't connected.";
 // What one side may send before it is noted, which takes a write to the database.
 const NOTE_MESSAGES = 200;
-const NOTE_BYTES = 10_000_000;
+const NOTE_BYTES = 1_000_000;
+// What each side may send before the Mac says it knows the phone. It isn't noted: a stranger
+// must not use up what the account has for the day.
+const STRANGER_MESSAGES = 10;
+const STRANGER_BYTES = 64_000;
+// The longest thing the Mac says to the relay itself.
+const MAX_CONTROL = 1024;
 
 const bytes = (encoded) =>
   Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
@@ -67,7 +74,7 @@ export default {
       if (!(await env.SIGN_INS.limit({ key: from })).success) return text(429, "Too often. Wait a minute.");
       return change(request, env, key, action);
     }
-    if (side === "phone" && !(await env.PHONES.limit({ key: `${key} ${from}` })).success) {
+    if (!(await env.PHONES.limit({ key: `${side} ${key} ${from}` })).success) {
       return text(429, "Too often.");
     }
     const macs = (env.MACS ?? "").split(/[\s,]+/);
@@ -126,7 +133,7 @@ export class Room extends DurableObject {
     const [theirs, ours] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(ours, [tag]);
     // What this side sent, kept with the socket as the room itself forgets when it sleeps.
-    ours.serializeAttachment({ account, messages: 0, bytes: 0 });
+    ours.serializeAttachment({ account, isKnown: false, messages: 0, bytes: 0 });
     return new Response(null, { status: 101, webSocket: theirs });
   }
 
@@ -135,16 +142,24 @@ export class Room extends DurableObject {
     for (const socket of this.ctx.getWebSockets()) close(socket, 4003, "This Mac may not use the relay now.");
   }
 
-  // Count one more message of `size` from `socket`, or none when it leaves.
-  async count(socket, size) {
-    const { account, messages, bytes } = socket.deserializeAttachment();
-    if (!account) return;
-    const sent = { messages: messages + (size === undefined ? 0 : 1), bytes: bytes + (size ?? 0) };
-    const isDue = size === undefined || sent.messages >= NOTE_MESSAGES || sent.bytes >= NOTE_BYTES;
-    socket.serializeAttachment({ account, ...(isDue ? { messages: 0, bytes: 0 } : sent) });
-    if (!isDue || !sent.messages) return;
+  // Count a message of `size` from `socket`. False when it is one too many from a stranger.
+  count(socket, size) {
+    const sent = socket.deserializeAttachment();
+    if (!sent.account) return true;
+    sent.messages += 1;
+    sent.bytes += size;
+    socket.serializeAttachment(sent);
+    return sent.isKnown || (sent.messages <= STRANGER_MESSAGES && sent.bytes <= STRANGER_BYTES);
+  }
+
+  // Note what `socket` sent, when it is enough or `isLast`.
+  async note(socket, isLast = false) {
+    const sent = socket.deserializeAttachment();
+    if (!sent.account || !sent.isKnown || !sent.messages) return;
+    if (!isLast && sent.messages < NOTE_MESSAGES && sent.bytes < NOTE_BYTES) return;
+    socket.serializeAttachment({ ...sent, messages: 0, bytes: 0 });
     try {
-      if (!(await use(this.env, account, sent.messages, sent.bytes))) this.shut();
+      if (!(await use(this.env, sent.account, sent.messages, sent.bytes))) this.shut();
     } catch (error) {
       // Better a few that aren't counted than nobody gets through.
       console.error(error);
@@ -213,18 +228,35 @@ export class Room extends DurableObject {
   webSocketMessage(socket, message) {
     if (socket.readyState !== WebSocket.OPEN) return; // It was told to go.
     const [tag] = this.ctx.getTags(socket);
-    if (tag !== "mac") {
-      try {
-        this.other(tag).send(message);
-      } catch {
-        close(socket, 4001, "The other side is gone.");
-        return;
-      }
-      return this.count(socket, message.byteLength ?? message.length);
+    if (tag === "mac") return this.hear(socket, message);
+    if (tag.endsWith(" mac") && typeof message === "string") return this.know(socket, this.other(tag));
+    if (!this.count(socket, message.byteLength ?? message.length)) {
+      return this.webSocketClose(socket, 4004, "The Mac didn't let this phone in.");
     }
     try {
+      this.other(tag).send(message);
+    } catch {
+      close(socket, 4001, "The other side is gone.");
+      return;
+    }
+    return this.note(socket);
+  }
+
+  // The Mac let the phone in that it is joined to. It says so once.
+  know(...sockets) {
+    for (const socket of sockets) {
+      const sent = socket?.deserializeAttachment();
+      if (!sent || sent.isKnown) return this.webSocketClose(sockets[0], 1000, "");
+      socket.serializeAttachment({ ...sent, isKnown: true });
+    }
+  }
+
+  // What the Mac says to the relay: answers to what was asked, and nothing else.
+  hear(socket, message) {
+    try {
+      if (message.length > MAX_CONTROL) throw new Error("Too long.");
       const { check, answer } = JSON.parse(message);
-      this.waiting.get(check)?.(String(answer));
+      this.waiting.get(check)(String(answer));
     } catch {
       close(socket, 1000);
     }
@@ -235,7 +267,7 @@ export class Room extends DurableObject {
     close(socket, code, reason);
     const other = tag !== "mac" && this.other(tag);
     if (other) close(other, code, reason);
-    return this.count(socket);
+    return this.note(socket, true);
   }
 
   webSocketError(socket) {

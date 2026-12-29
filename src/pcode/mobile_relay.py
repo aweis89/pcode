@@ -35,6 +35,9 @@ CONFIG_SECONDS = 2.0
 # How soon a relay that is gone is noticed, after the Mac slept for one: a ping, and its answer.
 PING_SECONDS = 20.0
 MAX_WAIT_SECONDS = 30.0
+# And after the relay refused this Mac for a reason that stays: each try costs it a request.
+# A new sign-in is tried at once.
+REFUSED_SECONDS = 1800.0
 # The app asks for a sign of life every 10 seconds, and waits a minute for one behind a long
 # conversation. A phone that is gone doesn't always say so, and the relay can't tell.
 QUIET_SECONDS = 90.0
@@ -159,7 +162,7 @@ SIGN_IN = "sign-in"
 REASONS = {
     SIGN_IN: "Sign in so the relay lets this Mac in.",
     "blocked": "The relay has blocked this account.",
-    "limit": "This account used up what it has for today. It starts again at midnight UTC.",
+    "limit": "This account used up what it has for today. It starts again after midnight UTC.",
 }
 
 
@@ -230,7 +233,11 @@ async def _join(relay: str, port: int, phone: str) -> None:
     """Pass on what `phone` and `pcode mobile` say, until either is gone."""
     try:
         local = connect(
-            f"ws://127.0.0.1:{port}", compression=None, max_size=MAX_MESSAGE, proxy=None
+            f"ws://127.0.0.1:{port}",
+            additional_headers={mobile_access.RELAYED: "1"},
+            compression=None,
+            max_size=MAX_MESSAGE,
+            proxy=None,
         )
         # The relay first: only for a phone that it has does this take a place there.
         async with _dial(relay, phone) as there, local as here:
@@ -285,7 +292,7 @@ async def _stay(relay: str, port: int) -> None:
     try:
         while True:
             started, control, problem = time.monotonic(), None, "The relay closed the connection."
-            needs_sign_in = False
+            reason = ""
             try:
                 async with _dial(relay) as control:
                     print(f"Phones can come through {relay}", flush=True)
@@ -293,18 +300,19 @@ async def _stay(relay: str, port: int) -> None:
                     said = ""
                     await _wait_for_phones(control, relay, port, tasks)
             except Exception as error:  # A proxy or a key can fail in many ways.
-                problem, needs_sign_in = _why(error), _reason(error) == SIGN_IN
+                problem, reason = _why(error), _reason(error)
             if time.monotonic() - started > MAX_WAIT_SECONDS:
                 wait = 1.0
             if control is not None and control.close_code == REPLACED:
                 # Coming back at once would only drive that one out in turn.
                 problem = "Another Mac or `pcode mobile` with the same key took this one's place."
                 wait = MAX_WAIT_SECONDS
-            _note(relay, problem, sign_in=needs_sign_in)
+            _note(relay, problem, sign_in=reason == SIGN_IN)
             if problem != said:  # Once, and not at every try.
                 logger.warning("Lost the relay %s: %s", relay, problem)
                 said = problem
-            await asyncio.sleep(wait * random.uniform(0.5, 1))
+            pause = REFUSED_SECONDS if reason in REASONS else wait
+            await asyncio.sleep(pause * random.uniform(0.5, 1))
             wait = min(wait * 2, MAX_WAIT_SECONDS)
     finally:
         for task in tasks:

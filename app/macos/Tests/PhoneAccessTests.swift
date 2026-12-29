@@ -225,6 +225,7 @@ struct PhoneAccessTests {
     @Test func signingInToTheRelayIsAskedForUntilItIsDone() async {
         let ran = OSAllocatedUnfairLock(initialState: [[String]]())
         let checks = OSAllocatedUnfairLock(initialState: [#"{"error": "Too often."}"#])
+        let expired = OSAllocatedUnfairLock(initialState: false)
         @Sendable func state(signIn: String, relay: String = "") -> String {
             """
             {"enabled": true, "running": true, "network": "N", "error": "", "codes": [], "devices": [], \
@@ -237,7 +238,7 @@ struct PhoneAccessTests {
         let store = PhoneAccessStore { arguments in
             ran.withLock { $0.append(Array(arguments.dropFirst())) }
             guard arguments.last == "check" else {
-                return Self.output(state(signIn: arguments.last == "delete" ? "null" : code))
+                return Self.output(state(signIn: arguments.last == "delete" || expired.withLock { $0 } ? "null" : code))
             }
             let problem = checks.withLock { $0.popLast() }
             return Self.output(problem ?? state(signIn: "null", relay: "wss://r"), status: problem == nil ? 0 : 1)
@@ -251,8 +252,15 @@ struct PhoneAccessTests {
         #expect(store.relayFailure == nil && store.access?.signIn == nil && store.access?.relay?.account == "octo")
         await store.checkSignIn()
         await store.signOut(deletingAccount: true)
+        #expect(store.relayFailure == nil)
+        // A code that expired says so, instead of only going away.
+        await store.signIn()
+        expired.withLock { $0 = true }
+        await store.poll()
+        #expect(store.access?.signIn == nil && store.relayFailure?.contains("Sign in again") == true)
         #expect(ran.withLock { $0 } == [
             ["sign-in"], ["sign-in", "check"], ["status"], ["sign-in", "check"], ["sign-out", "delete"],
+            ["sign-in"], ["status"],
         ])
     }
 }

@@ -141,11 +141,15 @@ final class PhoneAccessStore: ObservableObject {
         if keepingActionProblem, let access {
             now.reach = access.reach
         }
+        let isSignInOver = access?.signIn != nil && now.signIn == nil && now.relay?.account?.isEmpty != false
         access = now
         if !now.error.isEmpty {
             failure = now.error
         } else if !keepingActionProblem {
             failure = nil
+        }
+        if isSignInOver {
+            relayFailure = "That code doesn't work any more. Sign in again."
         }
         await renewCode()
     }
@@ -184,11 +188,7 @@ final class PhoneAccessStore: ObservableObject {
     /// Whether the code was entered since. `access.signIn` is nil when that is over, either way.
     func checkSignIn() async {
         guard access?.signIn != nil else { return }
-        if await !changeRelay("sign-in", "check") {
-            let problem = relayFailure
-            await refresh()
-            relayFailure = problem
-        }
+        if await !changeRelay("sign-in", "check") { await refresh() }
     }
 
     func signOut(deletingAccount: Bool = false) async {
@@ -198,13 +198,15 @@ final class PhoneAccessStore: ObservableObject {
 
     private func changeRelay(_ action: String, _ argument: String? = nil) async -> Bool {
         struct Reply: Decodable { let error: String }
-        relayFailure = nil
+        // One that lasts would blink with each check.
+        if argument != "check" { relayFailure = nil }
         guard let output = await perform(action, argument) else { return false }
         guard Self.decode(PhoneAccess.self, from: output) != nil else {
             relayFailure = Self.decode(Reply.self, from: output)?.error ?? output.errorMessage
                 ?? "pcode did not answer."
             return false
         }
+        relayFailure = nil
         read(output)
         return true
     }
@@ -377,7 +379,7 @@ struct PhoneSettingsPane: View {
                 DisclosureGroup("Use another relay", isExpanded: $usesOtherRelay) { addressRow }
             } else {
                 relayRow(relay)
-                if let login = relay.account, !login.isEmpty { accountRow(login) }
+                if let login = relay.account, !login.isEmpty, relay.needsSignIn != true { accountRow(login) }
             }
             if let failure = store.relayFailure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)

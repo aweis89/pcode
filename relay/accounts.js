@@ -3,7 +3,8 @@
 //
 //   POST /account/KEY?do=start    {code, url, device, interval, expires}: the user enters
 //                                 `code` at `url`.
-//   POST /account/KEY?do=finish   with `device` as the body. 202 until the user did, then {login}.
+//   POST /account/KEY?do=finish   with `device` as the body. Until the user did 202 and
+//                                 {interval}, the seconds to wait, then {login}.
 //   POST /account/KEY?do=leave    signs this Mac out.
 //   POST /account/KEY?do=delete   deletes the account, with all its Macs.
 //
@@ -82,7 +83,9 @@ async function finish(env, key, device) {
     device_code: device,
     grant_type: "urn:ietf:params:oauth:grant-type:device_code",
   });
-  if (reply.error === "authorization_pending" || reply.error === "slow_down") return text(202, "Not yet.");
+  if (reply.error === "authorization_pending" || reply.error === "slow_down") {
+    return Response.json({ interval: reply.interval }, { status: 202 });
+  }
   if (reply.error === "access_denied") return text(403, "GitHub was told not to sign in.");
   if (!reply.access_token) return text(410, "That code doesn't work any more. Sign in again.");
   const { id, login } = await askGitHub(`${env.GITHUB_API}/user`, {

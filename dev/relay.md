@@ -58,15 +58,22 @@ usage of the same day, which goes with the old ones, and the number of an accoun
 | `MAX_MACS` | 5 | For each account. One more signs out the one that signed in longest ago. |
 | `DAY_MESSAGES`, `DAY_BYTES` | 50,000 and 2 GB | For each account and day (UTC). Then its Macs are cut off until midnight. |
 
-A room notes what passed after every 200 messages from one side, and when that side leaves, so an
-account can go over by a few hundred. If the database can't be written, messages still pass.
+A room notes what passed after every 200 messages or 1 MB from one side, and when that side leaves. So
+an account usually goes over by a few hundred messages; with 5 Macs that have 8 phones each, all busy,
+it could be 16,000 messages or 80 MB. If the database can't be written, messages still pass.
+
+Nothing is counted until the Mac tells the relay that it knows the phone, just before it welcomes it.
+Until then each side may send 10 messages or 64 KB, so whoever has a Mac's public key can't use up what
+its account has. `MACS` have no such bound.
+
+A Mac that is refused tries again only every 15 to 30 minutes, or at once after a new sign-in.
 
 ```sh
 npx wrangler d1 execute pcode-relay --remote --command "SELECT * FROM accounts"
 npx wrangler d1 execute pcode-relay --remote --command "UPDATE accounts SET blocked = 1 WHERE login = 'NAME'"
 ```
 
-One that is blocked can't connect again, and is cut off when its usage is noted next.
+A Mac that is blocked can't connect again, and is cut off when its usage is noted next.
 
 ## Deploy it
 
