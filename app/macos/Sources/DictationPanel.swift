@@ -323,8 +323,7 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
     }
 
     private func targetScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? panel?.screen ?? NSScreen.main
+        VirtualDisplay.userScreen(preferred: panel?.screen, mouse: NSEvent.mouseLocation)
     }
 
     private func updateMaxListHeight(for screen: NSScreen?) {

@@ -55,7 +55,7 @@ final class Restart {
         if let window = sheetWindow {
             alert.beginSheetModal(for: window, completionHandler: handle)
         } else {
-            handle(alert.runModal())
+            handle(alert.runModalOnUserScreen())
         }
     }
 
@@ -73,7 +73,7 @@ final class Restart {
             let alert = NSAlert()
             alert.messageText = "Couldn't start Pcode again"
             alert.informativeText = "Pcode quits now; open it yourself and the sessions reopen."
-            alert.runModal()
+            alert.runModalOnUserScreen()
         }
         // On the next turn, after the confirm alert has fully closed.
         DispatchQueue.main.async { NSApp.terminate(nil) }

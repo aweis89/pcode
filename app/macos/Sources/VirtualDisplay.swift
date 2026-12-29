@@ -110,6 +110,55 @@ final class VirtualDisplay {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
+    nonisolated static func isVirtualDisplay(_ id: CGDirectDisplayID) -> Bool {
+        CGDisplayVendorNumber(id) == vendorID && CGDisplayModelNumber(id) == productID
+    }
+
+    static func isVirtualDisplay(_ screen: NSScreen) -> Bool {
+        displayID(of: screen).map(isVirtualDisplay) ?? false
+    }
+
+    /// Real displays only, excluding Pcode's off-screen GUI Sandbox virtual display.
+    /// Falls back to `NSScreen.screens` on a headless Mac where no physical display exists.
+    static var physicalScreens: [NSScreen] {
+        let real = NSScreen.screens.filter { !isVirtualDisplay($0) }
+        return real.isEmpty ? NSScreen.screens : real
+    }
+
+    /// Index of the screen to place user-facing UI on: the physical screen holding `mouse`,
+    /// else `preferred` (if physical), else `main` (if physical), else the first physical screen,
+    /// falling back to index 0 when only virtual displays exist.
+    nonisolated static func preferredPhysicalIndex(
+        screens: [(frame: CGRect, isVirtual: Bool)],
+        mouse: CGPoint,
+        preferred: Int? = nil,
+        main: Int? = nil
+    ) -> Int? {
+        if let underMouse = screens.firstIndex(where: { !$0.isVirtual && $0.frame.contains(mouse) }) {
+            return underMouse
+        }
+        if let preferred, screens.indices.contains(preferred), !screens[preferred].isVirtual {
+            return preferred
+        }
+        if let main, screens.indices.contains(main), !screens[main].isVirtual {
+            return main
+        }
+        return screens.firstIndex(where: { !$0.isVirtual }) ?? (screens.isEmpty ? nil : 0)
+    }
+
+    /// The physical screen to show user-facing UI (alerts, floating panels) on, never picking
+    /// Pcode's off-screen GUI Sandbox virtual display while a real display exists.
+    static func userScreen(preferred: NSScreen? = nil, mouse: NSPoint = NSEvent.mouseLocation) -> NSScreen? {
+        let screens = NSScreen.screens
+        let index = preferredPhysicalIndex(
+            screens: screens.map { ($0.frame, isVirtualDisplay($0)) },
+            mouse: mouse,
+            preferred: preferred.flatMap { screens.firstIndex(of: $0) },
+            main: NSScreen.main.flatMap { screens.firstIndex(of: $0) }
+        )
+        return index.map { screens[$0] }
+    }
+
     /// The display for `holder`: the one already up (here or in another Pcode process),
     /// or a new one.
     ///
@@ -411,24 +460,19 @@ final class CGVirtualDisplayBackend: VirtualDisplayBackend {
         return Array(ids.prefix(Int(count)))
     }
 
-    private static func isPcodeDisplay(_ id: CGDirectDisplayID) -> Bool {
-        CGDisplayVendorNumber(id) == VirtualDisplay.vendorID
-            && CGDisplayModelNumber(id) == VirtualDisplay.productID
-    }
-
     func physicalDisplayBounds(excluding id: CGDirectDisplayID?) -> [CGRect] {
-        activeDisplays().filter { $0 != id && !Self.isPcodeDisplay($0) }.map(CGDisplayBounds)
+        activeDisplays().filter { $0 != id && !VirtualDisplay.isVirtualDisplay($0) }.map(CGDisplayBounds)
     }
 
     func bounds(of id: CGDirectDisplayID) -> CGRect { CGDisplayBounds(id) }
 
     func existingDisplay() -> CGDirectDisplayID? {
         guard Self.isSupported else { return nil }
-        return activeDisplays().first(where: Self.isPcodeDisplay)
+        return activeDisplays().first(where: VirtualDisplay.isVirtualDisplay)
     }
 
     func isOnline(_ id: CGDirectDisplayID) -> Bool {
-        CGDisplayIsOnline(id) != 0 && Self.isPcodeDisplay(id)
+        CGDisplayIsOnline(id) != 0 && VirtualDisplay.isVirtualDisplay(id)
     }
 
     func requestFromProvider() -> Bool {

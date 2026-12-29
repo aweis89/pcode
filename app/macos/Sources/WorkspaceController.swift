@@ -185,7 +185,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         // Import the old single-window frame once, without giving every new
         // window the same AppKit autosave name.
         if saved == nil { window.setFrameUsingName("PCodeWorkspace") }
-        let screens = NSScreen.screens.map(\.visibleFrame)
+        let screens = VirtualDisplay.physicalScreens.map(\.visibleFrame)
         let frame = WorkspaceWindowState.visibleFrame(saved ?? window.frame, on: screens) ?? normalFrame
         window.setFrame(frame, display: false)
         normalFrame = window.frame
