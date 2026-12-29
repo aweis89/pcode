@@ -34,4 +34,25 @@ struct SessionInfoCardTests {
         #expect(Popover.mcp.titleCard == .mcp)
         #expect(Popover.model.titleCard == nil && Popover.file.titleCard == nil)
     }
+
+    @Test func thinkingIsPinnedUntilSomeoneUnpinsIt() {
+        var pins = SessionTitlePins.standard
+        #expect(pins.shown(hasMCP: true) == [.thinking])
+        pins.toggle(.thinking)
+        // Unpinning everything is a choice, saved apart from never having chosen.
+        #expect(pins.rawValue == "")
+        #expect(SessionTitlePins(rawValue: "").shown(hasMCP: true).isEmpty)
+    }
+
+    @Test func pinsKeepTheirOrderAndSurviveSaving() {
+        var pins = SessionTitlePins.standard
+        pins.toggle(.mcp)
+        pins.toggle(.access)
+        let saved = SessionTitlePins(rawValue: pins.rawValue)
+        #expect(saved == pins)
+        #expect(saved.shown(hasMCP: true) == [.access, .thinking, .mcp])
+        // Without servers there is nothing for its button to open.
+        #expect(saved.shown(hasMCP: false) == [.access, .thinking])
+        #expect(SessionTitlePins(rawValue: "thinking,gone") == .standard)
+    }
 }

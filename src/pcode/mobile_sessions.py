@@ -17,8 +17,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from pcode import session_changes
 from pcode.host_protocol import HostEntry, list_hosts, list_stopped
 from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, read_info, session_root
+from pcode.worktree import DETACHED
 
 # The newest sessions a phone gets; what needs the user or runs comes on top of it.
 SESSION_LIMIT = 100
@@ -247,6 +249,7 @@ class SessionIndex:
         self._lock = threading.Lock()
         self._saved: dict[str, tuple[int, SessionInfo | None]] = {}
         self._prompts: dict[str, str] = {}
+        self._branches: dict[str, tuple[int, str]] = {}
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
 
@@ -278,7 +281,7 @@ class SessionIndex:
         return hosts
 
     def rows(self) -> list[dict]:
-        """The sessions to list, newest first."""
+        """The sessions to list, in the order of Pcode.app within each group (`_place`)."""
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
             unread, pinned = _Unread.load(), _Pinned.load()
@@ -308,9 +311,9 @@ class SessionIndex:
                 is_pinned = pinned.has(info.id)
                 if number < SESSION_LIMIT or unseen or is_pinned:
                     rows.append(self._row(None, info, unseen, is_pinned))
-        return sorted(rows, key=lambda row: row["updated"], reverse=True)
+        return sorted(rows, key=_place)
 
-    def set_unread(self, identity: str, unread: bool) -> bool:
+    def set_unread(self, identity: str, unread: bool, mark: str | None = None) -> bool:
         """Record that a phone marked `identity` read or unread. False if unknown."""
         found = self.find(identity)
         session = (
@@ -320,6 +323,13 @@ class SessionIndex:
         )
         if not session:
             return False
+        # A newer reply may have arrived while the read receipt was in flight. Refresh the
+        # phone's list without acknowledging a turn the reader never saw. Older clients
+        # send no mark; explicitly marking unread is safe even if the turn has changed.
+        if not unread and mark is not None:
+            with self._lock:
+                if self._row(found.entry, found.info, False)["mark"] != mark:
+                    return True
         # Prefer cumulative session turns over per-host turns (which diverge after /tree rewinds).
         turns = (
             found.info.turns
@@ -373,10 +383,10 @@ class SessionIndex:
         )
         if (host and host.waiting_for_user) or (info and _asks(info)):
             group = NEEDS
+        elif failed and time.time() - updated < FAILURE_SECONDS:
+            group = NEEDS  # Even with a command still running, as in Pcode.app.
         elif working or (host and host.running_commands):
             group = RUNNING
-        elif failed and time.time() - updated < FAILURE_SECONDS:
-            group = NEEDS
         else:
             group = UNREAD if unseen else READ
         if group == NEEDS and not failed:
@@ -385,13 +395,15 @@ class SessionIndex:
             state = "failed"
         else:
             state = host.state if host else "working" if working else "idle"
-        project = Path(info.project or info.workspace if info else host.workspace)
+        project = Path((info.project or info.workspace) if info else host.workspace)
         forked_from = (host.forked_from if host else "") or (info.forked_from if info else "") or ""
         row = {
             "id": (info.id if info else host.session_id) or host.id,
             "host": host.id if host else "",
             "title": self._title(host, info),
             "project": project.name,
+            # As `list_projects` names it: two projects can share a folder name.
+            "project_path": str(project),
             "model": host.model if host else info.model,
             "state": state,
             "group": group,
@@ -404,7 +416,29 @@ class SessionIndex:
         }
         if forked_from:
             row["forked_from"] = forked_from
+        if group == RUNNING:
+            if not working:
+                row["activity"] = "command"
+            else:
+                row["activity"] = "quiet" if host and host.quiet_since else "active"
+        if info and (branch := self._branch(info.id)):
+            row["branch"] = branch
         return row
+
+    def _branch(self, session: str) -> str:
+        """The branch `session` changed files on, from its saved record rather than Git.
+
+        Empty until it has changed something, and in a shared checkout."""
+        directory = session_root() / session
+        try:
+            changed = (directory / session_changes.FILE).stat().st_mtime_ns
+        except OSError:
+            return ""
+        known = self._branches.get(session)
+        if known is None or known[0] != changed:
+            known = changed, _work_branch(session_changes.load(directory) or {})
+            self._branches[session] = known
+        return known[1]
 
     def _title(self, host: HostEntry | None, info: SessionInfo | None) -> str:
         if host is not None and host.title:
@@ -419,6 +453,31 @@ class SessionIndex:
                 return prompt[:200]  # It may not be written yet.
             self._prompts[info.id] = prompt
         return self._prompts[info.id][:200]
+
+
+def _place(row: dict) -> tuple[int, float]:
+    """Where `row` goes: what waits on the user, then failures, then what runs, each oldest
+    first so that rows hold still. The rest is newest first. Pinned rows are no exception:
+    the phone keeps those that wait or run in their own groups."""
+    updated = row["updated"]
+    if row["group"] == NEEDS:
+        return (1 if row["state"] == "failed" else 0), updated
+    if row["group"] == RUNNING:
+        return 2, updated
+    return 3, -updated
+
+
+def _work_branch(record: dict) -> str:
+    """The branch of the newest worktree in a `changes.json` record, one still there first."""
+    made = record.get("worktrees") or []
+    trees = [tree for tree in made if not tree.get("gone")][::-1]
+    trees += [record] if "root" in record else []
+    trees += [tree for tree in made if tree.get("gone")][::-1]
+    for tree in trees:
+        branch = tree.get("branch")
+        if branch and branch not in (DETACHED, tree.get("base")):
+            return branch
+    return ""
 
 
 def _timestamp(value: str) -> float:

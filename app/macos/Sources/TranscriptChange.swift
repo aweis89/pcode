@@ -60,6 +60,9 @@ struct TranscriptChange: Equatable {
         if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
             return a == b
         }
+        if case .thinking(let a) = lhs.payload, case .thinking(let b) = rhs.payload, a.steps != nil || b.steps != nil {
+            return a == b
+        }
         return lhs.revision == rhs.revision
     }
 

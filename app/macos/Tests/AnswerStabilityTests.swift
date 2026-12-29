@@ -277,7 +277,7 @@ extension TranscriptTests {
         #expect(PromptOrigin("side:../wrong").id.isEmpty)
         #expect(PromptOrigin("conductor").id.isEmpty)
         var opened: [String] = []
-        doc.onOpenEvent = { opened.append($0 + ":" + $1) }
+        doc.onOpenEvent = { source, target, _ in opened.append(source + ":" + target) }
         doc.setItems(prompts + [Self.prose("answer", "Done")], pinToBottom: true)
         let initial = try #require(doc.layoutEngine.entries.last?.yOffset)
         for item in prompts {
@@ -308,7 +308,7 @@ extension TranscriptTests {
             TranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), isMainTurnPrompt: main, promptSource: source)
         }
         var opened = ""
-        doc.onOpenEvent = { opened = $0 + ":" + $1 }
+        doc.onOpenEvent = { source, target, _ in opened = source + ":" + target }
         let job = prompt("job", source: "job")
         let human = prompt("human", source: "", main: true)
         doc.setItems([job, human, Self.prose("answer", "Done")], pinToBottom: true)
@@ -334,6 +334,39 @@ extension TranscriptTests {
         #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
+    @Test @MainActor func workerMessagesStayOneLineAndLinkToTheExactExchange() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        var opened: [String] = []
+        doc.onOpenEvent = { _, worker, message in opened.append(worker + "/" + (message ?? "")) }
+        let prompts = ["worker_question", "worker_message"].map { source in
+            TranscriptItem(id: "call-" + source, payload: .prompt(label: "", text: "w3\nFirst line\nSecond line", isSide: false),
+                           isMainTurnPrompt: false, promptSource: source)
+        }
+        doc.setItems(prompts + [Self.prose("answer", "Done")], pinToBottom: true)
+        let initial = doc.layoutEngine.entries.last?.yOffset
+        for item in prompts {
+            let row = try #require(doc.mountedRow(forItemID: item.id) as? PromptRowView)
+            #expect(row.frame.height == ToolRowHeader.height && row.textView.isHidden)
+            #expect(row.threadLabel.stringValue.hasSuffix("First line"))
+            #expect(row.eventAction.isHidden && row.isThreadLink)
+            row.setHovered(true)
+            #expect(row.threadLabel.attributedStringValue.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int == 1)
+            let point = CGPoint(x: row.bounds.midX, y: row.bounds.midY)
+            #expect(doc.hitTest(row.convert(point, to: doc.superview)) === row.eventDisclosure)
+            let click = try #require(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: row.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let copy = try #require(doc.menu(for: click)?.item(withTitle: "Copy Message"))
+            #expect(copy.representedObject as? String == "First line\nSecond line")
+            row.eventDisclosure.performClick(nil)
+            doc.toggleExpansionForAccessibility(id: item.id)
+            #expect(!doc.eventIsExpanded(item) && doc.layoutEngine.entries.last?.yOffset == initial)
+        }
+        #expect(opened == ["w3/tool:worker_question", "w3/tool:worker_question",
+                           "w3/tool:worker_message", "w3/tool:worker_message"])
+    }
+
     @Test @MainActor func subAgentRowsAndReportsOpenBelowInsteadOfExpanding() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
@@ -341,7 +374,7 @@ extension TranscriptTests {
         var opened: [String] = []
         var known = true
         doc.onToggleAgentCard = { opened.append($0); return known }
-        doc.onOpenEvent = { opened.append($0 + ":" + $1) }
+        doc.onOpenEvent = { source, target, _ in opened.append(source + ":" + target) }
         doc.groupTools = true
         let call = PeekToolCall(
             id: 1, name: "delegate_task", detail: "worker · Advise on SVG → Completed", failed: false,
@@ -362,7 +395,8 @@ extension TranscriptTests {
         doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
         #expect(opened == ["a", "worker:a", "worker:a"])
         #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
-        #expect(report.eventDisclosure.attributedTitle.string == "Report: Advise on SVG · Use one gradient.")
+        #expect(doc.threadMessageID(for: doc.items[1]) == "report:a")
+        #expect(report.threadLabel.stringValue == "Report: Advise on SVG · Use one gradient.")
 
         // The icon is part of the button, and rows say what a press does.
         report.layoutSubtreeIfNeeded()

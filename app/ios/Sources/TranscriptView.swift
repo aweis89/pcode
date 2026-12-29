@@ -43,16 +43,11 @@ struct TranscriptView: View {
     var onOpen: (String) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @State private var isTyping = false
-    @State private var isPicking = false
-    private enum Panel: Equatable {
-        case work(Work)
-        case changes
-    }
-
-    @State private var panel: Panel?
+    @State private var inspector = SessionInspector()
     @State private var picked: MessageQuote?
     @State private var forkTarget: ForkTarget?
     /// The fork to open once the sheet that made it is gone.
@@ -92,9 +87,79 @@ struct TranscriptView: View {
         let items = TranscriptItem.items(
             transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
             isWaiting: transcript?.queued.isEmpty == false)
+        // Keep the column in our own layout: a system inspector can dismiss itself
+        // during rotation before the window has reported its new width.
+        HStack(spacing: 0) {
+            conversation(items)
+            if inspector.showsColumn {
+                Divider()
+                InspectorColumn(title: panelTitle(items), close: { inspector.close() }) { panelContent(items) }
+                    .frame(width: 340)
+                    .background(Color(.secondarySystemBackground))
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                SessionTitle(session: session)
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let changes = transcript?.changes, !changes.isEmpty {
+                    ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
+                        inspector.show(.changes)
+                    }
+                }
+                if gateway.canFork, transcript?.ended == nil {
+                    Button("Fork Session", systemImage: "arrow.triangle.branch") {
+                        startFork(turn: nil, excerpt: nil)
+                    }
+                    .disabled(gateway.status != .connected)
+                    .accessibilityIdentifier("fork session")
+                }
+            }
+        }
+        // The fork takes this view's place. Doing that under a sheet still closing leaves the
+        // sheet up, emptied and ready to fork again.
+        .sheet(item: $forkTarget, onDismiss: openFork) { target in
+            ForkSessionView(target: target) { session in
+                forked = session
+                forkTarget = nil
+            }
+        }
+        .sheet(isPresented: $inspector.showsSheet, onDismiss: { inspector.sheetClosed() }) {
+            InspectorSheet(
+                session: session, title: panelTitle(items), isWide: sizeClass == .regular, inspector: $inspector
+            ) { panelContent(items) }
+        }
+        .onChange(of: roomForInspector, initial: true) { _, inColumn in inspector.place(inColumn: inColumn) }
+        .environment(\.quoteSelection, transcript?.ended == nil ? $picked : nil)
+        .onChange(of: picked) { _, quote in
+            guard let quote else { return }
+            picked = nil
+            guard let transcript, transcript.ended == nil else { return }
+            gateway.addQuote(quote, to: session)
+            inspector.close()
+            isTyping = true
+        }
+        .task(id: canLayOutOlder) { await layOutOlder() }
+        .onAppear { gateway.open(session) }
+        .onDisappear {
+            landing?.cancel()
+            hasLanded = false
+            laidOut = .latest
+            below = nil
+            isStopping = false
+            place.wait(for: nil)
+            place.wantsTop = false
+            gateway.close(session)
+        }
+    }
+
+    private func conversation(_ items: [TranscriptItem]) -> some View {
         let reading = TranscriptItem.reading(of: items)
         let first = firstLaidOut(of: items)
-        ScrollView {
+        return ScrollView {
             // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
             // most to begin with, and most of those fold into a line per turn.
             VStack(alignment: .leading, spacing: 0) {
@@ -112,7 +177,7 @@ struct TranscriptView: View {
                         canEdit: gateway.canEdit && gateway.status == .connected
                             && transcript?.ended == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
-                        open: { panel = .work($0) },
+                        open: { inspector.show(.work($0)) },
                         fork: { row in startFork(turn: row.turn, excerpt: row.text) },
                         edit: { row in
                             guard let turn = row.turn, !turn.isEmpty else { return }
@@ -287,103 +352,43 @@ struct TranscriptView: View {
                 Composer(
                     session: session, isWorking: transcript.isWorking,
                     hasEnded: transcript.ended != nil, choice: transcript.choice,
-                    isPicking: $isPicking, isTyping: $isTyping, onSent: followToEnd)
+                    isTyping: $isTyping, onSent: followToEnd)
                     .frame(maxWidth: 760)
             }
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    if let server = store.selected {
-                        HStack(spacing: 2) {
-                            MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
-                            Text(server.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    Text(title).font(.headline).lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let changes = transcript?.changes, !changes.isEmpty {
-                    ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
-                        panel = .changes
-                    }
-                }
-                if gateway.canFork, transcript?.ended == nil {
-                    Button("Fork Session", systemImage: "arrow.triangle.branch") {
-                        startFork(turn: nil, excerpt: nil)
-                    }
-                    .disabled(gateway.status != .connected)
-                    .accessibilityIdentifier("fork session")
-                }
-            }
-        }
-        // The fork takes this view's place. Doing that under a sheet still closing leaves the
-        // sheet up, emptied and ready to fork again.
-        .sheet(item: $forkTarget, onDismiss: openFork) { target in
-            ForkSessionView(target: target) { session in
-                forked = session
-                forkTarget = nil
-            }
-        }
-        .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
-            // Only what differs: naming the model again would drop a team it came from.
-            await gateway.tune(session, to: ModelChoice(
-                model: new.model == transcript?.choice?.model ? "" : new.model, effort: new.effort))
-        }
-        .inspector(isPresented: presentation(inColumn: true)) {
-            panelContent(items)
-                .inspectorColumnWidth(min: 320, ideal: 340, max: 400)
-        }
-        .sheet(isPresented: presentation(inColumn: false)) { panelContent(items) }
-        .environment(\.quoteSelection, transcript?.ended == nil ? $picked : nil)
-        .onChange(of: picked) { _, quote in
-            guard let quote else { return }
-            picked = nil
-            guard let transcript, transcript.ended == nil else { return }
-            gateway.addQuote(quote, to: session)
-            panel = nil
-            isTyping = true
-        }
-        .task(id: canLayOutOlder) { await layOutOlder() }
-        .onAppear { gateway.open(session) }
-        .onDisappear {
-            landing?.cancel()
-            hasLanded = false
-            laidOut = .latest
-            below = nil
-            isStopping = false
-            place.wait(for: nil)
-            place.wantsTop = false
-            gateway.close(session)
-        }
     }
 
-    private func presentation(inColumn: Bool) -> Binding<Bool> {
-        Binding { panel != nil && roomForInspector == inColumn } set: { presented in
-            if !presented, roomForInspector == inColumn { panel = nil }
+    private func panelTitle(_ items: [TranscriptItem]) -> String {
+        switch inspector.panel {
+        case .changes:
+            let count = transcript?.changes?.count ?? 0
+            return count == 1 ? "1 file changed" : "\(count) files changed"
+        case .work(let work):
+            let summary = current(work, in: items).summary
+            return summary.isEmpty ? "Steps" : summary
+        case nil: return ""
         }
     }
 
     @ViewBuilder private func panelContent(_ items: [TranscriptItem]) -> some View {
-        switch panel {
+        switch inspector.panel {
         case .changes:
             if let transcript, let changes = transcript.changes {
-                ChangesSheet(session: session, changes: changes, isWorking: transcript.isWorking)
+                ChangesList(changes: changes, isWorking: transcript.isWorking) { inspector.open($0) }
             } else {
                 ContentUnavailableView("No changes", systemImage: "doc")
             }
         case .work(let work):
-            // Keep following the selected turn as new steps arrive.
-            WorkSheet(work: items.compactMap { item in
-                if case .work(let now) = item, now.id == work.id { now } else { nil }
-            }.first ?? work)
-            .environment(\.quoteSource, .activity)
+            WorkSteps(work: current(work, in: items)).environment(\.quoteSource, .activity)
         case nil: EmptyView()
         }
+    }
+
+    /// The opened turn as it is now: new steps arrive.
+    private func current(_ work: Work, in items: [TranscriptItem]) -> Work {
+        items.lazy.compactMap { item in
+            if case .work(let now) = item, now.id == work.id { now } else { nil }
+        }.first ?? work
     }
 
     private var title: String {

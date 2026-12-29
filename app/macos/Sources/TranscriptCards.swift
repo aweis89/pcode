@@ -576,7 +576,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 ///
 /// A thought that is only a title (`ThinkingPayload.caption`) names the calls under it, so it
 /// is set as their heading instead: a label's size, no rule, close to the row below and apart
-/// from the one above.
+/// from the one above. Several of them in a row are one line that opens (`ThinkingSteps`).
 final class ThinkingCardView: NSView, TranscriptRowHosting {
     static let verticalPadding: CGFloat = 4
     static let bodyScale: CGFloat = 0.94
@@ -591,6 +591,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private static let leadingInset: CGFloat = 4
     /// Body text indent past the hairline rule.
     private static let bodyIndent: CGFloat = 12
+    private static let chevronGap: CGFloat = 3
     private static let pulseKey = "thinkingPulse"
 
     let itemKind: TranscriptItem.Kind = .thinking
@@ -601,6 +602,12 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private var captionPulseController: RepeatingAnimationController?
     private var lastTheme: TranscriptTheme?
     private var lastIsStreaming = false
+    /// Merged steps' chevron, at the end of their line, and its click target.
+    private let glyphView = RowDisclosureGlyph()
+    let tapButton = DisclosureHeaderButton()
+    private var steps: ThinkingSteps?
+    private var isHovered = false
+    private var onToggle: (() -> Void)?
 
     var primaryTextView: TextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -610,6 +617,10 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         super.init(frame: frameRect)
         wantsLayer = true
         addSubview(textView)
+        addSubview(glyphView)
+        tapButton.target = self
+        tapButton.action = #selector(togglePressed)
+        addSubview(tapButton)
         rule.wantsLayer = true
         addSubview(rule)
         textView.wantsLayer = true
@@ -691,11 +702,28 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
             let style = NSMutableParagraphStyle()
             style.minimumLineHeight = typography.lineHeight(scale: captionScale)
             style.maximumLineHeight = style.minimumLineHeight
-            return NSAttributedString(string: caption, attributes: [
+            let title = NSAttributedString(string: caption, attributes: [
                 .font: ToolRowHeader.labelFont(typography, weight: .medium),
                 .foregroundColor: theme.foreground.withAlphaComponent(captionAlpha),
                 .paragraphStyle: style,
             ])
+            guard let steps = thinking.steps else { return title }
+            // One line whatever the title, so a new one never moves the rows below.
+            style.lineBreakMode = .byTruncatingTail
+            let line = NSMutableAttributedString()
+            if !steps.isExpanded {
+                line.append(title)
+                line.append(NSAttributedString(string: " · ", attributes: [
+                    .font: ToolRowHeader.labelFont(typography),
+                    .foregroundColor: ToolRowHeader.separatorColor(theme),
+                ]))
+            }
+            line.append(NSAttributedString(string: steps.label, attributes: [
+                .font: ToolRowHeader.labelFont(typography),
+                .foregroundColor: ToolRowHeader.secondaryColor(theme),
+            ]))
+            line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+            return line
         }
         let muted = thinkingTheme(theme)
         if !thinking.isStreaming {
@@ -764,16 +792,21 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         width: CGFloat,
         typography: TypographySnapshot,
         theme: TranscriptTheme,
-        selectedRange: NSRange?
+        selectedRange: NSRange?,
+        onToggle: (() -> Void)? = nil
     ) -> CGFloat {
         lastTheme = theme
         lastIsStreaming = thinking.isStreaming
+        let turnsChevron = steps != nil && thinking.steps != nil && steps?.isExpanded != thinking.steps?.isExpanded
+        steps = thinking.steps
+        self.onToggle = onToggle
         let isCaption = thinking.caption != nil
         setPulsing(thinking.isStreaming, isCaption: isCaption)
 
         let inset = Self.leadingInset
         let indent = isCaption ? 0 : Self.bodyIndent
-        let textWidth = max(1, width - inset - indent - inset)
+        let chevronRoom = steps == nil ? 0 : Self.chevronGap + ToolRowHeader.chevronSize
+        let textWidth = max(1, width - inset - indent - inset - chevronRoom)
         let textHeight = attributedText.length > 0
             ? textView.configure(attributedText: attributedText, width: textWidth)
             : 0
@@ -784,13 +817,56 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         textView.frame = CGRect(x: inset + indent, y: top, width: textWidth, height: textHeight)
         rule.layer?.cornerRadius = 0.75
         rule.frame = CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
+        layoutChevron(height: top + textHeight, animated: turnsChevron)
 
         applyLayerColors()
         return textHeight + (isCaption ? top : Self.verticalPadding * 2)
     }
 
+    /// Merged steps say they open right after their text, so the titles keep the prose's edge.
+    private func layoutChevron(height: CGFloat, animated: Bool) {
+        glyphView.isHidden = steps == nil
+        tapButton.isHidden = steps == nil
+        guard let steps else { return }
+        let header = ToolRowHeader.self
+        let textEnd = min(textView.frame.maxX, textView.frame.minX + (textView.lineFrames(limit: 1).frames.first?.maxX ?? 0))
+        let midY = header.textMidY(of: textView) ?? textView.frame.midY
+        glyphView.frame = header.glyphFrame(midY: midY, within: height)
+        glyphView.frame.origin.x = ceil(textEnd) + Self.chevronGap + header.chevronOutset
+        configureChevron(animated: animated)
+        tapButton.frame = CGRect(
+            x: 0, y: Self.captionTopPadding - 1,
+            width: glyphView.frame.minX - header.chevronOutset + header.chevronSize + 2, height: height - Self.captionTopPadding + 1)
+        tapButton.setAccessibilityLabel(steps.isExpanded ? "Collapse steps" : "Show \(steps.count) steps")
+    }
+
+    private func configureChevron(animated: Bool) {
+        guard let theme = lastTheme, let steps else { return }
+        glyphView.configure(
+            status: .none, canExpand: true, isExpanded: steps.isExpanded, hovered: isHovered, theme: theme,
+            animated: animated)
+        tapButton.setHoverTint(
+            isHovered ? ToolRowHeader.hoverColor(theme) : nil, cornerRadius: ToolRowHeader.hugCornerRadius,
+            maskedCorners: ToolRowHeader.allCorners, animated: animated)
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        configureChevron(animated: true)
+    }
+
+    func hoverRegionContains(_ point: CGPoint) -> Bool { steps == nil || tapButton.frame.contains(point) }
+
+    @objc private func togglePressed() { onToggle?() }
+
     func resetForTranscriptReuse() {
         lastIsStreaming = false
+        steps = nil
+        isHovered = false
+        onToggle = nil
+        glyphView.reset()
+        tapButton.setHoverTint(nil)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil

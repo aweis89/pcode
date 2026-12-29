@@ -93,6 +93,8 @@ struct PcodeMobileApp: App {
             .task {
                 for await path in NWPathMonitor() where path.status == .satisfied { gateway.networkChanged() }
             }
+            // Nobody is reading behind the app switcher or another app.
+            .onChange(of: scenePhase, initial: true) { gateway.isActive = scenePhase == .active }
             // iOS drops the socket of a suspended app, so start afresh on return.
             .onChange(of: scenePhase) {
                 gateway.trail.note("scene \(scenePhase)")

@@ -138,10 +138,28 @@ final class Gateway {
     /// Optimistic read/unread and pin/unpin changes sent to the Mac and waiting for its updated list.
     private var pendingUnread: [String: PendingToggle] = [:]
     private var pendingPinned: [String: PendingToggle] = [:]
-    /// The `Session.mark` already auto-read for the open transcript, so an explicit Mark as
-    /// Unread from the Mac (same mark) is not immediately undone while the transcript stays open.
+    /// The `Session.mark` already dealt with for the open transcript, so an explicit Mark as
+    /// Unread from the Mac (same mark) is not undone while the transcript stays open.
     private var openReadMark: String?
+    /// How long a session must be on screen before it counts as read, as on the Mac (`Unread.dwell`).
+    static let readDwell = 1.0
+    /// Whether the app is in front, so that somebody can be reading.
+    var isActive = true {
+        didSet { if isActive != oldValue { updateReading() } }
+    }
+    /// The turn being read, until it was on screen for `readDwell`.
+    private var reading: (turn: Turn, timer: Task<Void, Never>)?
+    /// The failure read in the open session. It stays in Needs You until the reader leaves,
+    /// so that its row doesn't move under them.
+    private var viewedFailure: Turn?
     private let defaults: UserDefaults
+
+    private struct Turn: Equatable {
+        let session: String
+        let mark: String?
+
+        init(_ session: Session) { (self.session, mark) = (session.id, session.mark) }
+    }
 
     private struct PendingToggle: Equatable {
         let value: Bool
@@ -308,6 +326,7 @@ final class Gateway {
     /// Drafts stay, so what was typed is there on switching back.
     func forget() {
         disconnect()
+        leaveReading()
         sessions = []
         projects = []
         models = []
@@ -323,7 +342,6 @@ final class Gateway {
         syncsPins = false
         pendingUnread = [:]
         pendingPinned = [:]
-        openReadMark = nil
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -332,15 +350,15 @@ final class Gateway {
     func open(_ session: String) {
         if transcript?.session != session {
             media.leave()
+            leaveReading()
             transcript = Transcript(session: session)
-            openReadMark = nil
         }
         isTranscriptCurrent = false
+        updateReading()
         // After a drop, with the conversation still on screen: it isn't laid out from nothing.
         let isBack = transcript?.isLoaded == true
         trail.note("\(isBack ? "reopen" : "open") \(session)")
         opened = isBack ? nil : .now
-        autoReadOpen(session)
         send(["type": "open", "session": session, "appends": true])
     }
 
@@ -354,9 +372,8 @@ final class Gateway {
         if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
             return pending.value
         }
-        let isSeen = session.mark != nil && seen[session.id] == session.mark
         switch session.group {
-        case "unread": return (!syncsRead && isSeen) ? false : true
+        case "unread": return syncsRead || !isSeen(session)
         case "read", "needs", "running": return false
         default:
             if session.state == "waiting" || session.state == "working" || session.state == "starting" {
@@ -368,11 +385,10 @@ final class Gateway {
 
     /// Which group `session` is in, given what was read or pinned here.
     func group(of session: Session) -> SessionGroup {
-        let isSeen = session.mark != nil && seen[session.id] == session.mark
         let pinned = isPinned(session)
         switch session.group {
         case "needs":
-            if session.state == "failed", isSeen { return pinned ? .pinned : .read }
+            if isFailureCleared(session) { return pinned ? .pinned : .read }
             return .needs
         case "running":
             return .running
@@ -390,26 +406,42 @@ final class Gateway {
     /// What `drafts` and `problems` know the session named `name` by.
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
+    /// Mark `session` read by hand, which also clears its failure.
     func markRead(_ session: Session) {
         // Older Macs (without `read_sync`) and failed sessions remember reads on this device.
-        if !syncsRead || session.state == "failed" {
-            if let mark = session.mark, seen[session.id] != mark {
-                seen[session.id] = mark
-                if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
-                defaults.set(seen, forKey: "seenTurns")
-            }
-        }
-        guard syncsRead else { return }
-        let unread = pendingUnread[session.id]?.value ?? (session.group == "unread" || session.unseen)
-        guard unread else { return }
-        sendUnread(false, for: session.id)
+        if !syncsRead || session.state == "failed" { see(Turn(session)) }
+        if syncsRead, hasUnread(session) { sendUnread(false, for: session) }
+        updateReading()
     }
 
+    /// Mark `session` unread by hand, which also brings back a failure that was cleared.
     func markUnread(_ session: Session) {
+        if isFailureCleared(session) { setFailureCleared(false, for: session) }
         guard syncsRead else { return }
+        keepAsMarked(session)
         let unread = pendingUnread[session.id]?.value ?? (session.group == "unread")
         guard !unread else { return }
-        sendUnread(true, for: session.id)
+        sendUnread(true, for: session)
+    }
+
+    /// Whether the user is done with how `session` failed. A later failure has another mark.
+    func isFailureCleared(_ session: Session) -> Bool {
+        session.state == "failed" && isSeen(session)
+    }
+
+    /// Take a failed session out of Needs You, or put it back. Remembered on this device only.
+    func setFailureCleared(_ cleared: Bool, for session: Session) {
+        guard session.state == "failed" else { return }
+        if cleared {
+            see(Turn(session))
+            updateReading()
+        } else {
+            if isSeen(session) {
+                seen.removeValue(forKey: session.id)
+                defaults.set(seen, forKey: "seenTurns")
+            }
+            keepAsMarked(session)
+        }
     }
 
     func setPinned(_ pinned: Bool, for session: Session) {
@@ -427,27 +459,107 @@ final class Gateway {
         }
     }
 
-    private func sendUnread(_ unread: Bool, for sessionID: String) {
+    private func sendUnread(_ unread: Bool, for session: Session) {
         guard status == .connected else { return }
-        let tag = UUID()
-        pendingUnread[sessionID] = PendingToggle(value: unread, tag: tag)
+        let id = session.id, tag = UUID()
+        pendingUnread[id] = PendingToggle(value: unread, tag: tag)
+        var message: [String: Any] = ["type": "read", "session": id, "unread": unread]
+        // Which turn this is about: a newer reply may be there by the time the Mac gets it.
+        if let mark = session.mark { message["mark"] = mark }
         deliveries += 1
-        Task {
+        Task { [message] in
             defer { delivered() }
-            _ = await request(["type": "read", "session": sessionID, "unread": unread])
-            if pendingUnread[sessionID]?.tag == tag {
-                pendingUnread.removeValue(forKey: sessionID)
+            _ = await request(message)
+            if pendingUnread[id]?.tag == tag {
+                pendingUnread.removeValue(forKey: id)
             }
         }
     }
 
-    private func autoReadOpen(_ name: String) {
-        guard !syncsRead || status == .connected else { return }
-        guard let session = sessions.first(where: { $0.isNamed(name) }) else { return }
-        let mark = session.mark ?? ""
-        guard openReadMark == nil || openReadMark != mark else { return }
-        openReadMark = mark
-        markRead(session)
+    private func isSeen(_ session: Session) -> Bool {
+        session.mark != nil && seen[session.id] == session.mark
+    }
+
+    /// Whether `session` is in Needs You because it failed.
+    private func needsClearing(_ session: Session) -> Bool {
+        session.group == "needs" && session.state == "failed" && !isSeen(session)
+    }
+
+    private func see(_ turn: Turn) {
+        guard let mark = turn.mark, seen[turn.session] != mark else { return }
+        seen[turn.session] = mark
+        if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
+        defaults.set(seen, forKey: "seenTurns")
+    }
+
+    /// Whether reading `session` would change anything, also while it runs or needs the user,
+    /// when `isUnread` doesn't show it.
+    private func hasUnread(_ session: Session) -> Bool {
+        let unread = session.group == "unread" || session.unseen
+        return syncsRead ? pendingUnread[session.id]?.value ?? unread : unread && !isSeen(session)
+    }
+
+    /// The open session as listed, while its conversation can be read. Nil while it is still
+    /// coming in, the connection is gone or the app isn't in front.
+    private var sessionOnScreen: Session? {
+        guard isActive, status == .connected, isListCurrent, isTranscriptCurrent,
+              let transcript, transcript.isLoaded else { return nil }
+        return sessions.first { $0.isNamed(transcript.session) }
+    }
+
+    /// Start, keep or stop the wait until the open session counts as read, after anything
+    /// `sessionOnScreen` depends on changed. `watched` is that session before a new list came.
+    private func updateReading(after watched: (session: Session, wasUnread: Bool)? = nil) {
+        guard let session = sessionOnScreen else { return stopReading() }
+        if let viewedFailure, viewedFailure != Turn(session) { self.viewedFailure = nil }
+        guard openReadMark != (session.mark ?? "") else { return stopReading() }
+        // It finished under the reader's eyes, with nothing older unread. The Mac is told even
+        // if it doesn't list it as unread yet: Pcode.app may be about to.
+        if let watched, !watched.wasUnread, watched.session.mark != session.mark,
+           !["starting", "working", "waiting", "failed"].contains(session.state) {
+            return finishReading(session, tellsMac: true)
+        }
+        guard hasUnread(session) || needsClearing(session) else { return finishReading(session, tellsMac: false) }
+        let turn = Turn(session)
+        guard reading?.turn != turn else { return }
+        stopReading()
+        reading = (turn, Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.readDwell))
+            guard !Task.isCancelled, let self, let session = self.sessionOnScreen, Turn(session) == turn else { return }
+            self.finishReading(session, tellsMac: self.hasUnread(session))
+        })
+    }
+
+    private func finishReading(_ session: Session, tellsMac: Bool) {
+        stopReading()
+        openReadMark = session.mark ?? ""
+        if needsClearing(session) {
+            viewedFailure = Turn(session)
+        } else if !syncsRead {
+            see(Turn(session))
+        }
+        if syncsRead, tellsMac { sendUnread(false, for: session) }
+    }
+
+    private func stopReading() {
+        reading?.timer.cancel()
+        reading = nil
+    }
+
+    /// What the user chose for `session` by hand stands while it stays open.
+    private func keepAsMarked(_ session: Session) {
+        guard let transcript, session.isNamed(transcript.session) else { return }
+        stopReading()
+        openReadMark = session.mark ?? ""
+        viewedFailure = nil
+    }
+
+    /// The open session goes off screen for good, and a failure read there with it.
+    private func leaveReading() {
+        stopReading()
+        if let viewedFailure { see(viewedFailure) }
+        viewedFailure = nil
+        openReadMark = nil
     }
 
     /// The conversation of `session` is laid out and scrolled to where reading starts.
@@ -465,8 +577,8 @@ final class Gateway {
     func close(_ session: String) {
         // A session opened since must not be closed by the screen going away.
         guard transcript?.session == session else { return }
+        leaveReading()
         transcript = nil
-        openReadMark = nil
         media.leave()
         send(["type": "close"])
     }
@@ -911,6 +1023,9 @@ final class Gateway {
         isListCurrent = false
         areProjectsCurrent = false
         isTranscriptCurrent = false
+        stopReading()
+        // The Mac may not have heard that the open session was read: read it again once back.
+        if let transcript, pendingUnread[key(transcript.session)]?.value == false { openReadMark = nil }
         let dropped = waiting.values
         waiting = [:]
         for continuation in dropped {
@@ -1070,7 +1185,9 @@ final class Gateway {
         }
     }
 
-    private func receive(_ message: ServerMessage) -> Bool {
+    /// Not private, so tests can say what the Mac would.
+    @discardableResult
+    func receive(_ message: ServerMessage) -> Bool {
         switch message {
         case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let reports, let addresses):
             guard version == Self.version else {
@@ -1093,6 +1210,7 @@ final class Gateway {
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
         case .sessions(let sessions):
+            let watched = sessionOnScreen.map { (session: $0, wasUnread: hasUnread($0)) }
             self.sessions = sessions
             isListCurrent = true
             // One opened as it started went by its host, and now has an ID of its own.
@@ -1106,8 +1224,7 @@ final class Gateway {
                 if submittingEdit.remove(host) != nil { submittingEdit.insert(session.id) }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
             }
-            // Read as new turns arrive, while it is on screen.
-            if let open = transcript?.session { autoReadOpen(open) }
+            updateReading(after: watched)
             offerReports()
         case .projects(let projects):
             self.projects = projects
@@ -1132,6 +1249,7 @@ final class Gateway {
                 isTranscriptCurrent = true
             }
             transcript?.apply(message)
+            updateReading()
             settle()
             offerReports()
         }

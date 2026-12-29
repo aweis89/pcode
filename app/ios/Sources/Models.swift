@@ -19,10 +19,20 @@ struct Session: Decodable, Identifiable, Hashable {
     var pinned: Bool? = nil
     /// The session this one was forked from, when it is a fork.
     var forkedFrom: String? = nil
+    /// What a running session is doing: `active`, `quiet` (nothing new for a while) or
+    /// `command` (its turn is over, a command it started is not). Nil when it isn't
+    /// running, and from an older pcode.
+    var activity: String? = nil
+    /// The branch it changed files on, when that isn't the one the work goes to.
+    var branch: String? = nil
+    /// Its project's folder, the same as `Project.path`. Nil from an older pcode.
+    var projectPath: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, title, project, model, state, unseen, updated, host, group, mark, pinned
+        case activity, branch
         case forkedFrom = "forked_from"
+        case projectPath = "project_path"
     }
 
     func isNamed(_ name: String) -> Bool { id == name || host == name }

@@ -137,7 +137,7 @@ final class TranscriptFolding {
         var scan = rawIndex - 1
         while scan >= 0 {
             let candidate = rawItems[scan]
-            if context.runs.hidesThinking && candidate.kind == .thinking {
+            if context.runs.looksPast(candidate) {
                 scan -= 1
                 continue
             }

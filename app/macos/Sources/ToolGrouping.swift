@@ -968,12 +968,14 @@ enum ToolGrouper {
         guard groupTools else {
             return Projection(items: rawItems, groupIDByRawItemID: [:], narrationIDByRawItemID: narrationMap)
         }
+        let steps = ThinkingSteps.merge(rawItems, expanded: expandedGroupIDs)
+        rawItems = steps.rows
 
         // Keep file changes out of both inner folds when a stretch will list them separately.
         let listedEdits = sectionEditIDs(in: rawItems, heldOpenIDs: heldOpenIDs, narrationMap: narrationMap)
         var out: [TranscriptItem] = []
         out.reserveCapacity(rawItems.count)
-        var groupMap: [String: String] = [:]
+        var groupMap = steps.owners
         // Collapsed tool groups' rows, for an expanded work group to show without their header.
         var toolGroupBodies: [String: [TranscriptItem]] = [:]
         /// Settled calls auto-expand gave their own rows instead of folding them into a pill.

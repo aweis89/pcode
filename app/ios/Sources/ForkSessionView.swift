@@ -57,7 +57,6 @@ struct ForkSessionView: View {
     @State private var files: [Attachment] = []
     @State private var isAttaching = false
     @State private var choice: ModelChoice
-    @State private var isPicking = false
     @State private var isForking = false
     @State private var problem: String?
 
@@ -127,8 +126,11 @@ struct ForkSessionView: View {
                     }
                 }
                 if !gateway.models.isEmpty {
-                    ModelPill(title: "Model", choice: choice, isPicking: $isPicking)
-                        .disabled(voice.active)
+                    ModelPill(title: "Model", choice: choice) { new in
+                        choice = new
+                        return nil
+                    }
+                    .disabled(voice.active)
                 }
                 Section {
                     MessageField(placeholder: "Optional first message", text: Binding {
@@ -174,10 +176,6 @@ struct ForkSessionView: View {
                     .accessibilityIdentifier("confirm fork")
                 }
             }
-        }
-        .modelPicker(isPresented: $isPicking, choice: choice) { new in
-            choice = new
-            return nil
         }
         .interactiveDismissDisabled(voice.active || isForking || !text.isEmpty || !files.isEmpty)
     }

@@ -560,9 +560,11 @@ extension TranscriptDocumentView {
         switch item.payload {
         case .prompt(let label, _, _):
             if let card = shownEventCard(item) {
-                let state = card.isReportLine && onOpenEvent != nil && !eventIsExpanded(item)
-                    ? "opens thread" : eventIsExpanded(item) ? "expanded" : "collapsed"
                 let target = card.isRelay || card.target.isEmpty ? "" : " " + card.target
+                if card.isThreadLine && onOpenEvent != nil && !eventIsExpanded(item) {
+                    return (.link, "Thread", "\(card.directionPrefix)\(card.title)\(target), \(card.preview) (opens thread)", true)
+                }
+                let state = eventIsExpanded(item) ? "expanded" : "collapsed"
                 return (.group, "Event", "\(card.title)\(target)\(card.spokenOutcome) (\(state))", true)
             }
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)
@@ -612,6 +614,10 @@ extension TranscriptDocumentView {
             let state = isExpanded ? "expanded" : "collapsed"
             return (.group, "Diff", "\(payload.displayToolName) \(payload.path) (\(state))", !payload.patch.isEmpty)
         case .thinking(let thinking):
+            if let steps = thinking.steps {
+                return (.button, "Steps", steps.isExpanded
+                    ? "Collapse \(steps.label)" : "\(thinking.caption ?? ""), \(steps.label) (collapsed)", true)
+            }
             return (.group, "Thinking", ThinkingCardView.accessibilityTitle(for: thinking), false)
         case .note(let text, let tone):
             switch tone {

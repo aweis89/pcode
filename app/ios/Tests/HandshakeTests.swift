@@ -119,7 +119,7 @@ final class FakeMac: @unchecked Sendable {
                         var replies: [[String: Any]] = []
                         if type == "ping" && !isAsleep || type == "upload" || type == "report" {
                             replies.append(["type": "done", "tag": tag, "error": ""])
-                        } else if type == "open", !rows.isEmpty, let id = object["session"] as? String {
+                        } else if type == "open", let id = object["session"] as? String {
                             replies.append(["type": "transcript", "session": id, "rows": rows, "truncated": false])
                             replies.append(["type": "status", "session": id, "working": isWorking, "queued": []])
                         } else if type == "read", let id = object["session"] as? String {
@@ -294,6 +294,8 @@ struct HandshakeTests {
         let mac = try FakeMac()
         defer { mac.stop() }
         mac.saysReadSync = true
+        // Keep the fake's encrypted message loop alive across the one-second watchdog ping.
+        mac.saysItPings = true
         mac.initialSessions = [[
             "id": "s1", "title": "Synced", "project": "pcode", "model": "m",
             "state": "idle", "unseen": true, "updated": 100.0, "group": "unread", "mark": "2:complete",
@@ -315,7 +317,9 @@ struct HandshakeTests {
         gateway.markRead(first)
         #expect(gateway.group(of: first) == .read)
         try await until { gateway.sessions.first?.group == "read" }
-        #expect(mac.requests.contains { $0.contains(#""type":"read""#) && $0.contains(#""unread":false"#) })
+        #expect(mac.requests.contains {
+            $0.contains(#""type":"read""#) && $0.contains(#""unread":false"#) && $0.contains(#""mark":"2:complete""#)
+        })
 
         // Mark Unread sends read(unread: true) and moves it back to Unread on the same turn mark.
         let readSession = try #require(gateway.sessions.first)
@@ -324,16 +328,18 @@ struct HandshakeTests {
         try await until { gateway.sessions.first?.group == "unread" }
         #expect(mac.requests.contains { $0.contains(#""type":"read""#) && $0.contains(#""unread":true"#) })
 
-        // Opening the session marks it read once; a later Mac Mark as Unread on the same mark
+        // Keeping the session open marks it read once; a later Mac Mark as Unread on the same mark
         // must not be undone while the transcript stays open.
         gateway.open("s1")
         try await until { gateway.sessions.first?.group == "read" }
+        try #require(gateway.sessions.first?.group == "read")
         let readCountAfterOpen = mac.requests.filter { $0.contains(#""type":"read""#) }.count
+        #expect(readCountAfterOpen == 3)
         // Simulate Mac marking s1 unread again on the same mark ("2:complete") via another client.
         gateway.markUnread(try #require(gateway.sessions.first))
         try await until { gateway.sessions.first?.group == "unread" }
-        try await Task.sleep(for: .milliseconds(100))
-        // Exactly one request (our markUnread); autoReadOpen did not fire a read(unread: false) back.
+        try await Task.sleep(for: .seconds(Gateway.readDwell * 1.5))
+        // Exactly one request (our markUnread); the open transcript did not fire a read(unread: false) back.
         #expect(mac.requests.filter { $0.contains(#""type":"read""#) }.count == readCountAfterOpen + 1)
         #expect(gateway.sessions.first?.group == "unread")
         gateway.disconnect()

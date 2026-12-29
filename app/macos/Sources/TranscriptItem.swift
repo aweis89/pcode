@@ -12,6 +12,8 @@ struct ThinkingPayload: Equatable {
     var isStreaming: Bool = false
     /// Seconds the block took; nil for older transcripts that never recorded it.
     var elapsedSeconds: Double?
+    /// Set on the line that stands for several titled steps, of which this is the latest.
+    var steps: ThinkingSteps?
 
     /// The title of a thought that is nothing else (`**Checking the tests**`), as some models
     /// write one per step: a caption for the calls that follow. Told by the text, not the
@@ -46,6 +48,9 @@ struct ThinkingPayload: Equatable {
     private static func openTitle(_ text: String) -> String? {
         guard text.hasPrefix("**") else { return nil }
         var title = text.dropFirst(2)
+        // Every projection asks again, so plain titles never reach the Markdown parser.
+        if title.count > 2, title.hasSuffix("**"), !title.contains(where: { "_\\&<".contains($0) }),
+           title.first != " ", title.dropLast(2).last != " " { title = title.dropLast(2) }
         if title.hasSuffix("*"), !title.hasSuffix("**") { title = title.dropLast() }
         guard !title.contains(where: { "*`[".contains($0) }), title.count <= maxCaptionLength else { return nil }
         return String(title)
@@ -168,6 +173,13 @@ struct TranscriptItem: Identifiable, Equatable {
         var arrivals: [Int: [Self]] = [:]
         var pending: [Self] = []
         var pendingReports: [Self] = []
+        // Consecutive exchanges read as one list, with normal spacing after the last.
+        func appendExchange(_ row: Self) {
+            if let last = output.last, last.kind == .prompt, last.hasWorkerPrompt {
+                output[output.count - 1] = last.withSpacingAfter(2)
+            }
+            output.append(row)
+        }
         for (index, item) in items.enumerated() {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
@@ -183,14 +195,12 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             for row in arrivals.removeValue(forKey: index) ?? [] {
                 if row.promptSource == "worker" { pendingReports.append(row) }
-                else if row.promptSource == "worker_message" { output.append(row) }
+                else if row.promptSource == "worker_message" { appendExchange(row) }
                 else { pending.append(row) }
             }
             if index + 1 == items.count || items[index + 1].depth == 0 {
-                output.append(contentsOf: pending)
-                // Several reports read as one list.
-                output.append(contentsOf: pendingReports.dropLast().map { $0.withSpacingAfter(2) })
-                output.append(contentsOf: pendingReports.suffix(1))
+                pending.forEach(appendExchange)
+                pendingReports.forEach(appendExchange)
                 pending.removeAll(keepingCapacity: true)
                 pendingReports.removeAll(keepingCapacity: true)
             }
@@ -224,6 +234,12 @@ struct TranscriptItem: Identifiable, Equatable {
         }
     }
 
+    /// Whether a thought that is a title still has no words; nil for every other row.
+    var isWordlessTitle: Bool? {
+        if case .thinking(let thinking) = payload { return thinking.caption?.isEmpty }
+        return nil
+    }
+
     var isStreamingThought: Bool {
         if case .thinking(let thinking) = payload { return thinking.isStreaming }
         return false
@@ -232,6 +248,7 @@ struct TranscriptItem: Identifiable, Equatable {
     var isProjectionOnly: Bool {
         switch payload {
         case .toolGroup, .narration: return true
+        case .thinking(let thinking): return thinking.steps != nil
         case .note(_, let tone): return tone.isProjected
         default: return false
         }

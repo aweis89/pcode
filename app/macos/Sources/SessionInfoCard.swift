@@ -10,6 +10,7 @@ struct SessionInfoCard: View {
     let onAccess: () -> Void
     let onMCP: () -> Void
     let onClose: () -> Void
+    @AppStorage(SessionTitlePins.key) private var pins = SessionTitlePins.standard
 
     /// More than this and the card turns into a wall of chips.
     static let skillLimit = 12
@@ -32,7 +33,7 @@ struct SessionInfoCard: View {
                         }
                     }
                 }
-                SessionInfoRow(label: "Access") {
+                SessionInfoRow(label: "Access", pin: pin(.access)) {
                     HStack(spacing: 5) {
                         value(session.sandboxState.label)
                         if session.sandboxState.locked {
@@ -44,7 +45,7 @@ struct SessionInfoCard: View {
                 } action: {
                     CardLink("Change", help: "Change session access (/sandbox)", action: onAccess)
                 }
-                SessionInfoRow(label: "Thinking") {
+                SessionInfoRow(label: "Thinking", pin: pin(.thinking)) {
                     HStack(spacing: 6) {
                         value(pane.showsThinking ? "Shown" : "Hidden")
                         if let hint = ShortcutAction.toggleThinking.hint {
@@ -63,7 +64,7 @@ struct SessionInfoCard: View {
                         .accessibilityLabel("Show thinking")
                 }
                 if mcp.shouldShowIndicator {
-                    SessionInfoRow(label: "MCP") {
+                    SessionInfoRow(label: "MCP", pin: pin(.mcp)) {
                         VStack(alignment: .leading, spacing: 4) {
                             let enabled = mcp.enabledServers.map(\.name)
                             if enabled.isEmpty { value("None on") } else { CardChips(names: enabled) }
@@ -95,7 +96,11 @@ struct SessionInfoCard: View {
             }
         }
         .padding(12)
-        .frame(width: 350)
+        .frame(width: 374)
+    }
+
+    private func pin(_ pin: SessionTitlePin) -> CardPin {
+        CardPin(name: pin.name, pinned: pins.contains(pin)) { pins.toggle(pin) }
     }
 
     private func value(_ text: String) -> some View {
@@ -151,9 +156,11 @@ struct SessionInfoCard: View {
     }
 }
 
-/// A label, its value, and what changes it at the right edge.
+/// A label, its value, what changes it, and at the right edge the pin that puts it in the
+/// title bar. Rows without one leave its place empty, so the actions stay in line.
 private struct SessionInfoRow<Value: View, Action: View>: View {
     let label: String
+    var pin: CardPin?
     @ViewBuilder let value: () -> Value
     @ViewBuilder let action: () -> Action
 
@@ -166,8 +173,42 @@ private struct SessionInfoRow<Value: View, Action: View>: View {
             value()
                 .frame(maxWidth: .infinity, alignment: .leading)
             action()
+            Group {
+                if let pin { pin } else { Color.clear.frame(height: 0) }
+            }
+            .frame(width: CardPin.width)
         }
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Puts a row's button in the title bar, or takes it away.
+private struct CardPin: View {
+    static let width: CGFloat = 16
+
+    let name: String
+    let pinned: Bool
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.pcodeCardStyle) private var style
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .cardFont(.caption)
+                .foregroundStyle(
+                    pinned ? AnyShapeStyle(style?.palette.accent.color ?? .accentColor)
+                        : AnyShapeStyle(hovering ? HierarchicalShapeStyle.primary : .tertiary))
+                .frame(width: Self.width, height: 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.primary.opacity(hovering ? 0.1 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(pinned ? "Unpin \(name) from the title bar" : "Pin \(name) to the title bar")
+        .accessibilityLabel("Pin \(name) to the title bar")
+        .accessibilityValue(pinned ? "Pinned" : "Not pinned")
     }
 }
 

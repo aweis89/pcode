@@ -131,7 +131,12 @@ final class SessionUITests: XCTestCase {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
         let rows = app.buttons.matching(identifier: "session")
-        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 20))
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        // A new install shows a single preview in Read, even with a long history.
+        if !rows.element(boundBy: 1).exists, app.buttons["group-read"].exists {
+            app.buttons["group-read"].tap()
+        }
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 5))
         row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 15))
         XCTAssertLessThan(row.frame.maxX, field.frame.minX)
@@ -143,6 +148,13 @@ final class SessionUITests: XCTestCase {
             XCTAssertTrue(done.waitForExistence(timeout: 5))
             XCTAssertLessThan(field.frame.maxX, done.frame.minX)
             attach("work inspector")
+            device.orientation = .portrait
+            // A page sheet doesn't always expose a Sheet element. Only its Done is in a navigation bar.
+            let sheetDone = app.navigationBars.buttons["Done"].firstMatch
+            XCTAssertTrue(sheetDone.waitForExistence(timeout: 5))
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(sheetDone.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
             done.tap()
             XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         }

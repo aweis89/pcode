@@ -91,7 +91,7 @@ struct TranscriptHeightEstimator {
         case .narration(let note): return NarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
             if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) {
-                return card.isReportLine ? ToolRowHeader.height : 32
+                return card.isThreadLine ? ToolRowHeader.height : 32
             }
             let lines: Int
             if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),
@@ -144,7 +144,7 @@ struct TranscriptHeightEstimator {
         case .thinking(let thinking):
             if let caption = thinking.caption {
                 let scale = ThinkingCardView.captionScale
-                let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: 4)
+                let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: thinking.steps == nil ? 4 : 1)
                 return ThinkingCardView.captionTopPadding + CGFloat(lines) * typography.lineHeight(scale: scale)
             }
             // Always shown in full, so long thoughts need an honest estimate.

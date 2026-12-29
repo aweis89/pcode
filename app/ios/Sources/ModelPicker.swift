@@ -38,13 +38,14 @@ enum ModelName {
     }
 }
 
-/// The button that shows the model and effort, and opens their picker: its screen's own
-/// sheet (`modelPicker`), as the button's row changes when a turn ends.
+/// Anchor the picker to the model control. In a compact window it adapts to a sheet.
 struct ModelPill: View {
     /// What to call it as a form's row, which then opens the picker wherever it is tapped.
     var title: String?
     let choice: ModelChoice
-    @Binding var isPicking: Bool
+    let onChange: (ModelChoice) async -> String?
+    @State private var isPicking = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @Environment(Gateway.self) private var gateway
 
@@ -67,6 +68,12 @@ struct ModelPill: View {
         .buttonStyle(.plain)
         .disabled(gateway.models.isEmpty)
         .accessibilityIdentifier("model")
+        .popover(isPresented: $isPicking) {
+            ModelPicker(choice: choice, onChange: onChange)
+                .frame(width: sizeClass == .regular ? 400 : nil, height: sizeClass == .regular ? 480 : nil)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     private var pill: some View {
@@ -83,19 +90,6 @@ struct ModelPill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Color(.tertiarySystemFill), in: .capsule)
-    }
-}
-
-extension View {
-    /// The picker a `ModelPill` on this screen opens.
-    func modelPicker(
-        isPresented: Binding<Bool>, choice: ModelChoice,
-        onChange: @escaping (ModelChoice) async -> String?
-    ) -> some View {
-        sheet(isPresented: isPresented) {
-            ModelPicker(choice: choice, onChange: onChange)
-                .presentationDetents([.medium, .large])
-        }
     }
 }
 
