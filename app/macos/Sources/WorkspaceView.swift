@@ -203,11 +203,35 @@ enum SidebarLayout {
 /// The workspace's app-wide shortcuts as hidden buttons, each on its `ShortcutStore`
 /// chord. Several also back a menu item, whose key equivalent alone misses the chord once
 /// the composer has the keyboard.
-private struct WorkspaceShortcutKeys: View {
-    let workspace: Workspace
+struct WorkspaceShortcutKeys: View {
+    let onAction: (ShortcutAction) -> Void
     let boardEnabled: Bool
     let terminalOffered: Bool
-    @ObservedObject private var shortcuts = ShortcutStore.shared
+    @ObservedObject var shortcuts: ShortcutStore
+
+    init(
+        workspace: Workspace,
+        boardEnabled: Bool,
+        terminalOffered: Bool,
+        shortcuts: ShortcutStore = .shared
+    ) {
+        self.onAction = { action in MainActor.assumeIsolated { workspace.performShortcut(action) } }
+        self.boardEnabled = boardEnabled
+        self.terminalOffered = terminalOffered
+        self.shortcuts = shortcuts
+    }
+
+    init(
+        boardEnabled: Bool,
+        terminalOffered: Bool,
+        shortcuts: ShortcutStore,
+        onAction: @escaping (ShortcutAction) -> Void
+    ) {
+        self.onAction = onAction
+        self.boardEnabled = boardEnabled
+        self.terminalOffered = terminalOffered
+        self.shortcuts = shortcuts
+    }
 
     /// Back/Forward, Next/Previous Unread, and Insert File are caught by
     /// the navigation monitor, their menu items, or the composer instead.
@@ -223,26 +247,40 @@ private struct WorkspaceShortcutKeys: View {
     ]
 
     var body: some View {
-        ForEach(Self.actions, id: \.self) { key($0) }
-        // Not while the page can't be shown: the chord may be another action's by then.
-        if terminalOffered {
-            key(.showTerminal)
-            key(.splitTerminal)
-        }
-        if boardEnabled {
-            key(.showBoard)
-            key(.splitBoard)
-            key(.toggleBoard)
-            key(.quickAddTask)
+        ZStack {
+            ForEach(Self.actions, id: \.self) { key($0) }
+            // Not while the page can't be shown: the chord may be another action's by then.
+            if terminalOffered {
+                key(.showTerminal)
+                key(.splitTerminal)
+            }
+            if boardEnabled {
+                key(.showBoard)
+                key(.splitBoard)
+                key(.toggleBoard)
+                key(.quickAddTask)
+            }
         }
     }
 
     private func key(_ action: ShortcutAction) -> some View {
-        Button("") { MainActor.assumeIsolated { workspace.performShortcut(action) } }
-            .pcodeShortcut(action, store: shortcuts)
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        Button("") {
+            MainActor.assumeIsolated {
+                guard shouldPerform(action) else { return }
+                onAction(action)
+            }
+        }
+        .pcodeShortcut(action, store: shortcuts)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @MainActor
+    private func shouldPerform(_ action: ShortcutAction) -> Bool {
+        guard let shortcut = shortcuts.shortcut(for: action) else { return false }
+        guard NSApp.isActive, NSApp.keyWindow != nil else { return true }
+        return shortcut.allowsActionDispatch(for: NSApp.currentEvent)
     }
 }
 

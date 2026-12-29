@@ -2979,4 +2979,50 @@ extension TranscriptTests {
         #expect(doc.layoutEngine.entries[1].yOffset == answerY)
         #expect(row.frame.height == rowHeight)
     }
+
+    /// In a narrow split (~335pt), hovering a right-aligned prompt never changes row height,
+    /// never covers the bubble's text, and never moves the answer below it.
+    @Test @MainActor func hoveringNarrowPromptNeverChangesHeightOrMovesAnswer() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        scrollView.frame = CGRect(x: 0, y: 0, width: 335, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        doc.promptStyle = .rightPill
+        doc.menus.onEditTurn = { _, _ in }
+        doc.menus.onBranchFromTurn = { _ in }
+
+        let prompt = "Fix percentage discounts so a 25% discount applies across every order line"
+        doc.reloadHistory {
+            doc.beginStreamingTurn(prompt: prompt, isSide: false, turnID: "t1", forcePin: false, reveal: false)
+            doc.beginStreamingMessage(id: "m1")
+            doc.appendStreamingDelta("Updated the discount calculation.", reveal: false)
+            doc.finishStreamingTurn(status: .complete, reveal: false)
+        }
+        doc.applyTreeSnapshot(TranscriptTreeSnapshot(
+            activePromptTurnIDs: ["t1"],
+            activeHeadTurnID: "t1",
+            siblingInfoByTurnID: [:],
+            turnNumberByID: ["t1": 1],
+            isBusy: false))
+        scrollView.layoutSubtreeIfNeeded()
+
+        let promptRow = try #require(doc.subviews.compactMap { $0 as? PromptRowView }.first)
+        let answerIndex = try #require(doc.items.firstIndex { $0.kind == .prose })
+        let initialPromptHeight = promptRow.frame.height
+        let initialAnswerY = doc.layoutEngine.entries[answerIndex].yOffset
+
+        #expect(!promptRow.hasOpaqueActionBackdrop)
+        #expect(!promptRow.actionBarFrame.intersects(promptRow.surfaceFrame))
+        #expect(promptRow.actionBarFrame.minY == promptRow.surfaceFrame.maxY)
+
+        promptRow.setHovered(true)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(promptRow.frame.height == initialPromptHeight)
+        #expect(doc.layoutEngine.entries[answerIndex].yOffset == initialAnswerY)
+
+        promptRow.setHovered(false)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(promptRow.frame.height == initialPromptHeight)
+        #expect(doc.layoutEngine.entries[answerIndex].yOffset == initialAnswerY)
+    }
 }

@@ -9807,4 +9807,76 @@ extension TranscriptTests {
         #expect(longView.showsLeadingOverflowCue)
         #expect(!longView.showsTrailingOverflowCue)
     }
+
+    @Test(arguments: [PromptStyle.rightPill, .leftWash])
+    @MainActor func narrowBubbleReservesActionBarBelowWithoutCoveringText(style: PromptStyle) {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        let prompt = "Fix percentage discounts so a 25% discount applies cleanly across every line item"
+        let attr = NSAttributedString(string: prompt, attributes: [.font: NSFont.systemFont(ofSize: 15)])
+        let actions = TurnRowActions(
+            turnID: "t1",
+            promptText: prompt,
+            isActiveHead: true,
+            isBusy: false,
+            onEdit: {},
+            onBranchFromHere: {},
+            onBuildMoreMenu: { NSMenu() })
+
+        let row = PromptRowView()
+        let height = row.configure(
+            attributedText: attr,
+            isSidePrompt: false,
+            style: style,
+            width: 335,
+            theme: theme,
+            selectedRange: nil,
+            promptText: prompt,
+            turnActions: actions)
+        row.frame = CGRect(x: 0, y: 0, width: 335, height: height)
+
+        // Action bar sits cleanly below the bubble without overlapping text or using an opaque cover.
+        #expect(!row.hasOpaqueActionBackdrop)
+        #expect(!row.actionBarFrame.isEmpty)
+        #expect(!row.actionBarFrame.intersects(row.surfaceFrame))
+        #expect(!row.actionBarFrame.intersects(row.textView.frame))
+        #expect(row.actionBarFrame.minY == row.surfaceFrame.maxY)
+        #expect(row.actionBarFrame.maxX == row.surfaceFrame.maxX)
+        #expect(row.actionBarFrame.maxY == height)
+
+        // Hover never alters layout geometry or row height.
+        let beforeBar = row.actionBarFrame
+        let beforeSurface = row.surfaceFrame
+        row.setHovered(true)
+        #expect(row.isActionBarVisible)
+        #expect(row.frame.height == height)
+        #expect(row.actionBarFrame == beforeBar)
+        #expect(row.surfaceFrame == beforeSurface)
+        row.setHovered(false)
+        #expect(row.frame.height == height)
+        #expect(row.actionBarFrame == beforeBar)
+
+        // Roomy width with a short prompt still places actions beside the bubble with no extra footer row.
+        let shortPrompt = "Fix 25%"
+        let shortAttr = NSAttributedString(string: shortPrompt, attributes: [.font: NSFont.systemFont(ofSize: 15)])
+        let wideRow = PromptRowView()
+        let wideHeight = wideRow.configure(
+            attributedText: shortAttr,
+            isSidePrompt: false,
+            style: style,
+            width: 600,
+            theme: theme,
+            selectedRange: nil,
+            promptText: shortPrompt,
+            turnActions: TurnRowActions(
+                turnID: "t1",
+                promptText: shortPrompt,
+                isActiveHead: true,
+                isBusy: false,
+                onEdit: {},
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }))
+        #expect(!wideRow.hasOpaqueActionBackdrop)
+        #expect(!wideRow.actionBarFrame.intersects(wideRow.surfaceFrame))
+        #expect(wideHeight == wideRow.surfaceFrame.height)
+    }
 }
