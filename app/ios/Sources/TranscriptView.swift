@@ -19,7 +19,7 @@ struct TranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
-    @FocusState private var isTyping: Bool
+    @State private var isTyping = false
     @State private var isPicking = false
     @State private var opened: Work?
     @State private var picked: MessageQuote?

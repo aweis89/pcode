@@ -287,6 +287,13 @@ struct ModelsTests {
         #expect(sessions[1].group == nil && sessions[1].mark == nil)
     }
 
+    @Test func searchingKeepsFrequentModelsFirstWithoutDuplicates() {
+        let models = ["a:small", "b:small", "b:large", "c:small"].map { Model(id: $0, detail: "", effort: false) }
+        let results = ModelResults(models: models, frequent: ["b:large", "c:small", "b:small"], search: "small")
+        #expect(results.frequent.map(\.id) == ["c:small", "b:small"])
+        #expect(results.sections.flatMap { $0.models.map(\.id) } == ["a:small"])
+    }
+
     @Test func modelNamesAreShortened() {
         #expect(ModelName.short("claude:claude-opus-5-6") == "Opus 5.6")
         #expect(ModelName.short("grok:claude-haiku-5-5") == "Haiku 5.5")
@@ -473,6 +480,9 @@ struct ModelsTests {
         #expect(SentMessage(SentMessage.compose(" ", files: [image])).text.isEmpty)
         #expect(SentMessage("Describe this \(image)").text == "Describe this")
         #expect(SentMessage("\(image) What is this?").text == "What is this?")
+        let other = "~/.local/state/pcode/pastes/paste-0123456789ac.png"
+        #expect(SentMessage("Compare \(image) \(other)").text == "Compare")
+        #expect(SentMessage("\(image) should look like \(other)").text == "Image 1 should look like Image 2")
         // Pasted into the middle of a line in Pcode.app.
         #expect(SentMessage("Make \(image), the first, blue").text == "Make Image, the first, blue")
         let spaced = SentMessage("\"/Users/a b/state/pcode/pastes/file-0123456789ab-a.pdf\"")

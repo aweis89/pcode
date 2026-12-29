@@ -9,7 +9,7 @@ struct Composer: View {
     /// What it runs on, once known.
     let choice: ModelChoice?
     @Binding var isPicking: Bool
-    let isTyping: FocusState<Bool>.Binding
+    let isTyping: Binding<Bool>
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway

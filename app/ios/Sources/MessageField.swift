@@ -24,7 +24,7 @@ struct MessageField: UIViewRepresentable {
     @Binding var text: String
     let lines: ClosedRange<Int>
     let attachments: AttachmentInput?
-    var focus: FocusState<Bool>.Binding?
+    var focus: Binding<Bool>?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

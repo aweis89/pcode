@@ -99,6 +99,29 @@ extension View {
     }
 }
 
+/// Keep the Mac's frequent order while searching, without repeating a match under its provider.
+struct ModelResults {
+    let frequent: [Model]
+    let sections: [(provider: String, models: [Model])]
+
+    init(models: [Model], frequent: [String], search: String) {
+        let matches = models.filter { model in
+            search.isEmpty || model.id.localizedCaseInsensitiveContains(search)
+                || ModelName.short(model.id).localizedCaseInsensitiveContains(search)
+                || ModelName.providerTitle(ModelName.provider(model.id)).localizedCaseInsensitiveContains(search)
+        }
+        self.frequent = frequent.compactMap { id in matches.first { $0.id == id } }
+        var order: [String] = []
+        var groups: [String: [Model]] = [:]
+        for model in matches where !frequent.contains(model.id) {
+            let provider = ModelName.provider(model.id)
+            if groups[provider] == nil { order.append(provider) }
+            groups[provider, default: []].append(model)
+        }
+        sections = order.map { ($0, groups[$0] ?? []) }
+    }
+}
+
 private struct ModelPicker: View {
     let choice: ModelChoice
     /// Changes one of the two; nil once done, else why not.
@@ -118,29 +141,8 @@ private struct ModelPicker: View {
             || (gateway.models.first { $0.id == shown.model }?.effort ?? shown.model.isEmpty)
     }
 
-    private var frequent: [Model] {
-        guard search.isEmpty else { return [] }
-        return gateway.frequentModels.compactMap { id in gateway.models.first { $0.id == id } }
-    }
-
-    /// Search the full catalog, even for models moved to the top when not searching.
-    private var sections: [(provider: String, models: [Model])] {
-        var order: [String] = []
-        var groups: [String: [Model]] = [:]
-        let moved = Set(frequent.map(\.id))
-        for model in gateway.models where !moved.contains(model.id) {
-            let provider = ModelName.provider(model.id)
-            guard search.isEmpty || model.id.localizedCaseInsensitiveContains(search)
-                || ModelName.short(model.id).localizedCaseInsensitiveContains(search)
-                || ModelName.providerTitle(provider).localizedCaseInsensitiveContains(search)
-            else { continue }
-            if groups[provider] == nil { order.append(provider) }
-            groups[provider, default: []].append(model)
-        }
-        return order.map { ($0, groups[$0] ?? []) }
-    }
-
     var body: some View {
+        let results = ModelResults(models: gateway.models, frequent: gateway.frequentModels, search: search)
         NavigationStack {
             List {
                 if let problem {
@@ -161,12 +163,12 @@ private struct ModelPicker: View {
                         .listRowInsets(EdgeInsets())
                     }
                 }
-                if !frequent.isEmpty {
+                if !results.frequent.isEmpty {
                     Section("Frequently used") {
-                        ForEach(frequent) { model in row(model, showProvider: true) }
+                        ForEach(results.frequent) { model in row(model, showProvider: true) }
                     }
                 }
-                ForEach(sections, id: \.provider) { section in
+                ForEach(results.sections, id: \.provider) { section in
                     Section(ModelName.providerTitle(section.provider)) {
                         ForEach(section.models) { model in row(model) }
                     }

@@ -82,7 +82,20 @@ struct SentMessage: Equatable {
         guard sent.contains("/pcode/pastes/") else { return }
         // A whole path, in quotes when it has spaces.
         let path = /"[~\/][^"\n]*\/pcode\/pastes\/(?<quoted>[^"\/\n]+)"|[~\/][^\s"]*\/pcode\/pastes\/(?<bare>(?:paste-[0-9a-f]{12}\.png|file-[0-9a-f]{12}-[\w.\-]+))/
-        let pictures = Set(sent.matches(of: path).compactMap { $0.quoted ?? $0.bare }.filter { !$0.hasPrefix("file-") })
+        let images = sent.matches(of: path).filter { !($0.quoted ?? $0.bare ?? "").hasPrefix("file-") }
+        let pictures = Set(images.compactMap { $0.quoted ?? $0.bare })
+        // Only drop adjacent references. In “A should look like B” both matter.
+        let together = zip(images, images.dropFirst()).allSatisfy { first, next in
+            sent[first.range.upperBound..<next.range.lowerBound].allSatisfy(\.isWhitespace)
+        }
+        let omitImages: Bool
+        if together, let first = images.first, let last = images.last {
+            let before = sent[..<first.range.lowerBound], after = sent[last.range.upperBound...]
+            omitImages = (before.allSatisfy(\.isWhitespace) && after.first?.isWhitespace == true)
+                || (after.allSatisfy(\.isWhitespace) && before.last?.isWhitespace == true)
+        } else {
+            omitImages = false
+        }
         var numbers: [Substring: Int] = [:]
         var lines: [String] = []
         for line in sent.components(separatedBy: "\n") {
@@ -97,12 +110,7 @@ struct SentMessage: Equatable {
                         numbers[kept] = number
                         files.append(File(id: files.count, name: name, isImage: true))
                     }
-                    // As on the Mac, omit a picture next to the words, but leave a
-                    // reference when dropping it would break the sentence.
-                    let before = line[..<match.range.lowerBound], after = line[match.range.upperBound...]
-                    if (before.allSatisfy(\.isWhitespace) && after.first?.isWhitespace == true)
-                        || (after.allSatisfy(\.isWhitespace) && before.last?.isWhitespace == true) { return "" }
-                    return name
+                    return omitImages ? "" : name
                 }
                 // Without `file-`, 12 digits and `-`.
                 let name = String(kept.dropFirst(18))
