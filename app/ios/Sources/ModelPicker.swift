@@ -49,7 +49,10 @@ struct ModelPill: View {
     @Environment(Gateway.self) private var gateway
 
     var body: some View {
-        Button { isPicking = true } label: {
+        Button {
+            gateway.refreshModelOrder()
+            isPicking = true
+        } label: {
             if let title {
                 HStack {
                     Text(title)
@@ -96,6 +99,29 @@ extension View {
     }
 }
 
+/// Keep the Mac's frequent order while searching, without repeating a match under its provider.
+struct ModelResults {
+    let frequent: [Model]
+    let sections: [(provider: String, models: [Model])]
+
+    init(models: [Model], frequent: [String], search: String) {
+        let matches = models.filter { model in
+            search.isEmpty || model.id.localizedCaseInsensitiveContains(search)
+                || ModelName.short(model.id).localizedCaseInsensitiveContains(search)
+                || ModelName.providerTitle(ModelName.provider(model.id)).localizedCaseInsensitiveContains(search)
+        }
+        self.frequent = frequent.compactMap { id in matches.first { $0.id == id } }
+        var order: [String] = []
+        var groups: [String: [Model]] = [:]
+        for model in matches where !frequent.contains(model.id) {
+            let provider = ModelName.provider(model.id)
+            if groups[provider] == nil { order.append(provider) }
+            groups[provider, default: []].append(model)
+        }
+        sections = order.map { ($0, groups[$0] ?? []) }
+    }
+}
+
 private struct ModelPicker: View {
     let choice: ModelChoice
     /// Changes one of the two; nil once done, else why not.
@@ -115,23 +141,8 @@ private struct ModelPicker: View {
             || (gateway.models.first { $0.id == shown.model }?.effort ?? shown.model.isEmpty)
     }
 
-    /// Models by provider, in the order the Mac lists them.
-    private var sections: [(provider: String, models: [Model])] {
-        var order: [String] = []
-        var groups: [String: [Model]] = [:]
-        for model in gateway.models where search.isEmpty
-            || model.id.localizedCaseInsensitiveContains(search)
-            || ModelName.short(model.id).localizedCaseInsensitiveContains(search)
-            || ModelName.providerTitle(ModelName.provider(model.id))
-                .localizedCaseInsensitiveContains(search) {
-            let provider = ModelName.provider(model.id)
-            if groups[provider] == nil { order.append(provider) }
-            groups[provider, default: []].append(model)
-        }
-        return order.map { ($0, groups[$0] ?? []) }
-    }
-
     var body: some View {
+        let results = ModelResults(models: gateway.models, frequent: gateway.frequentModels, search: search)
         NavigationStack {
             List {
                 if let problem {
@@ -152,7 +163,12 @@ private struct ModelPicker: View {
                         .listRowInsets(EdgeInsets())
                     }
                 }
-                ForEach(sections, id: \.provider) { section in
+                if !results.frequent.isEmpty {
+                    Section("Frequently used") {
+                        ForEach(results.frequent) { model in row(model, showProvider: true) }
+                    }
+                }
+                ForEach(results.sections, id: \.provider) { section in
                     Section(ModelName.providerTitle(section.provider)) {
                         ForEach(section.models) { model in row(model) }
                     }
@@ -172,14 +188,20 @@ private struct ModelPicker: View {
         }
     }
 
-    private func row(_ model: Model) -> some View {
+    private func row(_ model: Model, showProvider: Bool = false) -> some View {
         Button {
             // The effort is the model's own, so a new model starts on its usual one.
             change(ModelChoice(model: model.id), closes: true)
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ModelName.short(model.id))
+                    HStack {
+                        Text(ModelName.short(model.id))
+                        if showProvider, !ModelName.provider(model.id).isEmpty {
+                            Text(ModelName.providerTitle(ModelName.provider(model.id)))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if !model.detail.isEmpty {
                         Text(model.detail).font(.caption).foregroundStyle(.secondary)
                     }

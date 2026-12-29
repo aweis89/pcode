@@ -28,7 +28,7 @@ struct TranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
-    @FocusState private var isTyping: Bool
+    @State private var isTyping = false
     @State private var isPicking = false
     @State private var opened: Work?
     @State private var picked: MessageQuote?
@@ -522,10 +522,16 @@ struct PromptBubble: View {
                     .font(.footnote.weight(.medium))
             }
             ForEach(files) { file in
-                Label(file.name, systemImage: file.isImage ? "photo" : "doc")
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if file.isImage {
+                    Image(systemName: "photo")
+                        .accessibilityLabel(file.name)
+                        .accessibilityIdentifier("sent image")
+                } else {
+                    Label(file.name, systemImage: "doc")
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
         }
         .padding(.horizontal, 14)

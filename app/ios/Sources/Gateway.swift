@@ -74,6 +74,7 @@ final class Gateway {
     private(set) var areProjectsCurrent = false
     /// What sessions can run on, and at which efforts.
     private(set) var models: [Model] = []
+    private(set) var frequentModels: [String] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
     /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
@@ -278,6 +279,7 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
+        frequentModels = []
         usageProfiles = []
         selectedUsageProfile = nil
         usageSelectionVersion = 0
@@ -1028,7 +1030,8 @@ final class Gateway {
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true
-        case .models(let models, let efforts):
+        case .models(let models, let efforts, let frequent):
+            frequentModels = frequent
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
@@ -1050,6 +1053,8 @@ final class Gateway {
         }
         return true
     }
+
+    func refreshModelOrder() { send(["type": "models"]) }
 
     private func send(_ message: [String: Any]) {
         guard status == .connected else { return }

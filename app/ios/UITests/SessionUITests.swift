@@ -228,7 +228,7 @@ final class SessionUITests: XCTestCase {
         attach("new session with a picture")
         app.buttons["Start"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 120))
-        let picture = app.staticTexts["Image 1"]
+        let picture = app.images["sent image"]
         XCTAssertTrue(picture.waitForExistence(timeout: 60))
         XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 60))
         attach("sent with a picture")
@@ -244,7 +244,7 @@ final class SessionUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 5)
         app.activate()
-        XCTAssertTrue(app.staticTexts.matching(identifier: "Image 1").element(boundBy: 1)
+        XCTAssertTrue(app.images.matching(identifier: "sent image").element(boundBy: 1)
             .waitForExistence(timeout: 60))
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
         attach("a picture alone")

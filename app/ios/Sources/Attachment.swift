@@ -82,19 +82,35 @@ struct SentMessage: Equatable {
         guard sent.contains("/pcode/pastes/") else { return }
         // A whole path, in quotes when it has spaces.
         let path = /"[~\/][^"\n]*\/pcode\/pastes\/(?<quoted>[^"\/\n]+)"|[~\/][^\s"]*\/pcode\/pastes\/(?<bare>(?:paste-[0-9a-f]{12}\.png|file-[0-9a-f]{12}-[\w.\-]+))/
-        var pictures: [Substring: Int] = [:]
+        let images = sent.matches(of: path).filter { !($0.quoted ?? $0.bare ?? "").hasPrefix("file-") }
+        let pictures = Set(images.compactMap { $0.quoted ?? $0.bare })
+        // Only drop adjacent references. In “A should look like B” both matter.
+        let together = zip(images, images.dropFirst()).allSatisfy { first, next in
+            sent[first.range.upperBound..<next.range.lowerBound].allSatisfy(\.isWhitespace)
+        }
+        let omitImages: Bool
+        if together, let first = images.first, let last = images.last {
+            let before = sent[..<first.range.lowerBound], after = sent[last.range.upperBound...]
+            omitImages = (before.allSatisfy(\.isWhitespace) && after.first?.isWhitespace == true)
+                || (after.allSatisfy(\.isWhitespace) && before.last?.isWhitespace == true)
+        } else {
+            omitImages = false
+        }
+        var numbers: [Substring: Int] = [:]
         var lines: [String] = []
         for line in sent.components(separatedBy: "\n") {
-            var isOnlyFiles = false
+            var hasFiles = false
             let rest = line.replacing(path) { match in
                 let kept = match.quoted ?? match.bare ?? ""
-                isOnlyFiles = true
+                hasFiles = true
                 guard kept.hasPrefix("file-") else {
-                    let isNew = pictures[kept] == nil
-                    let number = pictures[kept] ?? pictures.count + 1
-                    pictures[kept] = number
-                    if isNew { files.append(File(id: files.count, name: "Image \(number)", isImage: true)) }
-                    return "Image \(number)"
+                    let number = numbers[kept] ?? numbers.count + 1
+                    let name = pictures.count == 1 ? "Image" : "Image \(number)"
+                    if numbers[kept] == nil {
+                        numbers[kept] = number
+                        files.append(File(id: files.count, name: name, isImage: true))
+                    }
+                    return omitImages ? "" : name
                 }
                 // Without `file-`, 12 digits and `-`.
                 let name = String(kept.dropFirst(18))
@@ -102,7 +118,7 @@ struct SentMessage: Equatable {
                 return name
             }
             // Below the text they are shown anyway, so a line of nothing else goes.
-            if isOnlyFiles, line.replacing(path, with: "").allSatisfy(\.isWhitespace) { continue }
+            if hasFiles, line.replacing(path, with: "").allSatisfy(\.isWhitespace) { continue }
             lines.append(rest)
         }
         text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
