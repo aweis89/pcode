@@ -295,6 +295,18 @@ def test_a_refusal_after_the_receipt_stays_listed_under_its_worker_id(tmp_path, 
     assert "'worker_id': 'w1'" in listed and "'error': 'Model checked too late'" in listed
 
 
+@pytest.mark.parametrize(
+    "error, status", [(ModelRetry("Not allowed"), "failed"), (None, "stopped")]
+)
+def test_a_worker_that_ended_before_it_started_says_how(error, status):
+    hub = WorkerHub()
+    handle = hub.claim("c1", {"agent_name": "worker", "task": "A", "plan_step": "s1"})
+    hub.refuse(handle, "c1", error)
+    assert hub.get("w1") is handle and handle.status == status
+    assert handle.summary().get("error") == ("Not allowed" if error else None)
+    assert hub.linked_handles("s1") == []  # Nothing to review.
+
+
 def test_the_hub_numbers_workers_and_refuses_bad_continuations():
     hub = WorkerHub()
     first = hub.claim("c1", {"agent_name": "worker", "task": "A"})

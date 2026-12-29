@@ -623,17 +623,18 @@ class WorkerHub:
         handle.previous = None
         self._by_call[handle.call_id] = handle
 
-    def refuse(self, handle: WorkerHandle, call_id: str, reason: str) -> None:
-        """Settle a claim refused before it started, after its receipt named the worker.
+    def refuse(self, handle: WorkerHandle, call_id: str, error: BaseException | None) -> None:
+        """Settle a claim that ended before it started, after its receipt named the worker.
 
-        A new worker stays listed as failed, so the id the parent was given still
-        says what happened; a continued one gets back the state it had.
+        A new worker stays listed, failed with `error` or stopped without one, so the
+        id the parent was given still says what happened; a continued one gets back
+        the state it had.
         """
         if handle.previous is not None or handle.call_id != call_id:
             self.release(handle, call_id)
             return
-        handle.status = "failed"
-        handle.report = reason
+        handle.status = "failed" if error is not None else "stopped"
+        handle.report = str(error) if error is not None else "Stopped before it started."
         handle.plan_step = ""  # It did none of the step's work, so it needs no review.
         handle.inbox.clear()
 

@@ -441,7 +441,7 @@ class BackgroundDelegation(BackgroundTools):
                         # Refused before delegate_task ran (another capability, a
                         # validation error): no worker exists, so none stays running.
                         if child.detached:
-                            hub.refuse(handle, task_id, str(child.error or "Never started."))
+                            hub.refuse(handle, task_id, child.error)
                         else:
                             hub.release(handle, task_id)
                 if child.cancelled and not stop_requested():

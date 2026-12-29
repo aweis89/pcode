@@ -889,6 +889,7 @@ def test_a_worker_saved_before_its_model_was_kept_separately_still_keeps_it(tmp_
 def test_stopping_a_continue_while_its_model_is_checked_reports_the_stop(tmp_path, monkeypatch):
     from pcode.isolated_delegation import WorkspaceSubAgentToolset
 
+    monkeypatch.setattr("pcode.background_delegation.ADMIT_SECONDS", 0.05)
     h = ContinueHarness(tmp_path, monkeypatch)
     hubs = []
 
