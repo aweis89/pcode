@@ -1,8 +1,43 @@
 import Network
 import SwiftUI
 
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, configurationForConnecting session: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = HomeScreenActions.self
+        return configuration
+    }
+}
+
+/// SwiftUI puts the scene delegate in this window's environment. Keep the request until
+/// there's a session list to handle it, even if the phone has yet to add its first Mac.
+final class HomeScreenActions: NSObject, UIWindowSceneDelegate, ObservableObject {
+    enum Action: String {
+        case newSession = "com.pcode.mobile.new"
+        case search = "com.pcode.mobile.search"
+    }
+
+    @Published var pending: Action?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let item = options.shortcutItem { pending = Action(rawValue: item.type) }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        pending = Action(rawValue: shortcutItem.type)
+        completionHandler(pending != nil)
+    }
+}
+
 @main
 struct PcodeMobileApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var gateway = Gateway()
     @State private var store = ServerStore.launched()
     /// One a scanned code asks to add, until the user agrees: any app or page can open a link.

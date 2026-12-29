@@ -16,6 +16,9 @@ struct Outgoing: Identifiable, Equatable {
     let files: [Attachment]
     /// The computer it is for: another can be connected by the time it goes.
     let server: UUID?
+    /// Keep these separate so Edit can put them back above the draft.
+    var quotes: [MessageQuote] = []
+    var prompt: String { MessageQuote.prompt(text, about: quotes) }
     var state = State.waiting
     /// What went to the Mac, with its files named.
     var message: String?
@@ -57,7 +60,7 @@ struct OutgoingBubble: View {
                 }
                 .opacity(isFailed ? 1 : 0.6)
             }
-            if !item.text.isEmpty { PromptBubble(text: item.text).opacity(isFailed ? 1 : 0.6) }
+            if !item.prompt.isEmpty { PromptBubble(text: item.prompt).opacity(isFailed ? 1 : 0.6) }
             Group {
                 if case .failed(let problem) = item.state {
                     Label("Not sent. \(problem)", systemImage: "exclamationmark.circle.fill")

@@ -18,7 +18,8 @@ struct NewSessionView: View {
     @State private var problem: String?
 
     private var canStart: Bool {
-        guard !project.isEmpty, !isStarting, !isAttaching else { return false }
+        guard gateway.areProjectsCurrent, gateway.projects.contains(where: { $0.path == project }),
+              !isStarting, !isAttaching else { return false }
         if voice.active { return voice.listening }
         return !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -26,17 +27,28 @@ struct NewSessionView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Project", selection: $project) {
-                    ForEach(gateway.projects) { project in
-                        VStack(alignment: .leading) {
-                            Text(project.name)
-                            Text(project.path).font(.caption).foregroundStyle(.secondary)
+                if case .failed = gateway.status {
+                    Button("Reconnect to Mac") { gateway.retry() }
+                } else if !gateway.areProjectsCurrent {
+                    ProgressView("Connecting")
+                } else if gateway.projects.isEmpty {
+                    Text("Open a project in Pcode on your Mac first.")
+                } else {
+                    Picker("Project", selection: $project) {
+                        if !gateway.projects.contains(where: { $0.path == project }) {
+                            Text("Choose a project").tag("")
                         }
-                        .tag(project.path)
+                        ForEach(gateway.projects) { project in
+                            VStack(alignment: .leading) {
+                                Text(project.name)
+                                Text(project.path).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .tag(project.path)
+                        }
                     }
+                    .pickerStyle(.navigationLink)
+                    .disabled(voice.active)
                 }
-                .pickerStyle(.navigationLink)
-                .disabled(voice.active)
                 if !gateway.models.isEmpty {
                     ModelPill(title: "Model", choice: choice, isPicking: $isPicking)
                         .disabled(voice.active)
@@ -92,7 +104,14 @@ struct NewSessionView: View {
         }
         // A swipe would lose what was typed.
         .interactiveDismissDisabled(voice.active || isStarting || !text.isEmpty || !files.isEmpty)
-        .onAppear { if project.isEmpty { project = gateway.projects.first?.path ?? "" } }
+        // A Home Screen shortcut can open this before the Mac has sent the projects.
+        .onChange(of: gateway.projects, initial: true) { _, projects in
+            if project.isEmpty {
+                project = projects.first?.path ?? ""
+            } else if !projects.contains(where: { $0.path == project }) {
+                project = ""
+            }
+        }
     }
 
     private func start() {

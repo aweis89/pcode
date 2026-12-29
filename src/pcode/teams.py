@@ -281,6 +281,11 @@ def _continuing(args: dict) -> bool:
     return bool(str(args.get("continue_worker") or "").strip())
 
 
+def _defaulted(args: dict) -> bool:
+    """Whether an unnamed model means the default one: a new general-purpose worker."""
+    return not _continuing(args) and str(args.get("agent_name") or "worker") == "worker"
+
+
 def _delegate_model(ctx, args: dict, session):
     """The model a delegation will run on, for the allowlist: named, kept, or the default."""
     from pcode import worker_channel
@@ -576,7 +581,8 @@ class NestedPolicyGuard(AbstractCapability):
                 policy, candidate, session=session
             )
             if not ok:
-                raise ModelRetry(error_msg)
+                default = not explicit_raw and _defaulted(args)
+                raise ModelRetry(agent_policy.refusal(policy, error_msg, default=default))
             if explicit_raw and resolved and explicit_raw != resolved:
                 return {**args, "model": resolved}
         return args
@@ -709,7 +715,8 @@ class TeamCapability(AbstractCapability):
                 policy, candidate, session=session
             )
             if not ok:
-                raise ModelRetry(error_msg)
+                default = not explicit and _defaulted(args)
+                raise ModelRetry(agent_policy.refusal(policy, error_msg, default=default))
             if explicit and resolved and chosen_raw != resolved:
                 updated = {**updated, "model": resolved}
 
@@ -755,6 +762,7 @@ class TeamCapability(AbstractCapability):
                             model_source=eff.source,
                             policy=policy,
                             spent_tokens=spent,
+                            default_blocked=not eff.allowed,
                         )
                     )
                 )
@@ -768,6 +776,7 @@ class TeamCapability(AbstractCapability):
                             effective_worker=eff.model,
                             model_source=eff.source,
                             spent_tokens=spent,
+                            default_blocked=not eff.allowed,
                         )
                     )
                 )
@@ -781,6 +790,7 @@ def reminder(
     model_source: str = "",
     policy: agent_policy.AgentPolicy | None = None,
     spent_tokens: int = 0,
+    default_blocked: bool = False,
 ) -> str:
     """The `<model-team>` block the lead gets once per user turn."""
     if policy is not None and policy.invalid_model is not None:
@@ -838,6 +848,8 @@ def reminder(
             "- Allowed worker models list is malformed; delegations will be refused until fixed."
         )
     elif policy.allowed_models:
+        if default_blocked and policy.invalid_model is None:
+            lines.append(agent_policy.blocked_default_note(worker or team.worker))
         lines.append(f"- Worker models are restricted to: {', '.join(policy.allowed_models)}.")
     if policy.token_budget > 0:
         remaining = max(0, policy.token_budget - spent_tokens)

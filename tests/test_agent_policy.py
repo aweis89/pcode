@@ -659,6 +659,18 @@ def test_run_workflow_blocked_when_off_budget_spent_or_allowlist_unverified(tmp_
     )
 
 
+@pytest.mark.parametrize("team", [None, TEAM])
+def test_the_lead_is_told_up_front_when_its_default_worker_is_not_allowed(tmp_path, team):
+    set_session(tmp_path, "allowed_models", ["openai:gpt-5-mini"])
+    cap = TeamCapability(team, session_dir=tmp_path)
+    req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("review it")])])
+    asyncio.run(cap.before_model_request(_ctx(messages=req.messages), req))
+    note = str(req.messages[0].parts[-1].content)
+    default = team.worker if team else TEAM.lead
+    assert f"Default worker model: {default}, which is not an allowed" in note
+    assert "only when the user asks" not in note
+
+
 def test_adaptive_lead_instructions_auto_and_prefer(tmp_path):
     session_dir = tmp_path / "sess"
     session_dir.mkdir()

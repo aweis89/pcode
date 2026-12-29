@@ -412,8 +412,11 @@ def test_explicit_shared_allows_dirty_tracked_files(repo, setting, worker_isolat
     assert TaskWorktrees(repo).list() == []
 
 
+@pytest.mark.parametrize("background", [False, True])
 @pytest.mark.parametrize("failure", ["config_off", "worker_isolation_off", "dirty", "no_git"])
-def test_rejected_isolation_is_actionable_and_never_starts_child(repo, tmp_path, failure):
+def test_rejected_isolation_is_actionable_and_never_starts_child(
+    repo, tmp_path, failure, background
+):
     workspace = repo
     expected = {
         "config_off": "worktree=on",
@@ -437,7 +440,12 @@ def test_rejected_isolation_is_actionable_and_never_starts_child(repo, tmp_path,
         seen = True
         yield "Unexpected child"
 
-    returned = delegate_once(create_agent("test", workspace), child, workspace_mode="isolated")
+    returned = delegate_once(
+        create_agent("test", workspace),
+        child,
+        workspace_mode="isolated",
+        run_in_background=background,
+    )
     assert is_retry(returned)
     assert expected in str(returned.content).lower()
     assert not seen

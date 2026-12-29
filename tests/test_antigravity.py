@@ -1573,9 +1573,9 @@ def test_antigravity_can_delegate_to_a_worker_on_another_provider(
     assert schema["properties"]["model"]["description"] == (
         "Any /model name as provider:model, such as: "
         "claude:fable, openai-codex:gpt. A bare model name (no provider:) resolves against "
-        "the session's provider first. Pass it only when the user asks for a specific model; "
-        "which one workers use otherwise is the user's setting. With continue_worker, omitting "
-        "it keeps the worker's model."
+        "the session's provider first. Pass it only when the user asks for a specific model, "
+        "or when the default one is not allowed; which one workers use otherwise is the user's "
+        "setting. With continue_worker, omitting it keeps the worker's model."
     )
     assert schema["required"] == ["task"]
 
@@ -3988,6 +3988,80 @@ def test_non_antigravity_parent_can_delegate_to_antigravity_worker(fake_agy, tmp
     new_sessions = fake_agy("session/new")
     assert len(new_sessions) == 1
     assert new_sessions[0]["params"]["mcpServers"] == []
+
+
+def test_a_refused_background_delegation_answers_the_bridged_call(fake_agy, tmp_path):
+    """The turn is one model request here, so a refusal queued behind a receipt came too late."""
+    from pydantic_ai_harness.sub_agents import SubAgent
+
+    from pcode import agent_policy
+    from pcode.background_delegation import BackgroundDelegation
+    from pcode.delegation import DelegationReporting
+    from pcode.isolated_delegation import WorkspaceSubAgents
+    from pcode.teams import TeamCapability
+
+    agent_policy.set_global("allowed_models", ["claude:claude-opus-5-5"])
+
+    async def go():
+        sub_agents = WorkspaceSubAgents(
+            workspace=tmp_path,
+            worker_factory=None,
+            agents=[SubAgent(Agent(None, name="worker"))],
+            agent_folders=None,
+        )
+        parent = Agent(
+            AcpModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=[
+                sub_agents,
+                DelegationReporting(),
+                BackgroundDelegation(),
+                TeamCapability(None, remind=False),
+            ],
+        )
+        arguments = {"task": "review", "run_in_background": True}
+        await streamed(parent, mcp_prompt("delegate_task", arguments))
+
+    run(go())
+    [answer] = [e["mcp_result"] for e in fake_agy() if "mcp_result" in e]
+    assert answer["result"]["isError"]
+    text = answer["result"]["content"][0]["text"]
+    assert "is not in allowed_models" in text and "Started in the background" not in text
+    assert len(prompts(fake_agy)) == 1
+
+
+def test_an_antigravity_worker_can_delegate_to_its_own_worker():
+    """Its bridged `delegate_task` rows reach the parent instead of crashing the worker."""
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
+    from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
+    from pcode.delegation import _parent, stream_child_activity
+    from pcode.runtime import ToolStarted, ToolSummary
+
+    emitted = []
+
+    async def emit(event):
+        emitted.append(event)
+
+    async def events():
+        args = {"agent_name": "worker", "task": "look", "purpose": "looking"}
+        yield BridgedToolStarted(call=ToolCallPart("delegate_task", args, tool_call_id="agy_1"))
+        yield BridgedToolFinished(
+            result=ToolReturnPart("delegate_task", "nested report", tool_call_id="agy_1")
+        )
+
+    async def go():
+        token = _parent.set(SimpleNamespace(tool_call_id="top", run_id="r", usage=None, emit=emit))
+        try:
+            await stream_child_activity(SimpleNamespace(usage=None), events())
+        finally:
+            _parent.reset(token)
+
+    run(go())
+    started, finished = [e.child for e in emitted if getattr(e, "child", None) is not None]
+    assert isinstance(started, ToolStarted) and isinstance(finished, ToolSummary)
+    assert started.call_id == finished.call_id == "top:agy_1"
+    assert started.task and not finished.failed and "nested report" in finished.result
 
 
 def test_continue_worker_reuses_antigravity_session_and_retires_on_switch(fake_agy, tmp_path):
