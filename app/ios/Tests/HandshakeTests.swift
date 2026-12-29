@@ -17,6 +17,9 @@ private final class FakeMac: @unchecked Sendable {
     /// as a relay would for a Mac that is asleep.
     var saysItPings = false
     var isAsleep = false
+    /// What phones sent once they were in.
+    private var asked: [String] = []
+    var requests: [String] { lock.withLock { asked } }
     private let listener: NWListener
     private let queue = DispatchQueue(label: "FakeMac")
     private let lock = NSLock()
@@ -79,8 +82,9 @@ private final class FakeMac: @unchecked Sendable {
                 }
                 func listen() {
                     connection.receiveMessage { [self] data, _, _, _ in
-                        guard let data, let text = try? hearing.open(data),
-                              let asked = try? JSONDecoder().decode([String: String].self, from: text) else { return }
+                        guard let data, let text = try? hearing.open(data) else { return }
+                        lock.withLock { self.asked.append(String(decoding: text, as: UTF8.self)) }
+                        guard let asked = try? JSONDecoder().decode([String: String].self, from: text) else { return listen() }
                         let answer = ["type": "done", "tag": asked["tag"] ?? "", "error": ""]
                         if asked["type"] == "ping", !isAsleep, let text = try? JSONEncoder().encode(answer),
                            let sealed = try? saying.seal(text) {
@@ -182,6 +186,16 @@ struct HandshakeTests {
         let (gateway, server) = try await connected(to: mac)
         await gateway.ping(server)
         #expect(gateway.status == .connected && gateway.machines.latency[server.id] != nil)
+        gateway.disconnect()
+    }
+
+    @Test func itSaysThatItAddsTextByItself() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        let (gateway, _) = try await connected(to: mac)
+        gateway.open("s")
+        try await until { !mac.requests.isEmpty }
+        #expect(mac.requests.first?.contains(#""appends":true"#) == true)
         gateway.disconnect()
     }
 

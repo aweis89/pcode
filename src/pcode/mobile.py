@@ -155,6 +155,8 @@ LOOK_SECONDS = 1.0
 READ_SECONDS = 20.0
 # A phone answers a ping only after what was sent before it, which can be a long conversation.
 PONG_SECONDS = 60.0
+# How long a new session waits for the list of projects: a folder on a lost disk never answers.
+PROJECT_SECONDS = 30.0
 
 
 def _seen_path() -> Path:
@@ -604,7 +606,9 @@ class _Connection:
                 if message.get("type") in ("open", "close"):
                     await self._stop_following()
                 if message.get("type") == "ping":
-                    await self.send(type="done", tag=str(message.get("tag", "")), error="")
+                    # Not waited for: behind a long conversation on a slow link it would keep
+                    # the next message, which may be a stop, from being read.
+                    self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=""))
                 elif message.get("type") == "open":
                     self._appends = message.get("appends") is True
                     identity = str(message.get("session", ""))
@@ -653,7 +657,8 @@ class _Connection:
         except OSError:
             logger.exception("Could not save a file from the phone")
             error = "Your Mac could not save the file."
-        await self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file)
+        # Not waited for, as for a ping.
+        self._spawn(self.send(type="done", tag=str(message.get("tag", "")), error=error, file=file))
 
     async def _start(self, message: dict, projects: asyncio.Task[list[dict]]) -> None:
         """Start a session with its first message. A phone that goes away meanwhile
@@ -662,7 +667,8 @@ class _Connection:
         text = message.get("text")
         model, effort = str(message.get("model") or ""), str(message.get("effort") or "")
         try:
-            if message.get("project") not in [project["path"] for project in await projects]:
+            known = await asyncio.wait_for(asyncio.shield(projects), PROJECT_SECONDS)
+            if message.get("project") not in [project["path"] for project in known]:
                 error = "This project isn't on your Mac any more."
             elif not isinstance(text, str) or not text.strip():
                 error = "There was nothing to send."
@@ -676,6 +682,8 @@ class _Connection:
                     error = await self._act({"type": "send", "session": identity, "text": text})
         except StartError as failure:
             error = str(failure)
+        except TimeoutError:
+            error = "Your Mac took too long to answer."
         except Exception:
             logger.exception("Could not start a session")
             error = "pcode could not start a session."

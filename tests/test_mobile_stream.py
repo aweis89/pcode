@@ -97,14 +97,13 @@ def test_rows_of_another_conversation_with_the_same_names_are_not_added_to():
     async def run():
         app = App()
         phone = connection(app)
-        for text in ("Hello", "Hel"):  # The second begins like the first.
+        for text in ("Hel", "Hello"):  # The second begins like the first.
             transcript = Transcript()
             transcript.call("turn_started", ["hi"], {})
-            say(transcript, TextDelta(text))
             await phone._send_transcript("s", transcript)
-            say(transcript, TextDelta("lo there"))
+            say(transcript, TextDelta(text))
             await phone._send_changed("s", transcript)
-            assert app.rows["r1"]["text"] == f"{text}lo there"
+            assert app.rows["r1"]["text"] == text
 
     asyncio.run(run())
 
@@ -178,6 +177,79 @@ def test_a_long_answer_costs_about_its_length(tmp_path, host_dir, monkeypatch):
     assert [row["text"] for row in rows.values() if row["kind"] == "answer"] == [text]
     whole = sum(len("".join(parts[:n])) for n in range(len(parts)))
     assert size < whole / 3
+
+
+def test_an_app_that_does_not_say_it_adds_text_gets_whole_rows(tmp_path, host_dir):
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            async with mobile.listen(0) as server, phone_connected(server) as socket:
+                await socket.send(json.dumps({"type": "open", "session": "aaaa1111"}))
+                await receive(socket, lambda m: m["type"] == "transcript")
+                host.emit("turn_started", ("hi",), {"echo": True})
+                for part, text in (("One", "One"), (" two", "One two")):
+                    host.emit("turn_event", (TextDelta(part),), {})
+                    message = await receive(
+                        socket, lambda m: m["type"] == "rows" and m["rows"][-1]["kind"] == "answer"
+                    )
+                    assert message["rows"][-1]["text"] == text and "appended" not in message
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_answers_a_slow_phone_has_not_taken_do_not_hold_up_what_it_asks(monkeypatch):
+    done = asyncio.Event()
+
+    async def act(self, message):
+        done.set()
+        return ""
+
+    monkeypatch.setattr(mobile._Connection, "_act", act)
+
+    class Stalled:
+        """A phone that sends, and takes nothing after the first message."""
+
+        def __init__(self) -> None:
+            self.count = 0
+
+        async def send(self, frame: str) -> None:
+            self.count += 1
+            if self.count > 1:
+                await asyncio.Event().wait()
+
+        async def __aiter__(self):
+            for message in (
+                {"type": "ping", "tag": "p"},
+                {"type": "upload", "tag": "u", "file": "f", "data": ""},
+                {"type": "stop", "tag": "s", "session": "a"},
+            ):
+                yield json.dumps(message)
+            await asyncio.Event().wait()
+
+    async def run():
+        phone = mobile._Connection(Stalled(), mobile._Keeper(), mobile.SessionIndex())
+        running = asyncio.create_task(phone.run())
+        async with asyncio.timeout(5):
+            await done.wait()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_a_start_gives_up_on_projects_that_never_come(monkeypatch):
+    monkeypatch.setattr(mobile, "PROJECT_SECONDS", 0.01)
+
+    async def run():
+        app = App()
+        never = asyncio.create_task(asyncio.sleep(60))
+        await connection(app)._start({"tag": "t", "project": "/p", "text": "hi"}, never)
+        assert "too long" in app.take()[0]["error"]
+        never.cancel()
+
+    asyncio.run(run())
 
 
 def test_a_ping_is_answered_even_while_folders_are_slow_to_look_at(monkeypatch):
