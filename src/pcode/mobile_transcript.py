@@ -81,11 +81,12 @@ class Transcript:
         return row
 
     def _add_answer(self, text: str, state: str, phase: str = "") -> dict:
-        extra = {"turn": self._turn_id} if (state == "done" and self._turn_id) else {}
+        can_stamp = state == "done" and not self._is_running and bool(self._turn_id)
+        extra = {"turn": self._turn_id} if can_stamp else {}
         if phase == "to_user":
             # `message_user`: meant to be read now, and not how the turn ends.
             row = self._add("answer", text, state=state, final=True, **extra)
-            if state == "done" and not self._turn_id:
+            if state == "done" and not can_stamp:
                 self._turn_answers.append(row)
             return row
         # With no turn running (a side question merged in), nothing would settle it.
@@ -94,7 +95,7 @@ class Transcript:
         self._answer = self._add(
             "answer", text, state=state, final=final, **(extra if final else {})
         )
-        if state == "done" and final and not self._turn_id:
+        if state == "done" and final and not can_stamp:
             self._turn_answers.append(self._answer)
         return self._answer
 
@@ -189,6 +190,8 @@ class Transcript:
         elif method == "cancelled":
             self._turn_ended("cancelled")
         elif method == "after_turn":
+            if run_id := kwargs.get("run_id"):
+                self._turn_id = str(run_id)
             self._turn_ended(first or "completed")
         elif method in ("note", "retained_note", "warning", "error") and first:
             if _ATTACHED.match(first):
@@ -215,14 +218,16 @@ class Transcript:
         self._was_told = False
 
     def needs_turn_id(self) -> bool:
-        """Whether any settled answer from the latest turn still needs its turn ID from disk."""
-        return bool(self._turn_answers)
+        """Whether any settled answer from the latest finished turn still needs its turn ID."""
+        return not self._is_running and bool(self._turn_answers)
 
     def set_turn_id(self, turn_id: str) -> None:
-        """Attach `turn_id` to a live turn's settled answers once known."""
+        """Attach `turn_id` to a finished turn's settled answers once known."""
         if not turn_id:
             return
         self._turn_id = turn_id
+        if self._is_running:
+            return
         for row in self._turn_answers:
             if not row.get("turn"):
                 self._update(row, turn=turn_id)
@@ -239,13 +244,18 @@ class Transcript:
 
     def _settle(self, seconds: float | None = None) -> None:
         """The turn is over, so its newest answer is the one to read."""
+        self._is_running = self._was_told = False
         if self._answer is not None:
             extra = {"turn": self._turn_id} if self._turn_id else {}
             self._update(self._answer, final=True, seconds=seconds, **extra)
-            if not self._turn_id:
+            if not self._turn_id and self._answer not in self._turn_answers:
                 self._turn_answers.append(self._answer)
+        if self._turn_id:
+            for row in self._turn_answers:
+                if not row.get("turn"):
+                    self._update(row, turn=self._turn_id)
+            self._turn_answers = []
         self._turn = self._answer = None
-        self._is_running = self._was_told = False
 
     def _turn_ended(self, outcome: str, error: str = "") -> None:
         self._end_text()
@@ -272,9 +282,10 @@ class Transcript:
             row, self._streaming = self._streaming, None
             text = fields.get("markdown", "")
             if row is not None:
-                extra = {"turn": self._turn_id} if (row.get("final") and self._turn_id) else {}
+                can_stamp = row.get("final") and not self._is_running and bool(self._turn_id)
+                extra = {"turn": self._turn_id} if can_stamp else {}
                 self._update(row, text=text, state="done", **extra)
-                if row.get("final") and not self._turn_id:
+                if row.get("final") and not can_stamp and row not in self._turn_answers:
                     self._turn_answers.append(row)
             elif text.strip():
                 self._add_answer(text, "done", fields.get("phase", ""))

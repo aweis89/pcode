@@ -53,7 +53,8 @@ struct TranscriptView: View {
                 }
                 ForEach(items) { item in
                     ItemView(
-                        item: item, canFork: gateway.canFork && gateway.status == .connected,
+                        item: item,
+                        canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil,
                         open: { opened = $0 },
                         fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) })
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
@@ -222,7 +223,10 @@ struct TranscriptView: View {
             isTyping = true
         }
         .onAppear { gateway.open(session) }
-        .onDisappear { gateway.close(session) }
+        .onDisappear {
+            hasLanded = false
+            gateway.close(session)
+        }
     }
 
     private var title: String {
@@ -310,7 +314,7 @@ private struct ItemView: View {
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
                 MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
-                if row.state != "running" {
+                if row.state != "running", row.final != false {
                     AnswerActions(
                         markdown: row.text,
                         canFork: canFork && row.turn?.isEmpty == false,

@@ -899,7 +899,9 @@ class HostView:
 
     async def after_turn(self) -> None:
         self._host.turn_finished()
-        self._host.emit("after_turn", (), {})
+        session = getattr(self._host.controller.runtime, "session", None)
+        run_id = session.tree.active if session is not None else ""
+        self._host.emit("after_turn", (), {"run_id": run_id} if run_id else {})
 
     async def after_command(self, tag=None) -> None:
         self._host.push_state()
@@ -1898,7 +1900,8 @@ class SessionHost:
         session = getattr(runtime, "session", None)
         holder = (
             getattr(controller, "_saved_session", None)
-            if session is None and controller.startup_pending
+            if session is None
+            and (controller.startup_pending or controller.startup_error is not None)
             else session
         )
         return {

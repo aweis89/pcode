@@ -804,7 +804,10 @@ class _Connection:
                 error = problem
             else:
                 entry, draft = await fork_session(
-                    found, turn=turn, keep_turn=has_text, allows_startup_error=bool(model)
+                    found,
+                    turn=turn,
+                    keep_turn=has_text and not turn,
+                    allows_startup_error=bool(model),
                 )
                 identity = entry.session_id or entry.id
                 self._keeper.keep(entry)
@@ -1011,6 +1014,9 @@ class _Connection:
             transcript.load(welcome["history"])
             for method, args, kwargs in welcome["calls"]:
                 transcript.call(method, args, kwargs)
+            if transcript.needs_turn_id():
+                if turn_id := await asyncio.to_thread(self._active_turn_id, identity):
+                    transcript.set_turn_id(turn_id)
             transcript.caught_up()
             await self._send_transcript(identity, transcript)
             working, queued = (
@@ -1047,15 +1053,15 @@ class _Connection:
             writer.close()
 
     def _active_turn_id(self, identity: str) -> str:
-        """The active turn ID of `identity` from its journal, for live turns with no tools."""
-        from pcode.sessions import SessionJournal
+        """The active turn ID of `identity` from its journal, as a fallback for older hosts."""
+        from pcode.sessions import SessionError, SessionJournal
 
         found = self._index.find(identity)
         if found.info is None:
             return ""
         try:
             return SessionJournal.read(found.directory).tree.active or ""
-        except OSError:
+        except OSError, SessionError:
             return ""
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:

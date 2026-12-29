@@ -703,10 +703,14 @@ struct ModelsTests {
         #expect(ForkTarget.modelDelta(from: initial, to: initial) == ModelChoice())
         #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: "low"))
             == ModelChoice(model: "", effort: "low"))
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: ""))
+            == ModelChoice(model: "", effort: "default"))
+        #expect(ForkTarget.modelDelta(from: ModelChoice(model: "team:pair", effort: "default"),
+                                      to: ModelChoice(model: "team:pair", effort: "")) == ModelChoice())
         #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
             == ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
         #expect(ForkTarget.excerpt(from: "\n```swift\nlet x = 1\n```\n## Real summary\nMore") == "let x = 1")
-        #expect(ForkTarget.excerpt(from: "\n## Heading summary\nBody") == "Heading summary")
+        #expect(ForkTarget.excerpt(from: "\n## \n## Heading summary\nBody") == "Heading summary")
         #expect(ForkTarget.excerpt(from: "   \n") == nil)
     }
 }

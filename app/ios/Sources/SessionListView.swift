@@ -89,7 +89,7 @@ struct SessionListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: isSearching ? nil : .title)
             .navigationDestination(for: String.self) {
-                TranscriptView(session: $0) { forked in path.append(forked) }
+                TranscriptView(session: $0) { forked in path = [forked] }
             }
             .toolbar {
                 if isSearching {

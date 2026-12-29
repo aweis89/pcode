@@ -505,6 +505,8 @@ def client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> 
     drop: set[str] = set()
     if method == "turn_started":
         drop.update(("continuation", "continue_kind"))
+    if method == "after_turn":
+        drop.add("run_id")
     if not prompt_source and method in ("turn_started", "user"):
         drop.add("source")
     if drop and any(key in kwargs for key in drop):

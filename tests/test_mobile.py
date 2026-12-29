@@ -872,12 +872,131 @@ def test_finished_answers_carry_their_turn_id_and_fork_markers_show():
     assert transcript.rows[-1]["turn"] == "t3"
     assert not transcript.needs_turn_id()
 
+    # Older hosts omit run_id on after_turn, so needs_turn_id / set_turn_id still backfill.
     transcript.call("turn_started", ["fourth"], {})
     transcript.call(*event(Message("answer 4")))
     transcript.call("after_turn", [], {})
     assert transcript.needs_turn_id()
     transcript.set_turn_id("t4")
     assert transcript.rows[-1]["turn"] == "t4" and not transcript.needs_turn_id()
+
+    # Mid-turn answers (message_user / steering replies) wait for the turn to settle before
+    # receiving `turn`, so the phone never forks from an unfinished in-flight turn node.
+    transcript.call("turn_started", ["fifth"], {})
+    transcript.call(*event(ToolStarted("shell", "ls", "c2", run_id="t5")))
+    transcript.call(*event(Message("progress note", phase="to_user")))
+    assert "turn" not in transcript.rows[-1]
+    transcript.call("user", ["steering question"], {})
+    transcript.call(*event(TextDelta("mid-turn reply")))
+    transcript.call(*event(Message("mid-turn reply")))
+    assert "turn" not in transcript.rows[-1]
+    transcript.call(*event(Message("answer 5")))
+    transcript.call("after_turn", [], {"run_id": "t5"})
+    assert [row.get("turn") for row in transcript.rows[-4:] if row["kind"] == "answer"] == [
+        "t5",
+        "t5",
+        "t5",
+    ]
+
+
+def test_observe_delivers_turn_ids_for_live_and_catchup_no_tool_turns(tmp_path, host_dir):
+    saved = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+    saved.info.title = "Live"
+    saved.info.turns = 1
+    saved.info.status = "complete"
+    saved.info.updated = now()
+    saved.save_info()
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script(), saved)
+        try:
+            # First turn settled on disk; second turn buffered in `welcome["calls"]` (catch-up).
+            saved.append("turn_started", run_id="t1", prompt="first")
+            saved.append("Message", run_id="t1", markdown="first answer")
+            saved.append("turn_completed", run_id="t1")
+            host.reset_buffer()
+            host.emit("turn_started", ("second",), {"echo": True})
+            host.emit("turn_event", (Message("second answer"),), {})
+            host.emit("after_turn", (), {"run_id": "t2"})
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+                    shown_rows = (await receive(socket, "transcript"))["rows"]
+                    answers = [
+                        (row["text"], row.get("turn"))
+                        for row in shown_rows
+                        if row["kind"] == "answer"
+                    ]
+                    assert answers == [("first answer", "t1"), ("second answer", "t2")]
+
+                    # Live no-tool turn finishing while open delivers its turn ID via after_turn.
+                    host.emit("turn_started", ("third",), {"echo": True})
+                    host.emit("turn_event", (Message("third answer"),), {})
+                    host.emit("after_turn", (), {"run_id": "t3"})
+                    updated = await receive(socket, "rows")
+                    assert any(
+                        row["text"] == "third answer" and row.get("turn") == "t3"
+                        for row in updated["rows"]
+                    )
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_fork_model_recovery_partial_failure_and_unsaved_host(tmp_path, host_dir, monkeypatch):
+    saved = saved_session(tmp_path, title="Main", turns=1, status="complete", updated=now())
+    source_id = saved.info.id
+    fork_hosts: list[tuple] = []
+
+    async def spawn(folder: Path, *options: str) -> dict:
+        forked = SavedSession.create("function:script", tmp_path, tmp_path / "sessions")
+        forked.info.forked_from = source_id
+        forked.info.turns = 1
+        forked.save_info()
+        forked.fork_draft = "recovering draft"
+        host_id = f"r{len(fork_hosts):07d}"
+        fork_host = await start_host(host_id, tmp_path, Script(), forked)
+        # Simulate a failing source model during startup while `_saved_session` holds `fork_draft`.
+        orig_runtime = fork_host.controller.runtime
+        fork_host.controller.startup_error = RuntimeError("bad source model")
+        fork_host.controller._saved_session = forked
+        fork_host.controller.runtime = None
+        fork_hosts.append((fork_host, orig_runtime))
+        return {"id": host_id, "pid": os.getpid(), "log": ""}
+
+    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+
+    async def run():
+        unsaved_host = await start_host("bbbb2222", tmp_path, Script())
+        try:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket:
+                    await receive(socket, "hello")
+                    # 1. Running host with no saved session yet says so cleanly.
+                    ask_new = {"type": "fork", "session": "bbbb2222", "tag": "u1"}
+                    await socket.send(json.dumps(ask_new))
+                    assert "nothing to fork yet" in (await receive(socket, "done"))["error"]
+
+                    # 2. Forking with a replacement model when startup failed still returns
+                    #    the forked session and its handed-back `draft` even if `tune` fails.
+                    ask_tune = {
+                        "type": "fork",
+                        "session": source_id,
+                        "model": "function:missing",
+                        "tag": "u2",
+                    }
+                    await socket.send(json.dumps(ask_tune))
+                    done = await receive(socket, "done")
+                    assert done["session"] and done["error"]
+                    assert done["draft"] == "recovering draft"
+        finally:
+            await stop_host(unsaved_host)
+            for fork_host, orig_runtime in fork_hosts:
+                fork_host.controller.runtime = orig_runtime
+                await stop_host(fork_host)
+
+    asyncio.run(run())
 
 
 def test_a_phone_forks_from_an_earlier_turn_or_live_tip_while_working(

@@ -19,8 +19,10 @@ struct ForkTarget: Identifiable, Equatable {
         if selected.model != initial.model {
             return ModelChoice(model: selected.model, effort: selected.effort)
         }
-        if selected.effort != initial.effort {
-            return ModelChoice(model: "", effort: selected.effort)
+        let initialEffort = initial.effort == "default" ? "" : initial.effort
+        let selectedEffort = selected.effort == "default" ? "" : selected.effort
+        if selectedEffort != initialEffort {
+            return ModelChoice(model: "", effort: selected.effort.isEmpty ? "default" : selected.effort)
         }
         return ModelChoice()
     }
@@ -30,10 +32,13 @@ struct ForkTarget: Identifiable, Equatable {
         let line = markdown
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty && !$0.hasPrefix("```") }?
-            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        guard let line, !line.isEmpty else { return nil }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+            .map {
+                $0.replacingOccurrences(of: #"^#{1,6}(?:\s+|$)"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .first { !$0.isEmpty }
+        guard let line else { return nil }
         return line.count > limit ? String(line.prefix(limit - 1)) + "…" : line
     }
 }
@@ -105,7 +110,8 @@ struct ForkSessionView: View {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
                         .font(.footnote)
-                    } else if target.turn == nil && target.isWorking {
+                    }
+                    if target.turn == nil && target.isWorking {
                         Label(
                             "Leave the message blank to edit the running turn’s prompt, or write a follow-up.",
                             systemImage: "info.circle"
@@ -192,6 +198,8 @@ struct ForkSessionView: View {
                 if hasMessage {
                     gateway.drafts[key] = text
                     gateway.attachments[key] = files
+                } else if let draft = reply.draft, !draft.isEmpty {
+                    gateway.drafts[key] = draft
                 }
                 gateway.problems[key] = error
                 onFork(session)
