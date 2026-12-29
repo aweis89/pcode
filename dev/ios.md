@@ -142,6 +142,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language
   wait until it is clear what they are (`MarkdownBlock.parse(isStreaming:)`).
+- **Both apps use `MarkdownSettler` and `RevealQueue`** (`app/shared/Streaming`). The phone's
+  parser marks safe blank lines; a list can continue across one. `TextReveal` moves a mask over
+  newly appended prose, not the text itself. A replacement or final row shows immediately.
 - **It scrolls along only from the end.** A finished answer opens at its first line.
   When rows must go (`Transcript.trim`), old steps go before anything that was said.
 - **It observes, it does not attach.** An attached terminal marks the session

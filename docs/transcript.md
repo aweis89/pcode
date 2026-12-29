@@ -149,6 +149,8 @@ Replies reach scrollback one finished Markdown block at a time. `paced_scrollbac
 
 In Pcode.app, `typed` is the default and doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts, tables, and code inside a list or quote appear once they are complete. A drawing or a Mermaid diagram can take the model a while to write, so a "Drawing…" row holds its place.
 
+On iPhone, new words in a paragraph or list appear gradually as they arrive. Scroll up to read at your own pace, then tap **Latest** to follow again. Turn on **Reduce Motion** in iOS Accessibility settings to show updates immediately instead.
+
 ### How far behind the model it can be (Pcode.app)
 
 When a fast model gets ahead, the text and scrolling speed up, so what is ready to show is on screen within about a second. These are simulated typical and longest delays for a reader following the reply, compared with printing each token as it arrives:

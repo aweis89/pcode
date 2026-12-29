@@ -135,7 +135,7 @@ extension TranscriptRowHosting {
 /// Blur and accent-tint decorations riding a curtain reveal's soft edge. Both are sublayers of
 /// the row's layer, so the curtain mask fades them with the edge; both are removed when the
 /// reveal completes. Coordinates match the mask: y grows downward from the row's top.
-enum CurtainEdge {
+extension CurtainEdge {
     static let blurName = "pcode.curtain.blur"
     static let tintName = "pcode.curtain.tint"
 
@@ -143,12 +143,6 @@ enum CurtainEdge {
     private static let decoratedKey = "pcode.curtain.decorated"
     /// Last applied radius / tint, so unchanged params cost no per-frame layer writes.
     private static let appliedKey = "pcode.curtain.applied"
-
-    /// Soft 1.5-row (~30pt) feather matching Ghostty Smooth's curtain reveal, as a fraction of
-    /// the row. The mask's leading (fully transparent) edge sits at `progress * (1 + fraction)`.
-    static func featherFraction(rowHeight: CGFloat) -> CGFloat {
-        min(0.45, 30.0 / max(1, rowHeight))
-    }
 
     static func layers(in layer: CALayer) -> [CALayer] {
         (layer.sublayers ?? []).filter { $0.name == blurName || $0.name == tintName }
