@@ -897,7 +897,8 @@ class _Connection:
                     entry, "edit_prompt", turn, text.strip(), "queue", timeout=TUNE_SECONDS
                 )
                 if not isinstance(reply, dict) or not reply.get("ok"):
-                    return str((reply or {}).get("message") or "The prompt could not be edited.")
+                    reason = reply.get("message") if isinstance(reply, dict) else None
+                    return str(reason or "The prompt could not be edited.")
                 self._keeper.keep(entry)
             elif isinstance(text := message.get("text"), str) and text.strip():
                 # A session that failed to start takes messages only to drop them.
@@ -911,7 +912,7 @@ class _Connection:
             else:
                 return "There was nothing to send."
         except RemoteError as error:
-            if "may not be called remotely" in str(error):
+            if kind == "edit" and "may not be called remotely" in str(error):
                 return "This session started on an older pcode. Restart it on your Mac to edit."
             return str(error)
         except (HostError, StartError) as error:
@@ -1103,7 +1104,7 @@ class _Connection:
                     transcript.set_turn_id(turn_id)
             elif prompt := transcript.needs_prompt_turn_id():
                 if turn_id := await asyncio.to_thread(
-                    self._active_prompt_turn_id, identity, prompt
+                    self._active_prompt_turn_id, identity, prompt, transcript.known_turn_ids()
                 ):
                     transcript.set_prompt_turn_id(turn_id)
             transcript.caught_up()
@@ -1131,7 +1132,10 @@ class _Connection:
                 elif method == "session_changed":
                     if prompt := transcript.needs_prompt_turn_id():
                         if turn_id := await asyncio.to_thread(
-                            self._active_prompt_turn_id, identity, prompt
+                            self._active_prompt_turn_id,
+                            identity,
+                            prompt,
+                            transcript.known_turn_ids(),
                         ):
                             transcript.set_prompt_turn_id(turn_id)
                 elif transcript.call(method, args, message["kwargs"]):
@@ -1147,8 +1151,11 @@ class _Connection:
                 await asyncio.gather(flusher, return_exceptions=True)
             writer.close()
 
-    def _active_prompt_turn_id(self, identity: str, prompt: str) -> str:
-        """The active turn ID if its journaled prompt matches `prompt` (for live edits)."""
+    def _active_prompt_turn_id(
+        self, identity: str, prompt: str, known: frozenset[str] = frozenset()
+    ) -> str:
+        """The active running turn ID if its journaled prompt matches `prompt`."""
+        from pcode.aside import prompt_target
         from pcode.sessions import SessionError, SessionJournal
 
         found = self._index.find(identity)
@@ -1159,11 +1166,14 @@ class _Connection:
         except OSError, SessionError:
             return ""
         node = tree.nodes.get(tree.active) if tree.active else None
+        candidates = {prompt.strip(), prompt_target(prompt)[1].strip()}
         if (
             node is not None
+            and node.id not in known
             and node.kind == "turn"
+            and node.status == "interrupted"
             and not node.continuation
-            and node.prompt.strip() == prompt.strip()
+            and node.prompt.strip() in candidates
         ):
             return node.id
         return ""

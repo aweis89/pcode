@@ -897,5 +897,17 @@ struct ModelsTests {
         #expect(gateway.promptEdit(for: "s")?.turn == "t1")
         #expect(gateway.drafts["s"] == "revised prompt")
         #expect(gateway.problems["s"] != nil)
+
+        // Taking back a waiting outgoing message cancels an active prompt edit cleanly so the
+        // failed outgoing text merges back into the real unsent draft.
+        gateway.cancelEdit(in: "s")
+        gateway.drafts["s"] = "queued text"
+        gateway.sendDraft(to: "s")
+        let outgoing = try #require(gateway.outgoing(to: "s").first)
+        gateway.drafts["s"] = "new draft"
+        gateway.beginEdit(turn: "t1", prompt: "old prompt", in: "s")
+        gateway.edit(outgoing, to: "s")
+        #expect(gateway.promptEdit(for: "s") == nil)
+        #expect(gateway.drafts["s"] == "queued text\n\nnew draft")
     }
 }
