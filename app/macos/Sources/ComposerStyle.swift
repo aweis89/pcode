@@ -141,9 +141,7 @@ enum ComposerStyle: String, CaseIterable, Identifiable {
     /// legible against a light canvas while keeping focused state clearly distinct.
     func borderOpacity(focused: Bool, isDark: Bool = true) -> Double {
         switch self {
-        case .classic:
-            if isDark { return focused ? 0.12 : 0.04 }
-            return focused ? 0.24 : 0.13
+        case .classic: isDark ? (focused ? 0.12 : 0.04) : (focused ? 0.24 : 0.13)
         case .slim, .pill: focused ? 0.18 : 0.09
         case .studio: focused ? 0.15 : 0.08
         case .line: 0.16

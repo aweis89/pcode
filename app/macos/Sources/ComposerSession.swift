@@ -2121,8 +2121,8 @@ final class ComposerSession: ObservableObject {
         let lockFD = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
         guard lockFD >= 0 else { return false }
         defer { Darwin.close(lockFD) }
-        guard Darwin.flock(lockFD, LOCK_EX) == 0 else { return false }
-        defer { Darwin.flock(lockFD, LOCK_UN) }
+        guard flock(lockFD, LOCK_EX) == 0 else { return false }
+        defer { flock(lockFD, LOCK_UN) }
 
         guard FileManager.default.fileExists(atPath: targetURL.path),
               let existing = try? Data(contentsOf: targetURL),

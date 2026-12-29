@@ -300,10 +300,12 @@ struct DictationHoldKeyTests {
     @Test @MainActor func panelViewGrowsForToastsWithoutClipping() {
         let panel = DictationPanel()
         let dictation = Dictation()
-        let controller = NSHostingController(rootView: DictationPanelView(panel: panel, dictation: dictation))
-        let baseline = controller.sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
+        let baseline = NSHostingController(rootView: DictationPanelView(panel: panel, dictation: dictation))
+            .sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
         panel.dictationToast("Couldn't send yet: it may be busy or starting. Your text is still here.", seconds: 10)
-        let withToast = controller.sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
+        #expect(panel.toast != nil)
+        let withToast = NSHostingController(rootView: DictationPanelView(panel: panel, dictation: dictation))
+            .sizeThatFits(in: CGSize(width: DictationPanelLayout.panelWidth, height: 1000))
         #expect(withToast.height > baseline.height)
         #expect(abs(withToast.width - DictationPanelLayout.panelWidth) <= 1)
     }
