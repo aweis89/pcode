@@ -647,17 +647,22 @@ struct AgentOverviewTests {
         var opened: Set<String> = []
         let following = overview.opened.sink { opened = $0 }
         defer { following.cancel() }
-        #expect(opened == ["a"])
-        // With Threads open a row moves to that worker's thread, then closes it.
+        #expect(opened.isEmpty)
+        // Delegations always lead to cards, even from Threads.
         _ = pane.toggleAgentCard("b", in: nil)
-        #expect(overview.threadID == "b" && overview.mode == .docked && opened == ["b"])
+        #expect(overview.threadID == nil && overview.mode == .docked && opened == ["b"])
         _ = pane.toggleAgentCard("b", in: nil)
         #expect(overview.mode == .collapsed && opened.isEmpty)
-        // Following the message twice always shows the card, never toggles it away.
+        // Repeating a link scrolls back to that exchange without closing the thread.
         for _ in 0..<2 {
-            #expect(pane.showAgentThread(worker: "a", in: nil, asCard: true))
-            #expect(overview.threadID == nil && opened == ["a"] && overview.mode == .docked)
+            let previous = overview.threadScrollRequest?.nonce
+            #expect(pane.showAgentThread(worker: "a", in: nil, messageID: "tool:m"))
+            #expect(overview.threadID == "a" && opened.isEmpty && overview.mode == .docked)
+            #expect(overview.threadScrollRequest?.id == "tool:m")
+            #expect(overview.threadScrollRequest?.nonce != previous)
         }
+        overview.threadID = "b"
+        #expect(overview.threadScrollRequest == nil)
     }
 
     @Test func collapsePlainOpenAndWorkerRemovalClearStalePinsAndScrolls() {

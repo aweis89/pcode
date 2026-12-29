@@ -97,7 +97,7 @@ final class InspectorAgentsStore: ObservableObject {
     // manage_worker names a worker, not a delegation. Resolve it against the runs
     // already started at the time, even if only a later report reveals the worker ID.
     private struct Exchange {
-        let id: String
+        var id: String
         let agentID: String?
         let workerID: String?
         let sequence: Int
@@ -753,7 +753,12 @@ final class InspectorAgentsStore: ObservableObject {
 
     private func recordQuestion(_ text: String, agentID: String, id: String) {
         // WorkerStatus echoes ask_parent. Either can arrive first or be absent.
-        guard openQuestions[agentID] != text else { return }
+        if openQuestions[agentID] == text {
+            // When status arrived first, give the echo its stable transcript link.
+            if id.hasPrefix("tool:"), let index = exchanges.lastIndex(where: { $0.agentID == agentID && $0.author == "Worker" }),
+               exchanges[index].id.hasPrefix("status:") { exchanges[index].id = id }
+            return
+        }
         openQuestions[agentID] = text
         exchanges.append(Exchange(id: id, agentID: agentID, workerID: nil, sequence: sequence,
                                   author: "Worker", text: text))

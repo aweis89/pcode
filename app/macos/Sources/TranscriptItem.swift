@@ -129,6 +129,13 @@ struct TranscriptItem: Identifiable, Equatable {
         var arrivals: [Int: [Self]] = [:]
         var pending: [Self] = []
         var pendingReports: [Self] = []
+        // Consecutive exchanges read as one list, with normal spacing after the last.
+        func appendExchange(_ row: Self) {
+            if let last = output.last, last.kind == .prompt, last.hasWorkerPrompt {
+                output[output.count - 1] = last.withSpacingAfter(2)
+            }
+            output.append(row)
+        }
         for (index, item) in items.enumerated() {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
@@ -144,14 +151,12 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             for row in arrivals.removeValue(forKey: index) ?? [] {
                 if row.promptSource == "worker" { pendingReports.append(row) }
-                else if row.promptSource == "worker_message" { output.append(row) }
+                else if row.promptSource == "worker_message" { appendExchange(row) }
                 else { pending.append(row) }
             }
             if index + 1 == items.count || items[index + 1].depth == 0 {
-                output.append(contentsOf: pending)
-                // Several reports read as one list.
-                output.append(contentsOf: pendingReports.dropLast().map { $0.withSpacingAfter(2) })
-                output.append(contentsOf: pendingReports.suffix(1))
+                pending.forEach(appendExchange)
+                pendingReports.forEach(appendExchange)
                 pending.removeAll(keepingCapacity: true)
                 pendingReports.removeAll(keepingCapacity: true)
             }

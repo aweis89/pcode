@@ -36,7 +36,7 @@ struct TranscriptEventCard {
     var nonZeroExits = 0
 
     var isRelay: Bool {
-        source == "side" || source == "conductor" || source == "worker_message" || source == "worker_question"
+        source == "side" || source == "conductor"
     }
 
     init?(source rawSource: String, text: String) {
@@ -113,15 +113,14 @@ struct TranscriptEventCard {
         case "worker", "worker_message", "worker_question":
             target = first
             let question = source == "worker_question"
-            quiet = source == "worker"
+            let report = source == "worker"
             let body = lines.dropFirst().first ?? ""
-            preview = quiet ? Self.reportPreview(body) : String(body.prefix { !$0.isNewline })
-            neutral = quiet
-            expanded = !quiet
-            title = quiet ? "Agent report" : Self.workerTitle(source, "agent \(target)")
-            symbol = question ? "arrow.left" : quiet ? "doc.text" : "arrow.right"
-            if !quiet { role = .sideThread }
-            action = quiet ? "View report" : "Open agent card"
+            preview = report ? Self.reportPreview(body) : String(body.drop(while: { $0.isWhitespace }).prefix { !$0.isNewline })
+            neutral = true
+            expanded = false
+            title = report ? "Agent report" : Self.workerTitle(source, "Agent")
+            symbol = question || report ? "arrow.left" : "arrow.right"
+            action = "Open thread"
         case "event_group":
             title = text
             symbol = "square.stack"
@@ -135,12 +134,12 @@ struct TranscriptEventCard {
     }
 
     static func workerTitle(_ source: String, _ name: String) -> String {
-        source == "worker_question" ? "Question from \(name)" : "To \(name)"
+        source == "worker_question" ? "Question from \(name)" : name
     }
 
-    /// A report is one quiet line that opens the worker's thread; it only unfolds in place where
+    /// A worker exchange is one quiet line that opens the worker's thread; it only unfolds in place where
     /// there is no thread to open, or for a search match inside it.
-    var isReportLine: Bool { source == "worker" && !expanded }
+    var isThreadLine: Bool { !expanded && (source == "worker" || source == "worker_message" || source == "worker_question") }
 
     /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.
     mutating func nameReporter(_ name: String) {

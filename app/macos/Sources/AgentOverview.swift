@@ -27,7 +27,10 @@ final class AgentOverviewState: ObservableObject {
     @Published private(set) var picked: [String]?
     /// One-shot scroll target so opening or unfolding a worker brings its card into view.
     @Published private(set) var scrollRequest: OverviewScrollTarget<String>?
-    @Published var threadID: String?
+    @Published var threadID: String? {
+        didSet { if oldValue != threadID { threadScrollRequest = nil } }
+    }
+    @Published private(set) var threadScrollRequest: OverviewScrollTarget<String>?
     /// When false (the default), docking the tray hides the main composer card so more of
     /// the transcript stays visible above; the toolbar button toggles it back in place.
     @Published var composerVisibleWhileDocked = false
@@ -124,31 +127,30 @@ final class AgentOverviewState: ObservableObject {
 
     /// Whether a click on this worker's row closes it (`opened`).
     func isOpened(_ id: String) -> Bool {
-        isOnScreen && (threadID.map { $0 == id } ?? picked?.contains(id) ?? false)
+        isOnScreen && threadID == nil && picked?.contains(id) == true
     }
 
     /// A click on the worker's row in the transcript: its card joins the ones already open, or
-    /// leaves them. Over the whole team the click only brings the worker up, and in Threads it
-    /// moves to that worker's thread or closes the one being read.
+    /// leaves them. From Threads, return to cards even for the worker being read.
     func toggle(_ id: String) {
-        if isOpened(id) { return threadID == nil ? close(id) : collapse() }
+        if threadID != nil { return openCard(id) }
+        if isOpened(id) { return close(id) }
         let shows = isOnScreen
         let showsTeam = shows && picked == nil
         if !showsTeam {
             let kept = mode == .docked || mode == .expanded ? picked ?? [] : []
             picked = kept.filter { $0 != id } + [id]
-            if !shows { threadID = nil }
         }
         open(callID: id, unfoldFinished: true)
     }
 
-    /// The workers a click opened that are on show: the thread being read, or the picked cards.
+    /// Only highlight delegation rows whose cards a click would close.
     /// A click on one of their rows closes it.
     var opened: AnyPublisher<Set<String>, Never> {
         Publishers.CombineLatest3($mode, $picked, $threadID)
             .map { mode, picked, threadID in
-                guard mode == .docked || mode == .expanded else { return [] }
-                return Set(threadID.map { [$0] } ?? picked ?? [])
+                guard threadID == nil, mode == .docked || mode == .expanded else { return [] }
+                return Set(picked ?? [])
             }
             .removeDuplicates()
             .eraseToAnyPublisher()
@@ -163,7 +165,7 @@ final class AgentOverviewState: ObservableObject {
         if scrollRequest?.id == id { scrollRequest = nil }
     }
 
-    /// Following a message is navigation, not a toggle. Keep other picked cards open.
+    /// Return from a conversation to its card alongside any previously picked cards.
     func openCard(_ id: String) {
         threadID = nil
         let kept = isOnScreen ? picked ?? [] : []
@@ -172,9 +174,10 @@ final class AgentOverviewState: ObservableObject {
     }
 
     /// Show one worker's conversation: its brief, questions, replies and reports.
-    func openThread(_ id: String) {
+    func openThread(_ id: String, messageID: String? = nil) {
         threadID = id
         open(callID: id)
+        threadScrollRequest = messageID.map { OverviewScrollTarget(id: $0) }
     }
 
     /// The whole team, or one of its workers. The picked cards stay if they include it.
@@ -456,7 +459,7 @@ struct AgentOverviewSplit<Conversation: View>: View {
                 .accessibilityHidden(state.threadID != nil)
                 .overlay {
                     if let selected = state.threadID {
-                        AgentThreads(store: store, selected: selected, actions: actions,
+                        AgentThreads(store: store, selected: selected, scrollRequest: state.threadScrollRequest, actions: actions,
                                           theme: theme, sessionDirectory: pane.filesStore.sessionDirectory,
                                           showTranscript: { pane.showActiveAgent($0) })
                     }

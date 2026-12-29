@@ -70,12 +70,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     let eventAction = NSButton(title: "", target: nil, action: nil)
     private let eventIcon = NSImageView()
     private var eventTint: NSColor?
-    /// This is a worker's report on one line: a click anywhere on it opens the worker's thread.
-    private var lastIsReportLink = false
+    /// A worker exchange on one line: a click anywhere on it opens the worker's thread.
+    private(set) var isThreadLink = false
+    let threadLabel = NSTextField(labelWithString: "")
+    private let threadHint = NSTextField(labelWithString: "")
+    private var threadTitleLength = 0
     private var toggleEvent: (() -> Void)?
     private var openEvent: (() -> Void)?
 
-    @objc private func discloseEvent() { lastIsReportLink ? openEvent?() : toggleEvent?() }
+    @objc private func discloseEvent() { isThreadLink ? openEvent?() : toggleEvent?() }
     @objc private func visitEvent() { openEvent?() }
 
     // Hover action bar (`Edit`, `Copy`, `⋯`)
@@ -168,6 +171,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         addSubview(lineCards)
         eventIcon.isHidden = true
         addSubview(eventIcon)
+        for field in [threadLabel, threadHint] {
+            field.isHidden = true
+            field.setAccessibilityElement(false)
+            field.maximumNumberOfLines = 1
+            field.lineBreakMode = .byTruncatingTail
+            addSubview(field)
+        }
         for button in [eventDisclosure, eventAction] {
             button.isBordered = false
             button.isHidden = true
@@ -268,7 +278,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             hoveredButton = nil
         }
         applyActionAppearance()
-        if lastIsReportLink { applyLayerColors() }
+        if isThreadLink {
+            applyLayerColors()
+            updateThreadLink()
+        }
     }
 
     func resetForTranscriptReuse() {
@@ -427,7 +440,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         toggleEvent = onToggleEvent
         openEvent = onOpenEvent
         eventTint = event.flatMap { $0.neutral ? nil : $0.role.map(theme.palette.color) ?? theme.accent }
-        lastIsReportLink = event?.isReportLine == true && onOpenEvent != nil
+        isThreadLink = event?.isThreadLine == true && onOpenEvent != nil
+        threadLabel.isHidden = !isThreadLink
+        threadHint.isHidden = !isThreadLink
         eventDisclosure.isHidden = event == nil
         eventDisclosure.alignment = .left
         eventAction.isHidden = true
@@ -663,24 +678,20 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             contentMinX = columnX
             contentMaxX = columnX + textWidth
 
-        case .bar where lastIsReportLink:
+        case .bar where isThreadLink:
             clearHeaderAndQuotes()
             let card = event!
             promptHeight = ToolRowHeader.height
             textView.isHidden = true
             accentBar.isHidden = true
             // The icon, the words and the highlight keep the edges of the sub-agent rows above.
-            let right = max(ToolRowHeader.textX, width - ToolRowHeader.trailingInset - ToolRowHeader.controlsWidth(count: 1))
+            let right = max(ToolRowHeader.textX, width - ToolRowHeader.trailingInset)
             surfaceRect = CGRect(
                 x: ToolRowHeader.hugMinX, y: 0, width: right - ToolRowHeader.hugMinX, height: promptHeight)
-            let typography = Typography.shared.snapshot
             let font = ToolRowHeader.labelFont(typography)
-            // The button is the whole highlight, icon included; its title starts past the icon.
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.firstLineHeadIndent = ToolRowHeader.textX - surfaceRect.minX
-            paragraph.lineBreakMode = .byTruncatingTail
+            threadTitleLength = card.title.utf16.count
             let label = NSMutableAttributedString(string: card.title, attributes: [
-                .font: font, .foregroundColor: ToolRowHeader.primaryColor(theme)])
+                .font: font, .foregroundColor: theme.palette.color(.sideThread)])
             let detail = [card.target, card.preview].filter { !$0.isEmpty }.joined(separator: " · ")
             if !detail.isEmpty {
                 label.append(NSAttributedString(string: " · ", attributes: [
@@ -688,17 +699,19 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 label.append(NSAttributedString(string: detail, attributes: [
                     .font: font, .foregroundColor: ToolRowHeader.secondaryColor(theme)]))
             }
-            label.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: label.length))
+            threadLabel.attributedStringValue = label
             eventIcon.isHidden = false
             eventIcon.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
             eventIcon.contentTintColor = ToolRowHeader.secondaryColor(theme)
             eventIcon.frame = ToolRowHeader.glyphFrame(headerHeight: promptHeight, typography: typography)
-            eventDisclosure.attributedTitle = label
+            // One transparent button spans the icon, truncated preview and navigation cue.
+            eventDisclosure.title = ""
             eventDisclosure.image = nil
-            eventDisclosure.toolTip = "Open this sub-agent's thread"
-            eventDisclosure.setAccessibilityLabel("\(card.title), open thread")
+            eventDisclosure.toolTip = "Open thread"
+            eventDisclosure.setAccessibilityLabel("\(label.string), open thread")
             eventDisclosure.frame = surfaceRect
+            updateThreadLink()
             contentMaxX = right
         case .bar where event != nil:
             clearHeaderAndQuotes()
@@ -779,6 +792,25 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         applyActionAppearance()
         updateTrackingAreas()
         return totalHeight
+    }
+
+    private func updateThreadLink() {
+        guard let theme = lastTheme else { return }
+        let rect = eventDisclosure.frame
+        let accent = theme.palette.color(.sideThread)
+        let label = NSMutableAttributedString(attributedString: threadLabel.attributedStringValue)
+        label.addAttribute(.underlineStyle, value: isRowHovered ? NSUnderlineStyle.single.rawValue : 0,
+                           range: NSRange(location: 0, length: threadTitleLength))
+        threadLabel.attributedStringValue = label
+        threadHint.stringValue = isRowHovered && rect.width > 260 ? "Open thread  ›" : "›"
+        threadHint.font = .systemFont(ofSize: 12, weight: .medium)
+        threadHint.textColor = isRowHovered ? accent : ToolRowHeader.secondaryColor(theme)
+        let hint = threadHint.intrinsicContentSize
+        threadHint.frame = CGRect(x: rect.maxX - hint.width - 4, y: floor(rect.midY - hint.height / 2),
+                                  width: hint.width, height: hint.height)
+        let height = threadLabel.intrinsicContentSize.height
+        threadLabel.frame = CGRect(x: ToolRowHeader.textX, y: floor(rect.midY - height / 2),
+                                   width: max(0, threadHint.frame.minX - ToolRowHeader.textX - 6), height: height)
     }
 
     /// Keep the source link and the fold target separate even in a narrow split.
@@ -1120,7 +1152,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
-            case .bar where lastIsReportLink:
+            case .bar where isThreadLink:
                 surfaceLayer.backgroundColor = isRowHovered ? ToolRowHeader.hoverColor(theme).cgColor : nil
                 surfaceLayer.cornerRadius = ToolRowHeader.hugCornerRadius
                 surfaceLayer.borderWidth = 0

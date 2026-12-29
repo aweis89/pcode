@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentThreads: View {
     @ObservedObject var store: InspectorAgentsStore
     let selected: String
+    var scrollRequest: OverviewScrollTarget<String>? = nil
     let actions: InspectorActions
     let theme: TranscriptTheme
     let sessionDirectory: String?
@@ -121,9 +122,16 @@ struct AgentThreads: View {
                     }
                     .padding(14)
                 }
+                .onChange(of: scrollRequest?.nonce, initial: true) { _, _ in
+                    guard let target = scrollRequest?.id, messages.contains(where: { $0.id == target }) else { return }
+                    pendingMessage = target == messages.last?.id ? nil : messages.last?.id
+                    if pendingMessage == nil { store.overview.readThrough[current.id] = target }
+                    proxy.scrollTo(target, anchor: .top)
+                }
                 .onChange(of: messages.last?.id, initial: true) { old, id in
                     guard let id else { return }
                     if old == id {
+                        if let target = scrollRequest?.id, messages.contains(where: { $0.id == target }) { return }
                         pendingMessage = nil
                         store.overview.readThrough[current.id] = id
                         proxy.scrollTo(id, anchor: .top)
