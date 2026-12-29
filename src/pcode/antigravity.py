@@ -342,6 +342,15 @@ def remember_model_names(names: list[str], system: str = SYSTEM, *, listed: bool
         _write_json(path, stored)
 
 
+def forget_listing(system: str = SYSTEM) -> None:
+    """Have the CLI asked for its models again, keeping the ones known until then."""
+    path = models_cache(system)
+    with _locked(path):
+        stored = _read_json(path, dict)
+        if stored.pop("listed_at", None):
+            _write_json(path, stored)
+
+
 def _remember_thought_levels(
     model_name: str,
     levels: tuple[str, ...],

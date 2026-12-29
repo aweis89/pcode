@@ -12,7 +12,6 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
 
 PROVIDERS = ("antigravity", "grok")
 FETCH_TIMEOUT = 10.0
@@ -82,13 +81,20 @@ def refresh(providers: Iterable[str], *, force: bool = False) -> None:
     without asking a signed-out CLI every time.
     `force` asks regardless, for a sign-in that may have changed the account.
     """
-    if asked := [provider for provider in PROVIDERS if provider in providers]:
-        with ThreadPoolExecutor(len(asked)) as pool:
-            list(pool.map(lambda provider: _refresh(provider, force), asked))
+    # Daemon threads, unlike an executor's: quitting pcode must not wait for a slow CLI.
+    asked = [
+        threading.Thread(target=_refresh, args=(provider, force), daemon=True)
+        for provider in PROVIDERS
+        if provider in providers
+    ]
+    for thread in asked:
+        thread.start()
+    for thread in asked:
+        thread.join()
 
 
 def _refresh(provider: str, force: bool) -> None:
-    from pcode.antigravity import models_listed_at, remember_model_names
+    from pcode.antigravity import forget_listing, models_listed_at, remember_model_names
 
     with _locks[provider]:
         if not force and (
@@ -100,3 +106,5 @@ def _refresh(provider: str, force: bool) -> None:
         _retry_at[provider] = time.monotonic() + RETRY_SECONDS
         if names:
             remember_model_names(names, provider, listed=True)
+        elif force:
+            forget_listing(provider)  # It may be another account's.

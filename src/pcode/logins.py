@@ -533,8 +533,6 @@ class Logins:
             self.view.note(
                 "Signed in to Antigravity. Next turn uses the new login; pcode stores nothing."
             )
-            await self._relist_models("antigravity")
-            return True
         except asyncio.CancelledError:
             self.view.flash("Antigravity sign-in cancelled.")
             raise
@@ -544,6 +542,8 @@ class Logins:
         except Exception:
             self.view.error("Antigravity sign-in failed. No credential details were logged.")
             return False
+        await self._relist_models("antigravity")
+        return True
 
     async def login_grok(self, cancel: str = "Ctrl+C cancels") -> bool:
         """Run Grok Build's own sign-in for `grok:` models."""

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -4982,6 +4983,27 @@ def test_a_signed_out_cli_keeps_the_models_known(fake_agy, lists_models, monkeyp
     monkeypatch.setenv("FAKE_AGY_SIGNED_OUT", "1")
     account_models.refresh({"antigravity"})
     assert cached_models() == ("fake-neon",)
+
+
+def test_a_sign_in_whose_listing_fails_is_followed_by_another(fake_agy, lists_models, monkeypatch):
+    account_models.refresh({"antigravity"})
+    monkeypatch.setattr(account_models, "fetch", lambda provider: [])
+    account_models.refresh({"antigravity"}, force=True)
+    assert cached_models() == OFFERED
+    assert antigravity.models_listed_at() == 0
+
+
+def test_a_slow_listing_does_not_hold_up_quitting(tmp_path):
+    code = (
+        "import threading, time\n"
+        "from pcode import account_models, antigravity\n"
+        "asked = threading.Event()\n"
+        "account_models.fetch = lambda provider: asked.set() or time.sleep(60)\n"
+        "ask = lambda: account_models.refresh({'antigravity'})\n"
+        "threading.Thread(target=ask, daemon=True).start()\n"
+        "assert asked.wait(20)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=40)
 
 
 def test_a_list_a_session_contradicts_is_asked_for_again(fake_agy, lists_models, monkeypatch):
