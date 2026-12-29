@@ -358,7 +358,7 @@ private final class ChartHost: NSView, FigureContent {
         if let ask {
             menu.addItem(BlockMenuItem("Add to Message") {
                 let name = spec.title.isEmpty ? "the chart" : "the chart “\(spec.title)”"
-                ComposerQuote(text: "\(name)\n\(spec.csvWithUnits)", origin: .reply).map(ask)
+                ComposerQuote(text: "\(name)\n\(spec.csvWithUnits)\(spec.markLines)", origin: .reply).map(ask)
             })
         }
         menu.addItem(BlockMenuItem("Copy Chart") { ChartPicture.copy(spec, theme: theme) })

@@ -1,5 +1,10 @@
 import Charts
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// The colours a chart takes from the app it is in.
 struct ChartStyle {
@@ -55,9 +60,12 @@ private struct ChartDrawing: View {
     private func size(_ points: CGFloat) -> CGFloat { points * min(max(textScale, 1), 1.35) }
 
     var body: some View {
+        // Placed once: pointing at the chart draws it again.
+        let flags = flags
         VStack(alignment: .leading, spacing: liesDown ? 14 : 10) {
-            header
-            chart
+            header(unplaced(flags))
+            chart(flags)
+                .padding(.top, marksHeight(flags))
                 .chartLegend(.hidden)
                 .chartForegroundStyleScale(domain: spec.series.map(\.name), range: colors)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,12 +76,15 @@ private struct ChartDrawing: View {
 
     // MARK: Heading and legend
 
-    @ViewBuilder private var header: some View {
+    @ViewBuilder private func header(_ unplaced: [ChartSpec.Mark]) -> some View {
         // Heights are reserved, so pointing at a bar moves nothing.
         if !isPhone {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // In a narrow pane the values pointed at need the whole line.
-                if hovered == nil || room.width > 560 { heading }
+                if hovered == nil || room.width > 560 {
+                    heading
+                    names(of: unplaced)
+                }
                 Spacer(minLength: 12)
                 legend
             }
@@ -85,9 +96,15 @@ private struct ChartDrawing: View {
                 if !spec.heading.isEmpty || !spec.unit.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 6) { heading }
                 }
-                ScrollView(.horizontal) { legend }
-                    .scrollIndicators(.hidden)
-                    .frame(height: size(isLarge ? 20 : 16))
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        // Empty, it would still push the names along.
+                        if spec.series.count > 1 || hovered != nil { legend }
+                        names(of: unplaced)
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: size(isLarge ? 20 : 16))
             }
             // Beside the button in the corner.
             .padding(.trailing, isLarge ? 0 : 32)
@@ -100,9 +117,17 @@ private struct ChartDrawing: View {
                 .font(.system(size: size(isLarge ? 17 : 13), weight: .semibold))
                 .foregroundStyle(foreground)
                 .lineLimit(1)
+                .layoutPriority(2)
         }
         if !spec.unit.isEmpty {
-            Text(spec.unit).font(small).foregroundStyle(secondary)
+            Text(spec.unit).font(small).foregroundStyle(secondary).lineLimit(1).layoutPriority(1)
+        }
+    }
+
+    @ViewBuilder private func names(of unplaced: [ChartSpec.Mark]) -> some View {
+        if !unplaced.isEmpty {
+            Text(unplaced.map { "\($0.at): \($0.text)" }.joined(separator: " · "))
+                .font(small).foregroundStyle(secondary).lineLimit(1)
         }
     }
 
@@ -195,6 +220,10 @@ private struct ChartDrawing: View {
     private var liesDown: Bool {
         let length = spec.labels.reduce(0) { $0 + $1.count + 3 } * 7
         let row = max(size(isLarge ? 16 : 14), CGFloat(spec.series.count) * 6)
+        // A mark needs time to run along the bottom. Short labels, such as dates, may skip a few.
+        if spec.marks.contains(where: { spec.labels.contains($0.at) }), spec.labels.allSatisfy({ $0.count <= 10 }) {
+            return false
+        }
         return spec.shape == .bar && CGFloat(length) > bottomRoom
             && CGFloat(spec.labels.count) * row <= rowsHeight
     }
@@ -223,7 +252,7 @@ private struct ChartDrawing: View {
             ? bars * size(isLarge ? 13 : 11) <= rowsHeight : bars * size(isLarge ? 42 : 36) <= bottomRoom
     }
 
-    @ViewBuilder private var chart: some View {
+    @ViewBuilder private func chart(_ flags: [Flag]) -> some View {
         if liesDown {
             Chart(points) { point in
                 BarMark(x: .value(spec.unit, point.value), y: .value(spec.axis, point.label))
@@ -253,6 +282,7 @@ private struct ChartDrawing: View {
             .chartXAxis { labelAxis }
             .chartYAxis { valueAxis }
             .chartOverlay { proxy in
+                marks(flags, proxy)
                 pointer { proxy.value(atX: $0.x, as: String.self) }
             }
         } else if let positions {
@@ -265,6 +295,7 @@ private struct ChartDrawing: View {
             .chartXAxis { AxisMarks { AxisValueLabel().font(small).foregroundStyle(secondary) } }
             .chartYAxis { valueAxis }
             .chartOverlay { proxy in
+                marks(flags, proxy)
                 pointer { point in
                     proxy.value(atX: point.x, as: Double.self).flatMap { x in
                         spec.labels.min { abs((place[$0] ?? 0) - x) < abs((place[$1] ?? 0) - x) }
@@ -280,6 +311,7 @@ private struct ChartDrawing: View {
             .chartXAxis { labelAxis }
             .chartYAxis { valueAxis }
             .chartOverlay { proxy in
+                marks(flags, proxy)
                 pointer { proxy.value(atX: $0.x, as: String.self) }
             }
         }
@@ -305,6 +337,125 @@ private struct ChartDrawing: View {
         Text(point.value.formatted(.number.precision(.significantDigits(1...4))))
             .font(.system(size: size(isLarge ? 12 : 10), weight: .medium).monospacedDigit())
             .foregroundStyle(secondary)
+    }
+
+    // MARK: What happened when
+
+    /// A mark's name above the plot, over its line.
+    private struct Flag: Identifiable {
+        let id: Int
+        let mark: ChartSpec.Mark
+        let width: CGFloat
+        /// 0 is nearest the plot. Names that would overlap go higher.
+        let row: Int
+    }
+
+    private static let mostFlagRows = 3
+    private var flagHeight: CGFloat { size(isLarge ? 17 : 14) }
+
+    /// How far along the bottom a mark goes, 0 to 1; nil when it is at none of the labels.
+    private func share(of mark: ChartSpec.Mark, among positions: [Double]?) -> Double? {
+        // Down the left, the labels are names of things, and nothing happens between them.
+        guard !liesDown else { return nil }
+        if let positions {
+            guard let at = ChartSpec.number(mark.at), let first = positions.min(), let last = positions.max(),
+                  first < last, first...last ~= at else { return nil }
+            return (at - first) / (last - first)
+        }
+        return spec.labels.firstIndex(of: mark.at).map { index in
+            (Double(index) + (spec.shape == .bar ? 0 : 0.5)) / Double(spec.labels.count)
+        }
+    }
+
+    private var flags: [Flag] {
+        var rowEnds: [CGFloat] = []
+        guard !spec.marks.isEmpty else { return [] }
+        let positions = positions
+        let placed = spec.marks.enumerated().compactMap { index, mark in
+            share(of: mark, among: positions).map { (index, mark, $0) }
+        }
+        return placed.sorted { $0.2 < $1.2 }.compactMap { index, mark, share in
+            let width = min(flagWidth(mark.text), bottomRoom / 2)
+            let start = flagStart(at: share * bottomRoom, width: width, in: bottomRoom)
+            // The plot's real width differs a little from this one.
+            let row = rowEnds.firstIndex { $0 + 6 <= start } ?? rowEnds.count
+            guard row < Self.mostFlagRows else { return nil }
+            if row == rowEnds.count { rowEnds.append(0) }
+            rowEnds[row] = start + width
+            return Flag(id: index, mark: mark, width: width, row: row)
+        }
+    }
+
+    /// As wide as `marks` draws it.
+    private func flagWidth(_ text: String) -> CGFloat {
+        #if os(macOS)
+        let font = NSFont.systemFont(ofSize: size(isLarge ? 13 : 11), weight: .medium)
+        #else
+        let font = UIFont.systemFont(ofSize: size(isLarge ? 13 : 11), weight: .medium)
+        #endif
+        return (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + 4
+    }
+
+    /// Over its line, but inside the plot.
+    private func flagStart(at x: CGFloat, width: CGFloat, in whole: CGFloat) -> CGFloat {
+        min(max(0, x - width / 2), max(0, whole - width))
+    }
+
+    /// Kept above the plot for the marks' names, whose number is known before anything is drawn.
+    private func marksHeight(_ flags: [Flag]) -> CGFloat {
+        flags.map(\.row).max().map { CGFloat($0 + 1) * flagHeight + 2 } ?? 0
+    }
+
+    /// Marks there is no place for are named beside the heading instead of lost.
+    private func unplaced(_ flags: [Flag]) -> [ChartSpec.Mark] {
+        let placed = Set(flags.map(\.id))
+        return spec.marks.enumerated().filter { !placed.contains($0.offset) }.map(\.element)
+    }
+
+    private func marks(_ flags: [Flag], _ proxy: ChartProxy) -> some View {
+        GeometryReader { place in
+            if let plot = proxy.plotFrame.map({ place[$0] }) {
+                let placed = flags.compactMap { flag in
+                    x(of: flag.mark, in: proxy).map { x in
+                        (flag: flag, x: plot.minX + x, box: CGRect(
+                            x: plot.minX + flagStart(at: x, width: flag.width, in: plot.width),
+                            y: plot.minY - 2 - CGFloat(flag.row + 1) * flagHeight, width: flag.width, height: flagHeight))
+                    }
+                }
+                Path { path in
+                    for (flag, x, box) in placed {
+                        // It passes behind the names below its own, not through them.
+                        var top = box.maxY
+                        let crossed = placed.filter { $0.flag.row < flag.row && $0.box.minX - 1 <= x && x <= $0.box.maxX + 1 }
+                        for other in crossed.sorted(by: { $0.flag.row > $1.flag.row }) {
+                            if other.box.minY > top {
+                                path.move(to: CGPoint(x: x, y: top))
+                                path.addLine(to: CGPoint(x: x, y: other.box.minY))
+                            }
+                            top = other.box.maxY
+                        }
+                        path.move(to: CGPoint(x: x, y: top))
+                        path.addLine(to: CGPoint(x: x, y: plot.maxY))
+                    }
+                }
+                .stroke(foreground.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                ForEach(placed, id: \.flag.id) { flag, _, box in
+                    Text(flag.mark.text).font(small.weight(.medium)).foregroundStyle(foreground).lineLimit(1)
+                        .frame(width: box.width, height: box.height)
+                        .position(x: box.midX, y: box.midY)
+                }
+            }
+        }
+        // The chart's own label says them.
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    /// Where a mark's line goes: through a line's point, and just before a bar.
+    private func x(of mark: ChartSpec.Mark, in proxy: ChartProxy) -> CGFloat? {
+        if positions != nil { return ChartSpec.number(mark.at).flatMap { proxy.position(forX: $0) } }
+        guard spec.shape == .bar else { return proxy.position(forX: mark.at) }
+        return proxy.positionRange(forX: mark.at)?.lowerBound
     }
 
     // MARK: Axes

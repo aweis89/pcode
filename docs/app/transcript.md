@@ -135,7 +135,7 @@ The agent picks the view that suits the change, or else Pcode picks from the cou
 
 Click a comparison for the large view, where pictures zoom and scroll together. Use `←` and `→` (or number keys `1`–`9` for multi-image slideshows) to flip or step between them in one frame, which makes small shifts easy to spot.
 
-When a session includes images, comparisons, drawings, or other attachments, a paperclip badge beside the session title opens all of them in the same slideshow viewer with a filmstrip, auto-play, and a button to jump back to the message where each appeared.
+When a session includes images, comparisons, drawings, or other attachments, a picture button with their count, next to the session's changes in the title bar, opens all of them in the same slideshow viewer with a filmstrip, auto-play, and a button to jump back to the message where each appeared.
 
 When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
 
@@ -147,7 +147,7 @@ They play without sound. **Open large view** is with the buttons over the pictur
 
 ### Charts
 
-Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
+Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 

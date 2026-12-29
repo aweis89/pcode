@@ -87,9 +87,11 @@ The line counts, then the pull request's or merge's status, are one item in the 
 - **Nothing in the card changes the branch while a session is working in that checkout**, and nothing is stashed, forced or reset. The stash is shared by all worktrees, so a stash here could be popped by another session.
 - **Clicking it** opens the details: the pull request, changed files, tracked work, Review, Refresh and Open PR.
 - **Pull requests the session created** add a grey pull request mark, with a count for several, whatever the status is about; the details list them, in any repository. pcode finds them in its finished shell commands (`src/pcode/session_prs.py`), not by asking GitHub, so a new one appears within seconds. A link in the output proves nothing by itself: the command must be one that creates a pull request. `2>&1 | tail -1` can hide that the branch already had one, so such a link is dropped if GitHub says it is older than the command. GitHub is asked from the session's own trusted project, never from a checkout of the other repository; otherwise the link shows without a status. They never feed the merge state: one merged elsewhere says nothing about these changes.
+- **It has a chevron and an outline**, since a flat grey capsule read as a status badge and hid that the details open from it.
+- **The attachments sit right after it** in the same shape (`SessionOutputPill`): both are what came out of the session, while its name is only a name. They stay two buttons because they open different things: a card, and the full-window slideshow. The icon is a picture, not a paperclip, because most of them are the agent's own screenshots and drawings.
 - **In a session split** each column's name carries its own.
 - **In Peek** it leads the header, so the card doesn't list changes again. A closed session shows its pull requests, its tracked work and the changes pcode recorded, but not its edit events, which aren't loaded.
-- **Where it is tight** the project's name shortens first, then the status drops its words. The counts and the mark stay.
+- **Where it is tight** the names before it shorten first, then the status drops its words, so the project and branch don't vanish for them. The counts, the mark and the attachments stay. A split's columns and Peek do the same below a set width.
 
 What a work type adds to the result is what its agent reports on the work item. A `WORK.md` is prose and declares no schema, so "work type specifics" are the item's phase, summary, next step and attachments, written as that brief asks.
 
