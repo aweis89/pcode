@@ -5,6 +5,8 @@ struct SessionListView: View {
     @Environment(ServerStore.self) private var store
     @State private var path: [String] = []
     @State private var search = ""
+    @State private var isSearching = false
+    @FocusState private var searchFocused: Bool
     @State private var isStarting = false
 
     var body: some View {
@@ -23,9 +25,8 @@ struct SessionListView: View {
                     }
                 }
             }
-            .searchable(
-                text: $search, placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "Title or project")
+            .contentMargins(.top, 12, for: .scrollContent)
+            .scrollDismissesKeyboard(.immediately)
             .overlay {
                 if gateway.sessions.isEmpty {
                     switch gateway.status {
@@ -46,13 +47,37 @@ struct SessionListView: View {
             // Only the back button and VoiceOver need the title: this is the app's first page.
             .navigationTitle("Sessions")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(removing: .title)
+            .toolbar(removing: isSearching ? nil : .title)
             .navigationDestination(for: String.self) { TranscriptView(session: $0) }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { computers }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
-                        .disabled(gateway.status != .connected || gateway.projects.isEmpty)
+                if isSearching {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Title or project", text: $search)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.search)
+                                .focused($searchFocused)
+                                .onAppear { searchFocused = true }
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(.quaternary, in: Capsule())
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close Search", systemImage: "xmark") {
+                            search = ""
+                            isSearching = false
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarLeading) { computers }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Search", systemImage: "magnifyingglass") { isSearching = true }
+                        Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
+                            .disabled(gateway.status != .connected || gateway.projects.isEmpty)
+                    }
                 }
             }
             .sheet(isPresented: $isStarting) {
@@ -95,8 +120,9 @@ struct SessionListView: View {
         Button { store.isShowingComputers = true } label: {
             HStack(spacing: 5) {
                 if let server = store.selected {
+                    Image(systemName: "desktopcomputer")
+                    Text(server.monogram).font(.subheadline.weight(.semibold)).lineLimit(1)
                     MachineMark(state: gateway.state(of: server))
-                    Text(server.name).lineLimit(1)
                 }
                 Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             }
