@@ -3,6 +3,7 @@ import SwiftUI
 struct SessionListView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var shortcuts: HomeScreenActions
     @State private var path: [String] = []
     @State private var search = ""
@@ -11,22 +12,38 @@ struct SessionListView: View {
     @State private var isStarting = false
 
     var body: some View {
+        let sections = self.sections
         NavigationStack(path: $path) {
             List {
                 if isOffline, let server = store.selected {
-                    ConnectionNotice(server: server)
+                    Section {
+                        ConnectionNotice(server: server)
+                    }
                 }
-                // One list with no headers: each row's mark says which group it is in.
-                Section {
-                    ForEach(rows, id: \.session.id) { row in
-                        NavigationLink(value: row.session.id) {
-                            SessionRow(session: row.session, group: row.group, isLive: gateway.isListCurrent)
+                ForEach(sections) { section in
+                    Section {
+                        ForEach(section.sessions) { session in
+                            NavigationLink(value: session.id) {
+                                SessionRow(session: session, group: section.group, isLive: gateway.isListCurrent)
+                            }
+                            .listRowBackground(rowBackground(for: section.group, hasFailed: session.state == "failed"))
+                            .swipeActions(allowsFullSwipe: true) {
+                                if section.group == .unread, session.mark != nil {
+                                    Button("Mark Read", systemImage: "envelope.open") {
+                                        withAnimation { gateway.markRead(session) }
+                                    }
+                                    .tint(.blue)
+                                }
+                            }
+                            .accessibilityIdentifier("session")
                         }
-                        .accessibilityIdentifier("session")
+                    } header: {
+                        SessionSectionHeader(group: section.group, count: section.sessions.count)
                     }
                 }
             }
-            .contentMargins(.top, 12, for: .scrollContent)
+            .listSectionSpacing(16)
+            .contentMargins(.top, 8, for: .scrollContent)
             .scrollDismissesKeyboard(.immediately)
             .overlay {
                 if gateway.sessions.isEmpty {
@@ -41,7 +58,7 @@ struct SessionListView: View {
                     case .failed:
                         EmptyView()
                     }
-                } else if rows.isEmpty {
+                } else if sections.isEmpty {
                     ContentUnavailableView.search(text: search)
                 }
             }
@@ -121,14 +138,21 @@ struct SessionListView: View {
         if case .failed = gateway.status { true } else { false }
     }
 
-    /// The sessions the search matches, a group at a time.
-    private var rows: [(session: Session, group: SessionGroup)] {
-        let matches = gateway.sessions.filter {
-            search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)
-                || $0.project.localizedCaseInsensitiveContains(search)
+    /// The sessions the search matches, separated by status group.
+    private var sections: [SessionSection] {
+        SessionSection.sections(from: gateway.sessions, matching: search, group: gateway.group(of:))
+    }
+
+    private func rowBackground(for group: SessionGroup, hasFailed: Bool) -> some View {
+        let base = Color(.secondarySystemGroupedBackground)
+        let tint: Color? = switch group {
+        case .unread: Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11)
+        case .needs: (hasFailed ? Color.red : Color.orange).opacity(scheme == .dark ? 0.15 : 0.10)
+        case .running, .read: nil
         }
-        let groups = Dictionary(grouping: matches, by: gateway.group(of:))
-        return SessionGroup.allCases.flatMap { group in (groups[group] ?? []).map { ($0, group) } }
+        return base.overlay {
+            if let tint { tint }
+        }
     }
 
     /// The computer this list is from and whether it is live. Opens the others.
@@ -150,28 +174,82 @@ struct SessionListView: View {
     }
 }
 
+private struct SessionSectionHeader: View {
+    let group: SessionGroup
+    let count: Int
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if group == .unread {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
+            Text(group.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(titleColor)
+            if group == .unread || group == .needs {
+                Text(count, format: .number)
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(titleColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(titleColor.opacity(scheme == .dark ? 0.24 : 0.14), in: Capsule())
+            } else {
+                Text(count, format: .number)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.75))
+            }
+            Spacer(minLength: 0)
+        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(group.title), \(count)")
+    }
+
+    private var titleColor: Color {
+        switch group {
+        case .needs: .orange
+        case .unread: .accentColor
+        case .running, .read: .secondary
+        }
+    }
+}
+
 private struct SessionRow: View {
     let session: Session
     let group: SessionGroup
     let isLive: Bool
+    @Environment(\.colorScheme) private var scheme
     private var model: String { ModelShorthand.name(session.model) }
+    private var hasFailed: Bool { session.state == "failed" }
+    private var isEmphasized: Bool { group == .unread || group == .needs }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            StateMark(group: group, hasFailed: session.state == "failed", isLive: isLive)
+            if group != .read {
+                StateMark(group: group, hasFailed: hasFailed, isLive: isLive)
+            }
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title).lineLimit(2)
+                Text(session.title)
+                    .font(isEmphasized ? .body.weight(.semibold) : .body)
+                    .foregroundStyle(titleColor)
+                    .lineLimit(2)
                 HStack(spacing: 4) {
                     // Only the project gives way when the line is full.
                     Text(session.project)
                     if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
                     Spacer(minLength: 8)
                     Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .font(isEmphasized ? .caption.weight(.semibold) : .caption)
+                        .foregroundStyle(timeColor)
                         .monospacedDigit()
                         .layoutPriority(1)
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(metadataColor)
                 .lineLimit(1)
             }
         }
@@ -179,6 +257,28 @@ private struct SessionRow: View {
         .opacity(isLive ? 1 : 0.55)
         .animation(.easeInOut(duration: 0.25), value: isLive)
         .accessibilityElement(children: .combine)
+    }
+
+    private var titleColor: Color {
+        switch group {
+        case .needs, .unread, .running: .primary
+        case .read: Color.primary.opacity(scheme == .dark ? 0.72 : 0.75)
+        }
+    }
+
+    private var metadataColor: Color {
+        switch group {
+        case .unread, .needs: Color.primary.opacity(scheme == .dark ? 0.65 : 0.6)
+        case .running, .read: .secondary
+        }
+    }
+
+    private var timeColor: Color {
+        switch group {
+        case .unread: .accentColor
+        case .needs: hasFailed ? .red : .orange
+        case .running, .read: .secondary
+        }
     }
 }
 
@@ -189,7 +289,7 @@ private struct StateMark: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: group == .needs ? 13 : 9))
+            .font(.system(size: size))
             .foregroundStyle(color)
             .overlay { if isSpinning { RunningDot() } }
             .frame(width: 14)
@@ -200,6 +300,14 @@ private struct StateMark: View {
     /// Not while disconnected: it may have finished since.
     private var isSpinning: Bool { group == .running && isLive }
 
+    private var size: CGFloat {
+        switch group {
+        case .needs: 13
+        case .unread: 10
+        case .running, .read: 9
+        }
+    }
+
     private var symbol: String {
         guard group == .needs else { return "circle.fill" }
         return hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
@@ -208,7 +316,7 @@ private struct StateMark: View {
     private var color: Color {
         switch group {
         case .needs: hasFailed ? .red : .orange
-        case .unread: .blue
+        case .unread: .accentColor
         case .running: isSpinning ? .clear : .secondary
         case .read: .clear
         }

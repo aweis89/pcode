@@ -516,4 +516,44 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "file": "~/a.png"}"#)
             == .done(tag: "t", error: "", session: nil, file: "~/a.png"))
     }
+
+    @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+
+        func make(_ id: String, title: String, project: String = "pcode", group: String, state: String = "idle", mark: String? = "1:complete") -> Session {
+            Session(
+                id: id, title: title, project: project, model: "claude:claude-opus-5-6",
+                state: state, unseen: group == "unread", updated: 100, host: nil, group: group, mark: mark)
+        }
+
+        let read = make("r1", title: "Already read", group: "read")
+        let running = make("run1", title: "Building app", group: "running", state: "working")
+        let unread1 = make("u1", title: "Finished first", group: "unread", mark: "2:complete")
+        let unread2 = make("u2", title: "Finished second", project: "docs", group: "unread", mark: "3:complete")
+        let needs = make("n1", title: "Needs approval", group: "needs", state: "waiting")
+
+        let all = [read, running, unread1, unread2, needs]
+        let sections = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(sections.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(sections[1].sessions.map(\.id) == ["u1", "u2"])
+
+        // Filtering omits groups with no matching sessions.
+        let filtered = SessionSection.sections(from: all, matching: "docs", group: gateway.group(of:))
+        #expect(filtered.map(\.group) == [.unread])
+        #expect(filtered[0].sessions.map(\.id) == ["u2"])
+
+        // Marking an unread session read moves it into Read.
+        gateway.markRead(unread1)
+        let afterRead = SessionSection.sections(from: all, group: gateway.group(of:))
+        #expect(afterRead.map(\.group) == [.needs, .unread, .running, .read])
+        #expect(afterRead[1].sessions.map(\.id) == ["u2"])
+        #expect(afterRead[3].sessions.map(\.id) == ["r1", "u1"])
+
+        // A later turn with a new mark becomes unread again.
+        let unread1Next = make("u1", title: "Finished first", group: "unread", mark: "3:complete")
+        #expect(gateway.group(of: unread1Next) == .unread)
+    }
 }

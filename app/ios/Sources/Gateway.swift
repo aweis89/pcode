@@ -79,7 +79,8 @@ final class Gateway {
     var problems: [String: String] = [:]
 
     /// The turn last seen on this phone (`Session.mark`), by session.
-    private var seen = UserDefaults.standard.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
+    private var seen: [String: String]
+    private let defaults: UserDefaults
 
     private var connection: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -99,11 +100,14 @@ final class Gateway {
 
     init(
         machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
+        defaults: UserDefaults = .standard,
         phoneKey: @escaping () -> PhoneKey? = { PhoneKey.load() }
     ) {
         self.machines = machines
         self.answerSeconds = answerSeconds
         self.media = media
+        self.defaults = defaults
+        self.seen = defaults.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
         self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
@@ -242,12 +246,16 @@ final class Gateway {
     /// What `drafts` and `problems` know the session named `name` by.
     func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
 
-    private func markRead(_ name: String) {
-        guard let session = sessions.first(where: { $0.isNamed(name) }), let mark = session.mark,
-              seen[session.id] != mark else { return }
+    func markRead(_ session: Session) {
+        guard let mark = session.mark, seen[session.id] != mark else { return }
         seen[session.id] = mark
         if seen.count > 1000 { seen = seen.filter { id, _ in sessions.contains { $0.id == id } } }
-        UserDefaults.standard.set(seen, forKey: "seenTurns")
+        defaults.set(seen, forKey: "seenTurns")
+    }
+
+    private func markRead(_ name: String) {
+        guard let session = sessions.first(where: { $0.isNamed(name) }) else { return }
+        markRead(session)
     }
 
     func close(_ session: String) {

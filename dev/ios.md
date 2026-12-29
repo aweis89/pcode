@@ -186,9 +186,10 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **An answer being written is sent as what was added to it** (`appended` in a `rows` message),
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.
-- **The list is the Mac's Status groups with no headers.** The marks tell them apart: a spinner
-  for running, a blue dot for unread, nothing for read. Running comes before unread, so the
-  spinners stay together at the top; only what waits for you is above them.
+- **The list separates the Mac's Status groups into sections.** Needs You sits first, then
+  Unread (tinted, bold title, blue dot and timestamp), then Running (with the Mac's running
+  dot), then Read (quieter, flush-left). Empty groups are omitted, and unread rows can be
+  swiped to mark read.
 - **Read marks are the phone's own.** The Mac's (and To Do's done marks and pins) are
   Pcode.app's own settings, so the phone remembers which turn it has seen of each session
   instead (`mark`).
