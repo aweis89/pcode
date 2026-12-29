@@ -172,7 +172,9 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     private func clearPlaceholder() {
         guard let view = placeholder else { return }
         placeholder = nil
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return view.removeFromSuperview() }
+        // macOS can hold a fade back while nobody can see the window, and the picture stays covered.
+        guard window?.occlusionState.contains(.visible) == true,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return view.removeFromSuperview() }
         // Above the picture and everything on it, so they all arrive together.
         addSubview(view)
         NSAnimationContext.runAnimationGroup { context in

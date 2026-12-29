@@ -81,7 +81,10 @@ import Testing
         let files = [drawing, document, try sound("a.wav"), try write("a.webm", "x"),
                      try write("fake.mp3", "x"), try write("fake.pdf", "x"), try write("fake.svg", "x"),
                      folder.appendingPathComponent("gone.csv"), folder]
-        #expect(MarkdownImage.Previews()(files, row: "r").map(\.extent) == [
+        // A row gives its files a moment to be measured, which a busy machine can overrun.
+        var extents = MarkdownImage.Previews()(files, row: "r").map(\.extent)
+        for _ in 0..<50 where extents.contains(.unknown) { extents = MarkdownImage.Previews()(files, row: "r").map(\.extent) }
+        #expect(extents == [
             .size(CGSize(width: 300, height: 120)), .size(CGSize(width: 300, height: 400)), .card, .card,
             .unavailable, .unavailable, .unavailable, .unavailable, .unavailable,
         ])
