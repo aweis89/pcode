@@ -146,7 +146,7 @@ Open the **⋯** menu above the session list to switch views or add a project. P
 2. **Needs you** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. You can clear or restore a failure from its row menu.
 3. **Unread** replies carry a dot in your accent color, newest first, so a reply that just arrived is at the top. New drafts come above them.
 4. **Running** sits near the bottom, directly above **Read**, so runs starting and ending don't move the rows above. It shows active turns, longest-running first. A session whose turn ended while a command it started still runs stays here too, with an hourglass instead of the spinner. The spinner's center dot is solid while updates arrive and hollow once the turn has shown nothing new for a while (one to two minutes, depending on what it is doing). That is not an error: a long think or a silent build looks the same. When there isn't room for every row, such as with **Read** open, [the rest wait beside the sidebar](#running-sessions-that-dont-fit).
-5. **Read** is folded away at the bottom of the sidebar. While it is folded, it still shows one session, so you can go back without opening it: the last one you read, or the one you have open if that is in **Read**. Click it to see the 12 most recent sessions you have read, and choose **Show more** for older work. It has a link to your archived sessions too. Drag its top divider to resize it, or double-click to reset.
+5. **Read** is folded away at the bottom of the sidebar. While it is folded, it still shows one session, so you can go back without opening it: the last one you read, or the one you have open if that is in **Read**. Open it to see the 12 most recent sessions you have read, and choose **Show more** for older work. It has a link to your archived sessions too. Its up and down arrows [open it a level at a time](#how-far-read-opens).
 
 Under each title are the project and a short name for the model, such as **Opus 5.6** or **Astra 6.3**. Point at the row for the full one. **To Do**, **Recent** and **Unread Only** show it too; **Projects** keeps to one line per session.
 
@@ -178,6 +178,18 @@ Choose **Sort Within Projects** in the sidebar options or the View menu. Forks s
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
 A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Unread Only** in the filter menu for a single newest-first list across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
+
+### How far Read opens
+
+Each click on **Read**'s up arrow gives it more of the sidebar:
+
+1. **Beside everything else.** Unread and Running stay in full view, and Read gets the rest.
+2. **Over Running.** Running shrinks to a single line, and Unread stays in full view.
+3. **Over Unread too.** Read goes as far up as it can.
+
+A level is skipped when it has no room for at least four read sessions. The down arrow goes back the same way, then folds Read. Clicking the word **Read** opens the first level, or folds it from any level.
+
+Read keeps to its level by itself: when you read a session and it leaves Unread, or a run ends, Read grows into the space, and it gives the space back when they need it. Drag its top divider to set a height of your own instead. Double-click the divider, or use an arrow, to go back to the levels.
 
 ### Running sessions that don't fit
 
