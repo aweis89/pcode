@@ -158,6 +158,34 @@ def test_a_phone_gets_only_what_the_open_session_shows(tmp_path):
     assert ask(files, other)["error"] == refusal
 
 
+def test_prompt_pictures_only_allow_the_sessions_own_pastes(tmp_path, monkeypatch):
+    from pcode.prompt_images import reference, save_paste
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state with spaces"))
+    image = save_paste(png(24, 16))
+    other = save_paste(png(30, 20))
+    outside = tmp_path / "pcode" / "pastes" / image.name
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(png(10, 10))
+    row = {
+        "kind": "prompt",
+        "id": "r0",
+        "text": f"Compare {reference(image)} and {reference(image)}\n{outside}",
+    }
+    files = AnswerFiles("s")
+    assert files.take([row]) == [(row, [str(image)])]
+    assert row["media"] == [{"path": str(image), "pending": True}]
+    assert files.take([row]) == []
+    stamp = describe(str(image))["stamp"]
+    assert base64.b64decode(ask(files, image, stamp)["data"]) == image.read_bytes()
+    assert ask(files, outside)["error"] and ask(files, other)["error"]
+    assert ask(files, image, stamp, session="another")["error"]
+    image.unlink()
+    image.symlink_to(other)
+    assert "missing" in describe(str(image))
+    assert ask(files, image, describe(str(other))["stamp"])["error"]
+
+
 def test_a_changed_file_says_so_and_what_it_is_now(tmp_path):
     path = tmp_path / "a.png"
     path.write_bytes(png(2, 2))

@@ -71,12 +71,13 @@ struct SentMessage: Equatable {
         let id: Int
         let name: String
         let isImage: Bool
+        var media: MediaFile?
     }
 
     private(set) var text: String
     private(set) var files: [File] = []
 
-    init(_ sent: String) {
+    init(_ sent: String, media: [MediaFile]? = nil) {
         text = sent
         // Searching is not free, and few messages have any.
         guard sent.contains("/pcode/pastes/") else { return }
@@ -108,7 +109,9 @@ struct SentMessage: Equatable {
                     let name = pictures.count == 1 ? "Image" : "Image \(number)"
                     if numbers[kept] == nil {
                         numbers[kept] = number
-                        files.append(File(id: files.count, name: name, isImage: true))
+                        let path = match.0.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                        let picture = media?.first { $0.path == path }
+                        files.append(File(id: files.count, name: name, isImage: true, media: picture))
                     }
                     return omitImages ? "" : name
                 }

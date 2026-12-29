@@ -116,6 +116,27 @@ def pastes_path() -> Path:
     return state / "pcode" / "pastes"
 
 
+def pasted_images(text: str) -> list[str]:
+    """Pcode's own pasted pictures named in a prompt, in order, for the phone to show."""
+    if "/pcode/pastes/" not in text:
+        return []
+    folder = pastes_path()
+    found: list[str] = []
+    for token in _candidates(text):
+        path = Path(token)
+        if not re.fullmatch(r"paste-[0-9a-f]{12}\.png", path.name):
+            continue
+        if (
+            token.startswith(("~/", "/"))
+            and path.expanduser().parent == folder
+            and token not in found
+        ):
+            found.append(token)
+            if len(found) == MAX_PROMPT_IMAGES:
+                break
+    return found
+
+
 def save_paste(data: bytes) -> Path:
     """Write a pasted PNG where a prompt can name it; the same image keeps one file.
 

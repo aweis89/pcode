@@ -141,10 +141,11 @@ struct MediaTile: View {
 }
 
 /// A picture, in its final size from the start so the text below never moves.
-private struct PictureTile: View {
+struct PictureTile: View {
     let file: MediaFile
     let caption: String
     let open: (URL) -> Void
+    var thumbnailSide: CGFloat?
 
     @Environment(Gateway.self) private var gateway
     @Environment(\.displayScale) private var displayScale
@@ -163,7 +164,7 @@ private struct PictureTile: View {
     private var isLarge: Bool { (file.bytes ?? 0) > MediaStore.largestUnasked }
 
     var body: some View {
-        let size = MediaSize.fitted(file)
+        let size = thumbnailSide.map { CGSize(width: $0, height: $0) } ?? MediaSize.fitted(file)
         Button(action: act) {
             Color.clear
                 .aspectRatio(size, contentMode: .fit)
@@ -203,7 +204,7 @@ private struct PictureTile: View {
         if let picture, place != nil {
             Image(decorative: picture.image, scale: displayScale)
                 .resizable()
-                .scaledToFit()
+                .aspectRatio(contentMode: thumbnailSide == nil ? .fit : .fill)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { InkBacking(ink: picture.ink) }
         } else if isSmall {

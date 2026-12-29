@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 struct TranscriptView: View {
@@ -421,7 +422,7 @@ private struct ItemView: View {
         switch item {
         case .prompt(let row):
             PromptBubble(
-                text: row.text,
+                text: row.text, media: row.media,
                 onEdit: canEdit && row.turn?.isEmpty == false ? { edit(row) } : nil,
                 onQuote: canQuote ? quote : nil)
         case .work(let work): WorkLine(work: work) { open(work) }
@@ -483,6 +484,39 @@ private struct AnswerActions: View {
     }
 }
 
+/// Reserve the same space while the Mac is looking up a paste and while it loads.
+private struct PromptPictures: View {
+    let images: [SentMessage.File]
+    @State private var opened: URL?
+    private let side: CGFloat = 76
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            strip.fixedSize()
+            ScrollView(.horizontal) { strip }.scrollIndicators(.hidden)
+        }
+        .quickLookPreview($opened)
+    }
+
+    private var strip: some View {
+        HStack(spacing: 6) {
+            ForEach(images) { image in
+                Group {
+                    if let file = image.media, file.pending != true, file.missing == nil {
+                        PictureTile(file: file, caption: image.name, open: { opened = $0 }, thumbnailSide: side)
+                            .frame(width: side, height: side)
+                    } else {
+                        Image(systemName: "photo")
+                            .frame(width: image.media == nil ? nil : side, height: image.media == nil ? nil : side)
+                            .accessibilityLabel(image.name)
+                    }
+                }
+                .accessibilityIdentifier("sent image")
+            }
+        }
+    }
+}
+
 struct PromptBubble: View {
     private static let foldedLines = 8
 
@@ -493,8 +527,8 @@ struct PromptBubble: View {
     @State private var isOpen = false
     @Environment(\.colorScheme) private var scheme
 
-    init(text: String, onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil) {
-        let message = SentMessage(text)
+    init(text: String, media: [MediaFile]? = nil, onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil) {
+        let message = SentMessage(text, media: media)
         self.text = message.text
         files = message.files
         self.onEdit = onEdit
@@ -521,17 +555,13 @@ struct PromptBubble: View {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
                     .font(.footnote.weight(.medium))
             }
-            ForEach(files) { file in
-                if file.isImage {
-                    Image(systemName: "photo")
-                        .accessibilityLabel(file.name)
-                        .accessibilityIdentifier("sent image")
-                } else {
-                    Label(file.name, systemImage: "doc")
-                        .font(.footnote.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+            let images = files.filter(\.isImage)
+            if !images.isEmpty { PromptPictures(images: images) }
+            ForEach(files.filter { !$0.isImage }) { file in
+                Label(file.name, systemImage: "doc")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .padding(.horizontal, 14)
