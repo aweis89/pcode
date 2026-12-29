@@ -58,8 +58,7 @@ final class QuestionPanel {
         let panel = panel ?? Panel(watcher: watcher)
         self.panel = panel
         // The screen in use, chosen once: a card must not jump while it is being read.
-        let mouse = NSEvent.mouseLocation
-        panel.anchor = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        panel.anchor = NSScreen.userScreen(mouse: NSEvent.mouseLocation)
         generation += 1
         // Through the animator, to replace a fade still running.
         NSAnimationContext.runAnimationGroup { context in
@@ -141,7 +140,7 @@ final class QuestionPanel {
 
         private func place(height: CGFloat) {
             // Its display may have been unplugged since.
-            let screen = NSScreen.screens.first { $0 == anchor } ?? NSScreen.main
+            let screen = NSScreen.physicalScreens.first { $0 == anchor } ?? NSScreen.userScreen()
             guard let visible = screen?.visibleFrame else { return }
             let top = visible.maxY - 8 + QuestionPanel.margin
             // In the corner it is out of the way of text, open or not.

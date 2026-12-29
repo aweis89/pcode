@@ -661,7 +661,7 @@ class AppDelegate: NSObject,
         alert.informativeText = "Run this in a terminal:\n\nbrew upgrade --cask aweis89/tap/pcode"
         alert.addButton(withTitle: "Copy Command")
         alert.addButton(withTitle: "OK")
-        if alert.runModal() == .alertFirstButtonReturn {
+        if alert.runModalOnUserScreen() == .alertFirstButtonReturn {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString("brew upgrade --cask aweis89/tap/pcode", forType: .string)
         }

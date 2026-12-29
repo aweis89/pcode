@@ -54,8 +54,8 @@ final class VirtualDisplay {
     /// Points, the size agents' coordinates are scaled from (`VirtualDisplayGeometry`).
     nonisolated static let size = CGSize(width: 1920, height: 1080)
     static let name = "Pcode GUI Sandbox"
-    nonisolated static let vendorID: UInt32 = 0x5043  // "PC"
-    nonisolated static let productID: UInt32 = 0x4755  // "GU"
+    nonisolated static let vendorID: UInt32 = NSScreen.pcodeVirtualVendorID
+    nonisolated static let productID: UInt32 = NSScreen.pcodeVirtualProductID
     /// Fixed, never the PID: a new serial is a new monitor to macOS.
     nonisolated static let serialNumber: UInt32 = 1
 
@@ -107,7 +107,7 @@ final class VirtualDisplay {
     }
 
     static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
-        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        NSScreen.displayID(of: screen)
     }
 
     /// The display for `holder`: the one already up (here or in another Pcode process),
@@ -411,24 +411,19 @@ final class CGVirtualDisplayBackend: VirtualDisplayBackend {
         return Array(ids.prefix(Int(count)))
     }
 
-    private static func isPcodeDisplay(_ id: CGDirectDisplayID) -> Bool {
-        CGDisplayVendorNumber(id) == VirtualDisplay.vendorID
-            && CGDisplayModelNumber(id) == VirtualDisplay.productID
-    }
-
     func physicalDisplayBounds(excluding id: CGDirectDisplayID?) -> [CGRect] {
-        activeDisplays().filter { $0 != id && !Self.isPcodeDisplay($0) }.map(CGDisplayBounds)
+        activeDisplays().filter { $0 != id && !NSScreen.isPcodeVirtualDisplay($0) }.map(CGDisplayBounds)
     }
 
     func bounds(of id: CGDirectDisplayID) -> CGRect { CGDisplayBounds(id) }
 
     func existingDisplay() -> CGDirectDisplayID? {
         guard Self.isSupported else { return nil }
-        return activeDisplays().first(where: Self.isPcodeDisplay)
+        return activeDisplays().first(where: NSScreen.isPcodeVirtualDisplay)
     }
 
     func isOnline(_ id: CGDirectDisplayID) -> Bool {
-        CGDisplayIsOnline(id) != 0 && Self.isPcodeDisplay(id)
+        CGDisplayIsOnline(id) != 0 && NSScreen.isPcodeVirtualDisplay(id)
     }
 
     func requestFromProvider() -> Bool {
