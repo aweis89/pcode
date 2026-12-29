@@ -375,3 +375,25 @@ struct BoardKeyLine: View {
         .fixedSize()
     }
 }
+
+/// Accepts dragged Backlog cards (`task:<id>` plain text) for droppable lanes.
+struct BoardLaneDropTarget: ViewModifier {
+    let enabled: Bool
+    @Binding var isTargeted: Bool
+    let onDrop: ([NSItemProvider]) -> Bool
+
+    /// Only Backlog (reopen), Running (start), and Done (complete) accept card drops;
+    /// Inbox (`needsYou`) is derived from live session state and must not advertise drop targeting.
+    static func acceptsDrop(on column: TaskColumn) -> Bool {
+        column != .needsYou
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrop(of: [.plainText], isTargeted: $isTargeted, perform: onDrop)
+        } else {
+            content
+        }
+    }
+}

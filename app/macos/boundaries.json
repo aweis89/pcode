@@ -13,7 +13,9 @@
       "LSPConfigStore",
       "LSPHintStrip",
       "LSPManager",
+      "LSPOverrideEdits",
       "LSPRegistry",
+      "LSPSettingsModel",
       "LSPSettingsPane",
       "LSPStatusBadge"
     ],
@@ -37,6 +39,7 @@
       "ComposerSession",
       "LiveAgentOverlay",
       "LiveDriverControl",
+      "LiveStageBorder",
       "LiveSurface",
       "LiveSurfaceHost",
       "PastedImage",
@@ -51,6 +54,7 @@
       "OpenFileBuffer",
       "PCode",
       "SettingsController",
+      "SettingsResetRow",
       "SettingsSearch"
     ],
     "Speech -> Core": [
@@ -71,6 +75,7 @@
       "RowDisclosureGlyph",
       "SessionPane",
       "SettingLabel",
+      "SettingsResetRow",
       "ShortcutStore",
       "StripStopButton",
       "TextKit2BlockView",
