@@ -564,7 +564,19 @@ final class HistoryStore: ObservableObject {
         let sessions: [String: Entry]
 
         static func read(_ url: URL) -> Self? {
-            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawSessions = root["sessions"] as? [String: Any]
+            else { return nil }
+            var decoded: [String: Entry] = [:]
+            for (id, value) in rawSessions {
+                guard let dict = value as? [String: Any],
+                      let pinned = dict["pinned"] as? Bool,
+                      let updated = (dict["updated"] as? NSNumber)?.doubleValue
+                else { continue }
+                decoded[id] = Entry(pinned: pinned, updated: updated)
+            }
+            return Self(sessions: decoded)
         }
     }
 
@@ -782,17 +794,19 @@ extension Workspace {
         let pending = history.pendingMobilePins()
         guard !pending.isEmpty else { return }
         let maxUpdated = pending.map(\.entry.updated).max() ?? history.mobilePinnedApplied
+        var needsReload = false
         history.batchMobilePinApply(maxUpdated) {
             for (id, mark) in pending {
                 let diskState = SessionInfo.diskReadState(sessionID: id)
-                if diskState?.archived == true
-                    || history.archivedHistory.contains(where: { $0.id == id }) {
+                if diskState?.archived
+                    ?? history.archivedHistory.contains(where: { $0.id == id }) {
                     continue
                 }
                 let pane = panes.first(where: { $0.sessionID == id })
                 let liveHost = HostStatus.liveStatus(forSessionID: id)
                 let known = history.historyByID[id] != nil
                 guard diskState != nil || pane != nil || liveHost != nil || known else { continue }
+                guard history.isStarred(id) != mark.pinned else { continue }
                 for workspace in presentations {
                     workspace.peek.clearHover(sessionID: id)
                     if workspace.selectedPane?.sessionID == id {
@@ -800,7 +814,9 @@ extension Workspace {
                     }
                 }
                 history.setStarred(mark.pinned, sessionID: id)
+                if !known, pane == nil { needsReload = true }
             }
         }
+        if needsReload { history.scheduleReload() }
     }
 }

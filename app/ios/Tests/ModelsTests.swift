@@ -699,5 +699,19 @@ struct ModelsTests {
         #expect(pinnedSections[0].sessions.map(\.id) == ["p1", "p2"])
         #expect(gateway.isUnread(pinnedUnread) && !gateway.isUnread(pinnedRead))
         #expect(gateway.isPinned(pinnedRunning) && gateway.isPinned(pinnedNeeds))
+
+        // A pinned failed session moves from Needs You to Pinned once seen, without unread styling.
+        let pinnedFailed = Session(
+            id: "pf1", title: "Pinned failed", project: "pcode", model: "", state: "failed", unseen: false,
+            updated: 97, host: nil, group: "needs", mark: "1:failed:97", pinned: true)
+        #expect(reloaded.group(of: pinnedFailed) == .needs)
+        reloaded.markRead(pinnedFailed)
+        #expect(reloaded.group(of: pinnedFailed) == .pinned && !reloaded.isUnread(pinnedFailed))
+
+        // Legacy active sessions with unseen=true are never styled as unread.
+        let legacyActiveUnseen = Session(
+            id: "la1", title: "Old working", project: "pcode", model: "", state: "working", unseen: true,
+            updated: 61, host: nil, group: nil, mark: nil)
+        #expect(reloaded.group(of: legacyActiveUnseen) == .running && !reloaded.isUnread(legacyActiveUnseen))
     }
 }

@@ -73,6 +73,7 @@ final class MobileFileWatcher {
         queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.checkPending = false
+            self.openSourceIfNeeded()
             self.checkChanged()
         }
     }
@@ -275,7 +276,20 @@ final class ReadStateStore: ObservableObject {
         let sessions: [String: Entry]
 
         static func read(_ url: URL) -> Self? {
-            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawSessions = root["sessions"] as? [String: Any]
+            else { return nil }
+            var decoded: [String: Entry] = [:]
+            for (id, value) in rawSessions {
+                guard let dict = value as? [String: Any],
+                      let unread = dict["unread"] as? Bool,
+                      let updated = (dict["updated"] as? NSNumber)?.doubleValue
+                else { continue }
+                let turns = (dict["turns"] as? NSNumber)?.intValue ?? 0
+                decoded[id] = Entry(unread: unread, updated: updated, turns: turns)
+            }
+            return Self(sessions: decoded)
         }
     }
 
@@ -564,8 +578,8 @@ extension Workspace {
         readState.batchMobileApply(maxUpdated) {
             for (id, mark) in pending {
                 let diskState = SessionInfo.diskReadState(sessionID: id)
-                if diskState?.archived == true
-                    || resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
+                if diskState?.archived
+                    ?? resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
                     continue
                 }
                 let pane = panes.first(where: { $0.sessionID == id })

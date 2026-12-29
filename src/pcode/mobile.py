@@ -818,8 +818,10 @@ class _Connection:
         try:
             identity = str(message.get("session", ""))
             unread = message.get("unread") is True
-            await asyncio.to_thread(self._index.set_unread, identity, unread)
-            await self._push_sessions()
+            if await asyncio.to_thread(self._index.set_unread, identity, unread):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
         except ConnectionClosed:
             raise
         except Exception:
@@ -835,8 +837,10 @@ class _Connection:
         try:
             identity = str(message.get("session", ""))
             pinned = message.get("pinned") is True
-            await asyncio.to_thread(self._index.set_pinned, identity, pinned)
-            await self._push_sessions()
+            if await asyncio.to_thread(self._index.set_pinned, identity, pinned):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
         except ConnectionClosed:
             raise
         except Exception:

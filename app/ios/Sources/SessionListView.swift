@@ -50,7 +50,7 @@ struct SessionListView: View {
                                 }
                             }
                             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                if gateway.syncsPins, gateway.status == .connected {
+                                if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
                                     Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
                                         withAnimation { gateway.setPinned(!pinned, for: session) }
                                     }

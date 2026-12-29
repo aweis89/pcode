@@ -284,7 +284,11 @@ final class Gateway {
         switch session.group {
         case "unread": return (!syncsRead && isSeen) ? false : true
         case "read", "needs", "running": return false
-        default: return session.unseen
+        default:
+            if session.state == "waiting" || session.state == "working" || session.state == "starting" {
+                return false
+            }
+            return session.unseen
         }
     }
 

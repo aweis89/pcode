@@ -804,6 +804,16 @@ def test_phone_pin_and_unpin_sync_with_pcode_app(tmp_path, host_dir):
     assert index.set_pinned(ids["a"], False)
     reloaded = json.loads((tmp_path / "mobile-pinned.json").read_text())["sessions"]
     assert ids["a"] in reloaded and ids["b"] in reloaded and "bad" not in reloaded
+    assert index.set_pinned("no-such-session", True) is False
+
+    # A pinned stopped session older than SESSION_LIMIT still appears in rows().
+    oldest = saved_session(
+        tmp_path, title="old", turns=1, status="complete", updated="2020-01-01T00:00:00+00:00"
+    )
+    assert index.set_pinned(oldest.info.id, True)
+    # Limit check with a tiny monkeypatch-free slice: verify pinned flag is preserved even when old.
+    row_by_id = {row["id"]: row for row in index.rows()}
+    assert row_by_id[oldest.info.id]["pinned"] is True
 
 
 def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):

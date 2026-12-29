@@ -608,7 +608,7 @@ extension UnreadTests {
         #expect(second.mobileApplied == 102)
     }
 
-    @Test func readStateWatchesMobileUnreadChanges() async throws {
+    @Test @MainActor func readStateWatchesMobileUnreadChanges() async throws {
         let suite = "PCodeReadStateWatch.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -633,7 +633,7 @@ extension UnreadTests {
         #expect(fired)
     }
 
-    @Test func historyStoreSharesPinnedAndAbsorbsMobilePins() async throws {
+    @Test @MainActor func historyStoreSharesPinnedAndAbsorbsMobilePins() async throws {
         let suite = "PCodeHistoryPinned.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -645,11 +645,11 @@ extension UnreadTests {
         let appURL = folder.appendingPathComponent("app-pinned.json")
         let mobileURL = folder.appendingPathComponent("mobile-pinned.json")
 
-        let mobile = HistoryStore.MobilePinned(sessions: [
-            "b": .init(pinned: true, updated: 201),
-            "a": .init(pinned: false, updated: 200),
-        ])
-        try JSONEncoder().encode(mobile).write(to: mobileURL, options: .atomic)
+        // Include one malformed entry to verify per-entry resilience.
+        let raw = """
+        {"sessions":{"b":{"pinned":true,"updated":201},"a":{"pinned":false,"updated":200},"bad":{"pinned":true,"updated":"nope"}}}
+        """
+        try Data(raw.utf8).write(to: mobileURL, options: .atomic)
 
         let store = HistoryStore(defaults: defaults, sharedPinned: appURL)
         store.setStarred(true, sessionID: "a")
@@ -678,15 +678,19 @@ extension UnreadTests {
         reloaded.setStarred(true, sessionID: "c")
         #expect(HistoryStore.SharedPinned.read(appURL)?.sessions == ["b", "c"])
 
-        // Watcher fires on immediate atomic write of mobile-pinned.json.
-        var fired = false
-        reloaded.startWatchingMobilePinned { fired = true }
-        let nextMobile = HistoryStore.MobilePinned(sessions: ["c": .init(pinned: false, updated: 202)])
-        try JSONEncoder().encode(nextMobile).write(to: mobileURL, options: .atomic)
-        for _ in 0..<100 where !fired {
+        // Drain initial check on pre-existing mobile-pinned.json, then verify a fresh write fires again.
+        var fires = 0
+        reloaded.startWatchingMobilePinned { fires += 1 }
+        for _ in 0..<100 where fires == 0 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(fired)
+        let baseline = fires
+        let nextMobile = HistoryStore.MobilePinned(sessions: ["c": .init(pinned: false, updated: 202)])
+        try JSONEncoder().encode(nextMobile).write(to: mobileURL, options: .atomic)
+        for _ in 0..<100 where fires == baseline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(fires > baseline)
 
         // Tests and other builds never write the real app-pinned.json.
         #expect(HistoryStore.sharedPinnedURL() == nil)
