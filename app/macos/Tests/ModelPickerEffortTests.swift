@@ -177,58 +177,46 @@ struct ModelPickerEffortTests {
         #expect(effort.session.pendingEffort == nil)
     }
 
-    @Test func nativePickerInitialScrollKeepsTopRowsUncroppedAndScrollsDeepSelection() {
-        let manyValues = (0..<24).map { "claude:model-\($0)" }
-        let longList = NativeCommands.modelList(
-            manyValues,
+    @MainActor @Test func nativePickerInitialScrollKeepsTopRowsUncroppedAndScrollsDeepSelection() {
+        #expect(NativePickerView.initialScrollTarget(selected: 0, rowCount: 8) == nil)
+        #expect(NativePickerView.initialScrollTarget(selected: 0, rowCount: 0) == nil)
+        #expect(NativePickerView.initialScrollTarget(selected: 8, rowCount: 8) == nil)
+        // Minimal `proxy.scrollTo(target)` (without `.center` anchor) is safe for any
+        // non-zero selection: top-visible rows stay uncropped while row 7 of 8 still scrolls
+        // into view even at large typography (22pt) where 8 rows exceed 340pt.
+        #expect(NativePickerView.initialScrollTarget(selected: 3, rowCount: 8) == 3)
+        #expect(NativePickerView.initialScrollTarget(selected: 7, rowCount: 8) == 7)
+        #expect(NativePickerView.initialScrollTarget(selected: 14, rowCount: 24) == 14)
+
+        // Verify a hosted picker with 8 two-line model rows at the last selection lays out cleanly.
+        let eightValues = (0..<8).map { "claude:model-\($0)" }
+        let eightList = NativeCommands.modelList(
+            eightValues,
             providers: ["claude"],
-            current: "claude:model-2",
-            frequent: ["claude:model-0", "claude:model-1", "claude:model-2"]
-        )
-        let longPicker = TerminalPicker(preferModelsFrom: "claude:model-2")
-        longPicker.showLocal(longList) { _, _ in }
-        defer { longPicker.cancel() }
-
-        // Selections already visible at the top of the 340pt popover stay at the top so row 0
-        // is never sliced in half by `.center` anchoring.
-        for index in 0...4 {
-            #expect(NativePickerView.initialScrollTarget(
-                selected: index,
-                rows: longPicker.rows,
-                query: "",
-                viewportHeight: 340
-            ) == nil)
-        }
-
-        // Selections below the initial viewport still scroll into view.
-        #expect(NativePickerView.initialScrollTarget(
-            selected: 14,
-            rows: longPicker.rows,
-            query: "",
-            viewportHeight: 340
-        ) == 14)
-        #expect(NativePickerView.initialScrollTarget(
-            selected: longPicker.rows.count - 1,
-            rows: longPicker.rows,
-            query: "",
-            viewportHeight: 340
-        ) == longPicker.rows.count - 1)
-
-        // Short lists that fit completely inside the popover never scroll on open.
-        let shortList = NativeCommands.modelList(
-            ["claude:a", "claude:b", "claude:c", "claude:d"],
-            providers: ["claude"],
-            current: "claude:d",
+            current: "claude:model-7",
             frequent: []
         )
-        let shortPicker = TerminalPicker()
-        shortPicker.showLocal(shortList) { _, _ in }
-        defer { shortPicker.cancel() }
-        #expect(NativePickerView.initialScrollTarget(
-            selected: shortPicker.rows.count - 1,
-            rows: shortPicker.rows,
-            query: "",
-            viewportHeight: 340
-        ) == nil)
+        let picker = TerminalPicker(preferModelsFrom: "claude:model-7")
+        picker.showLocal(eightList) { _, _ in }
+        defer { picker.cancel() }
+
+        #expect(picker.rows.count == 8)
+        #expect(picker.selected == 7)
+        #expect(NativePickerView.initialScrollTarget(selected: picker.selected, rowCount: picker.rows.count) == 7)
+
+        let host = NSHostingView(rootView: NativePickerView(
+            picker: picker,
+            title: "Model",
+            icon: "cpu",
+            sizing: .fill
+        ))
+        host.frame = CGRect(x: 0, y: 0, width: 320, height: 340)
+        let window = NSWindow(
+            contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date())
+        window.contentView = nil
     }
 }

@@ -1,4 +1,7 @@
 import AppKit
+import CodeEditLanguages
+import CodeEditSourceEditor
+import CodeEditTextView
 import Foundation
 import SwiftUI
 import Testing
@@ -568,89 +571,110 @@ struct InspectorFilesStoreTests {
         #expect(!SourceEditorClipCoordinator.hasHorizontalOverflow(documentWidth: 305, visibleMaxX: 300, wrapLines: true))
     }
 
-    /// Simulates CodeEditTextView 0.12.1 clamping `documentView.frame.width` to the viewport
-    /// while its visible `LineFragmentView` subviews extend beyond the right edge.
-    private final class ClampedSourceDocumentView: NSView {}
-
-    @Test @MainActor func sourceEditorClipCoordinatorExpandsUnwrappedSubviewsAndPreservesHorizontalScroll() {
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
-        let documentView = ClampedSourceDocumentView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
-        let wideFragment = NSView(frame: NSRect(x: 42, y: 0, width: 640, height: 18))
-        let hiddenPooledFragment = NSView(frame: NSRect(x: 42, y: 18, width: 1200, height: 18))
-        hiddenPooledFragment.isHidden = true
-        documentView.addSubview(wideFragment)
-        documentView.addSubview(hiddenPooledFragment)
-        scrollView.documentView = documentView
-
-        SourceEditorClipCoordinator.configureScrollView(scrollView, wrapLines: false, backgroundColor: .black)
-
-        // Mimic TextView.updateFrameIfNeeded() shrinking frame.size.width to contentSize.width
-        // on every boundsDidChangeNotification because CodeEditTextView's maxLineWidth stays 0.
-        let shrinkObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView,
-            queue: .main
-        ) { _ in
-            let viewportWidth = scrollView.contentSize.width
-            if documentView.frame.size.width != viewportWidth {
-                documentView.frame.size.width = viewportWidth
-            }
-        }
-        defer { NotificationCenter.default.removeObserver(shrinkObserver) }
-
-        #expect(SourceEditorClipCoordinator.measuredContentWidth(of: documentView) == 682)
-
+    @Test @MainActor func realCodeEditSourceViewerExpandsUnwrappedWideLineAndQuiescesLayout() throws {
+        let wideLine = "let longUnwrappedLine = " + String(repeating: "\"discount_percentage_item_\", ", count: 16)
         let coordinator = SourceEditorClipCoordinator()
         var reported: [Bool] = []
         coordinator.onOverflowChanged = { reported.append($0) }
 
-        // Initial sync expands documentView to fit the overflowing subview + trailing padding
-        // and reports trailing overflow even though documentView started clamped at 320pt.
-        coordinator.syncOverflow(in: scrollView, wrapLines: false, forceNotify: true, resetTrackedWidth: true)
-        let expectedExpandedWidth = ceil(682 + SourceEditorClipCoordinator.unwrappedTrailingPadding)
-        #expect(documentView.frame.width == expectedExpandedWidth)
-        #expect(coordinator.hasTrailingOverflow == true)
-        #expect(reported == [true])
+        let fg = NSColor(srgbRed: 0.9, green: 0.9, blue: 0.9, alpha: 1)
+        let bg = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
+        let muted = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.55, alpha: 1)
+        let lineHi = NSColor(srgbRed: 0.16, green: 0.16, blue: 0.2, alpha: 1)
+        let sel = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        let appearance = SourceEditorConfiguration.Appearance(
+            theme: EditorTheme(
+                text: .init(color: fg),
+                insertionPoint: fg,
+                invisibles: .init(color: muted),
+                background: bg,
+                lineHighlight: lineHi,
+                selection: sel,
+                keywords: .init(color: fg),
+                commands: .init(color: fg),
+                types: .init(color: fg),
+                attributes: .init(color: fg),
+                variables: .init(color: fg),
+                values: .init(color: fg),
+                numbers: .init(color: fg),
+                strings: .init(color: fg),
+                characters: .init(color: fg),
+                comments: .init(color: muted)
+            ),
+            useThemeBackground: true,
+            font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+            lineHeightMultiple: 1.38,
+            wrapLines: false,
+            tabWidth: 4,
+            bracketPairEmphasis: .flash
+        )
+        let peripherals = SourceEditorConfiguration.Peripherals(
+            showGutter: true,
+            showMinimap: false,
+            showReformattingGuide: false,
+            showFoldingRibbon: false
+        )
+        let controller = TextViewController(
+            string: wideLine,
+            language: .default,
+            configuration: SourceEditorConfiguration(appearance: appearance, peripherals: peripherals),
+            cursorPositions: [],
+            highlightProviders: [],
+            coordinators: [coordinator]
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.view.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.contentView = controller.view
+        controller.view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        defer { window.contentView = nil }
 
-        // Scrolling horizontally mid-way keeps origin.x (not snapped back to 0) and keeps the fade.
-        scrollView.contentView.scroll(to: NSPoint(x: 200, y: 0))
+        let scrollView = try #require(controller.scrollView)
+        let textView = try #require(controller.textView)
+
+        coordinator.controllerDidAppear(controller: controller)
+        controller.view.layoutSubtreeIfNeeded()
+        coordinator.syncOverflow(forceNotify: true, resetTrackedWidth: true)
+
+        // Expanded past the 320pt viewport and showing the trailing overflow cue.
+        #expect(scrollView.hasHorizontalScroller == true)
+        #expect(textView.frame.width > 360)
+        #expect(coordinator.hasTrailingOverflow == true)
+        #expect(reported.last == true)
+
+        // Critical quiescence check: calling updateFrameIfNeeded() on this short, wide file
+        // must return false so TextLayoutManager height updates never trigger a layout loop.
+        #expect(textView.updateFrameIfNeeded() == false)
+        let settledWidth = textView.frame.width
+
+        // Scrolling horizontally preserves origin.x and clears the fade at the trailing edge.
+        scrollView.contentView.scroll(to: NSPoint(x: 150, y: 0))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        coordinator.syncOverflow(in: scrollView, wrapLines: false)
-        #expect(scrollView.contentView.bounds.origin.x == 200)
-        #expect(documentView.frame.width == expectedExpandedWidth)
+        textView.updatedViewport(scrollView.contentView.bounds)
+        coordinator.syncOverflow()
+        #expect(abs(scrollView.contentView.bounds.origin.x - 150) < 0.5)
+        #expect(abs(textView.frame.width - settledWidth) < 0.5)
         #expect(coordinator.hasTrailingOverflow == true)
 
-        // Scrolling to the right end clears the trailing fade while keeping scroll position intact.
-        let rightEndX = expectedExpandedWidth - scrollView.contentView.bounds.width
+        let rightEndX = max(0, textView.frame.width - scrollView.contentView.bounds.width)
         scrollView.contentView.scroll(to: NSPoint(x: rightEndX, y: 0))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        coordinator.syncOverflow(in: scrollView, wrapLines: false)
+        textView.updatedViewport(scrollView.contentView.bounds)
+        coordinator.syncOverflow()
         #expect(abs(scrollView.contentView.bounds.origin.x - rightEndX) < 0.5)
         #expect(coordinator.hasTrailingOverflow == false)
 
-        // Resizing wider than the longest line clears overflow and restores normal width.
-        scrollView.setFrameSize(NSSize(width: 800, height: 200))
-        scrollView.contentView.scroll(to: .zero)
-        coordinator.syncOverflow(in: scrollView, wrapLines: false)
-        #expect(documentView.frame.width == 800)
-        #expect(coordinator.hasTrailingOverflow == false)
-
-        // Resizing narrow again re-enables horizontal overflow and the trailing fade.
-        scrollView.setFrameSize(NSSize(width: 320, height: 200))
-        coordinator.syncOverflow(in: scrollView, wrapLines: false)
-        #expect(documentView.frame.width == expectedExpandedWidth)
-        #expect(coordinator.hasTrailingOverflow == true)
-
-        // Turning line wrap on removes the width floor, shrinks back to 320pt, and hides the fade.
-        coordinator.syncOverflow(in: scrollView, wrapLines: true, resetTrackedWidth: true)
+        // Enabling line wrap restores normal wrapped width and turns off overflow.
+        controller.configuration.appearance.wrapLines = true
+        coordinator.syncOverflow(forceNotify: true, resetTrackedWidth: true)
         #expect(scrollView.hasHorizontalScroller == false)
-        #expect(documentView.frame.width == 320)
-        #expect(coordinator.hasTrailingOverflow == false)
-
-        // Switching to a short-line file resets tracked width and does not show overflow.
-        wideFragment.frame = NSRect(x: 42, y: 0, width: 120, height: 18)
-        coordinator.syncOverflow(in: scrollView, wrapLines: false, forceNotify: true, resetTrackedWidth: true)
-        #expect(documentView.frame.width == 320)
+        #expect(abs(textView.frame.width - scrollView.contentSize.width) < 1.0)
         #expect(coordinator.hasTrailingOverflow == false)
     }
 

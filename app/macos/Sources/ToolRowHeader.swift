@@ -605,6 +605,8 @@ final class RowDisclosureGlyph: NSView {
             anim.duration = Motion.scaled(Motion.chevronDuration)
             anim.timingFunction = Motion.easeOutCubic
             chevLayer.add(anim, forKey: "pcode.row.chevron")
+        } else {
+            chevLayer.removeAnimation(forKey: "pcode.row.chevron")
         }
     }
 }

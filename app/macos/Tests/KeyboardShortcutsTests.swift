@@ -293,8 +293,12 @@ struct KeyboardShortcutsTests {
             keyCode: 11, characters: "B", modifiers: [.command, .shift], windowNumber: window.windowNumber)))
         #expect(fired == [.expandInspector, .usage, .forkSession])
 
-        // Unshifted vs shifted siblings and punctuation keys keep working.
+        // Unshifted vs shifted siblings, Caps Lock, and punctuation keys keep working.
         fired.removeAll()
+        #expect(!window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "F", modifiers: [.command, .capsLock], windowNumber: window.windowNumber)))
+        #expect(window.performKeyEquivalent(with: try makeKeyEvent(
+            keyCode: 3, characters: "F", modifiers: [.command, .shift, .capsLock], windowNumber: window.windowNumber)))
         #expect(window.performKeyEquivalent(with: try makeKeyEvent(
             keyCode: 40, characters: "k", modifiers: .command, windowNumber: window.windowNumber)))
         #expect(window.performKeyEquivalent(with: try makeKeyEvent(
@@ -302,6 +306,6 @@ struct KeyboardShortcutsTests {
         #expect(window.performKeyEquivalent(with: try makeKeyEvent(
             keyCode: 42, characters: "\u{1c}", ignoringModifiers: "\\", modifiers: [.command, .control],
             windowNumber: window.windowNumber)))
-        #expect(fired == [.commandPalette, .togglePlan, .toggleSpaceSplit])
+        #expect(fired == [.expandInspector, .commandPalette, .togglePlan, .toggleSpaceSplit])
     }
 }

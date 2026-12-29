@@ -9823,16 +9823,19 @@ extension TranscriptTests {
             onBuildMoreMenu: { NSMenu() })
 
         let row = PromptRowView()
+        // Inner content width of a ~335pt split pane (after horizontal transcript padding),
+        // where the bubble leaves no horizontal margin for the action pill beside it.
+        let narrowWidth: CGFloat = 280
         let height = row.configure(
             attributedText: attr,
             isSidePrompt: false,
             style: style,
-            width: 335,
+            width: narrowWidth,
             theme: theme,
             selectedRange: nil,
             promptText: prompt,
             turnActions: actions)
-        row.frame = CGRect(x: 0, y: 0, width: 335, height: height)
+        row.frame = CGRect(x: 0, y: 0, width: narrowWidth, height: height)
 
         // Action bar sits cleanly below the bubble without overlapping text or using an opaque cover.
         #expect(!row.hasOpaqueActionBackdrop)

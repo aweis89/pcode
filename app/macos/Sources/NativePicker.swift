@@ -196,11 +196,12 @@ struct NativePickerView: View {
                 .onAppear {
                     if let target = Self.initialScrollTarget(
                         selected: picker.selected,
-                        rows: picker.rows,
-                        query: picker.query,
-                        viewportHeight: initialViewportHeight
+                        rowCount: picker.rows.count
                     ) {
-                        proxy.scrollTo(target, anchor: .center)
+                        // Minimal scroll (anchor: nil): keeps row 0 uncropped when the selection
+                        // is already visible near the top, while still bringing offscreen rows
+                        // into view at any typography size.
+                        proxy.scrollTo(target)
                     }
                 }
                 .onChange(of: picker.selected) { _, index in
@@ -233,40 +234,11 @@ struct NativePickerView: View {
         return false
     }
 
-    /// Whether opening the picker should scroll to `selected`.
-    /// When the entire list fits or `selected` already sits cleanly within the initial top
-    /// viewport, stay scrolled to the top so row 0 is never sliced in half by `.center` anchoring.
-    static func initialScrollTarget(
-        selected: Int,
-        rows: [TerminalPicker.Row],
-        query: String,
-        viewportHeight: CGFloat,
-        estimatedRowHeight: CGFloat = Self.estimatedRowHeight
-    ) -> Int? {
-        guard !rows.isEmpty, selected > 0, selected < rows.count, viewportHeight > 0 else { return nil }
-        let headingHeight: CGFloat = 24
-        let totalHeadings = rows.indices.reduce(0) { count, idx in
-            count + (heading(at: idx, in: rows, query: query) != nil ? 1 : 0)
-        }
-        let totalEstimatedHeight = CGFloat(rows.count) * estimatedRowHeight + CGFloat(totalHeadings) * headingHeight
-        if totalEstimatedHeight <= viewportHeight {
-            return nil
-        }
-        let headingsUpToSelected = (0...selected).reduce(0) { count, idx in
-            count + (heading(at: idx, in: rows, query: query) != nil ? 1 : 0)
-        }
-        let selectedBottom = CGFloat(selected + 1) * estimatedRowHeight + CGFloat(headingsUpToSelected) * headingHeight
-        if selectedBottom <= viewportHeight - estimatedRowHeight {
-            return nil
-        }
+    /// Returns the row index to scroll minimally into view on appear, or `nil` when row 0 is
+    /// selected or the list is empty.
+    static func initialScrollTarget(selected: Int, rowCount: Int) -> Int? {
+        guard rowCount > 0, selected > 0, selected < rowCount else { return nil }
         return selected
-    }
-
-    private var initialViewportHeight: CGFloat {
-        switch sizing {
-        case .fit(let maxHeight): maxHeight
-        case .fill: 340
-        }
     }
 
     /// A popover's list height: its rows', up to the cap. Nil fills.
