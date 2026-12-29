@@ -37,16 +37,13 @@ enum PlanDrawerLayout {
     }
 }
 
-/// Where the inspector draws the plan inline: pinned atop Activity, or first on the Files
-/// viewer's page before the session's first edit (`SessionStartView`).
+/// Where the inspector draws the plan inline: pinned atop Activity.
 enum InlinePlanSurface: Hashable, Sendable {
     case activity
-    case files
 
     var tab: InspectorTab {
         switch self {
         case .activity: return .activity
-        case .files: return .files
         }
     }
 }
@@ -80,13 +77,7 @@ enum PlanPlacement {
         inlineExpanded: Bool
     ) -> ToggleAction {
         guard let inline else { return .drawer }
-        switch inline {
-        case .activity:
-            return inlineExpanded ? .collapseInline : .revealInline(.activity)
-        case .files:
-            // The page has no folded state: bring the plan into view.
-            return .revealInline(.files)
-        }
+        return inlineExpanded ? .collapseInline : .revealInline(inline)
     }
 
     /// Whether the drawer draws: open, with steps to show, not already inline in the

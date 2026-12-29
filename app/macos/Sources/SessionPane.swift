@@ -465,7 +465,6 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         changesStore.setDefersHunkParsing(!inspectorState.isOpen)
         changesStore.apply(event, sessionID: sessionID)
-        noteSessionEditsIfAny()
         if inspectorState.isOpen || agentsStore.overview.mode != .hidden {
             flushDeferredInspectorEvents()
             filesStore.apply(event)
@@ -505,13 +504,6 @@ final class SessionPane: ObservableObject, Identifiable {
         )
     }
 
-    @MainActor
-    private func noteSessionEditsIfAny() {
-        if inspectorState.fileListIsAutomatic, !changesStore.sessionFiles.isEmpty {
-            inspectorState.sessionEditsBegan(hasOpenFile: filesStore.activeBuffer != nil)
-        }
-    }
-
     /// Apply a burst of host events (a connect's catch-up) with each Inspector store
     /// rebuilding its lists once at the end; per event, each rebuild re-sorted everything
     /// and a long busy turn held the main thread for seconds.
@@ -522,8 +514,6 @@ final class SessionPane: ObservableObject, Identifiable {
                 commandsStore.coalescingRebuilds(body)
             }
         }
-        // `sessionFiles` was stale during the batch.
-        noteSessionEditsIfAny()
     }
 
     @MainActor
@@ -784,10 +774,6 @@ final class SessionPane: ObservableObject, Identifiable {
             )
         }
         self.inspectorState = inspectorBundle.0
-        if !resuming {
-            // Nothing to list under Session yet: start on the workspace tree.
-            MainActor.assumeIsolated { inspectorBundle.0.beginAutomaticFileList() }
-        }
         self.changesStore = inspectorBundle.1
         self.filesStore = inspectorBundle.2
         composer.referenceDirectory = { [weak filesStore, directory] in

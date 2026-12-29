@@ -252,7 +252,17 @@ final class InspectorFilesStore: ObservableObject {
     @Published var followReads: Bool = UserDefaults.standard.bool(forKey: InspectorFilesStore.followReadsKey) {
         didSet {
             UserDefaults.standard.set(followReads, forKey: Self.followReadsKey)
+            // Turning it on asks to move on from the file that is open now.
+            if followReads, let activeFilePath { followedPaths.insert(activeFilePath) }
         }
+    }
+
+    /// Open files that following the agent's reads put there. It moves on only from one of
+    /// these, never from a file the user opened or picked (`isHeldByUser`).
+    private var followedPaths: Set<String> = []
+
+    private var isHeldByUser: Bool {
+        activeBuffer.map { !followedPaths.contains($0.path) } ?? false
     }
 
     /// Share wrapping across open files without changing the default for future sessions.
@@ -449,9 +459,10 @@ final class InspectorFilesStore: ObservableObject {
         recordRecentlyRead(resolved)
 
         if allowAutoFollow && followReads {
-            // Never yank away from an active buffer that has unsaved user edits.
-            if activeBuffer?.isDirty != true {
+            // Never yank away from a file the user opened, or one with unsaved edits.
+            if !isHeldByUser, activeBuffer?.isDirty != true {
                 openFile(path: resolved, line: ref.startLine, endLine: ref.endLine)
+                followedPaths.insert(resolved)
             }
         }
     }
@@ -479,6 +490,7 @@ final class InspectorFilesStore: ObservableObject {
     func openFile(path rawPath: String, line: Int? = nil, endLine: Int? = nil) -> OpenFileBuffer? {
         let resolved = resolvePath(rawPath)
         guard !resolved.isEmpty else { return nil }
+        followedPaths.remove(resolved)
 
         let normalizedLine = line.map { max(1, $0) }
         let highlightRange: ClosedRange<Int>? = {
@@ -518,6 +530,7 @@ final class InspectorFilesStore: ObservableObject {
         guard let idx = openBuffers.firstIndex(where: { $0.path == path }) else { return }
         guard openBuffers[idx].text != newText else { return }
         openBuffers[idx].text = newText
+        followedPaths.remove(path)  // Edited, it is the user's.
     }
 
     func updateSelection(_ lineRange: ClosedRange<Int>?, for path: String) {
@@ -584,6 +597,7 @@ final class InspectorFilesStore: ObservableObject {
     func selectFile(path: String) {
         guard openBuffers.contains(where: { $0.path == path }) else { return }
         willNavigate?(.source(path))
+        followedPaths.remove(path)
         activeFilePath = path
         recheckFileOnDisk(path: path)
     }
@@ -591,6 +605,7 @@ final class InspectorFilesStore: ObservableObject {
     func closeFile(path: String) {
         guard let idx = openBuffers.firstIndex(where: { $0.path == path }) else { return }
         openBuffers.remove(at: idx)
+        followedPaths.remove(path)
         if activeFilePath == path {
             if openBuffers.isEmpty {
                 activeFilePath = nil
@@ -598,6 +613,8 @@ final class InspectorFilesStore: ObservableObject {
                 let nextIdx = min(idx, openBuffers.count - 1)
                 let nextPath = openBuffers[nextIdx].path
                 activeFilePath = nextPath
+                // Closing their file lets go of it, whoever opened the one behind it.
+                if followReads { followedPaths.insert(nextPath) }
                 recheckFileOnDisk(path: nextPath)
             }
         }

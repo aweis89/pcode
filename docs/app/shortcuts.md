@@ -165,6 +165,7 @@ first use of the gesture.
 | `⇧⌘O` | Search sessions by title and content in **This Space**, **All Spaces**, or a single project |
 | `⇧⌘B` | Fork the current session from any turn |
 | `⌃⌘B` | Show the current session's [fork family](sessions.md#forking-sessions-into-git-worktrees) |
+| `⌃⌘I` | Show what the current session runs with: model, access, thinking, MCP servers, skills and instruction files |
 | `⌘O` | Open the current session's folder in your external editor |
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
 | `↑` / `↓` in session search | Move through the results and **Peek** at each match beside the list |
@@ -176,13 +177,14 @@ first use of the gesture.
 
 ## Composer, side threads, and conversation tree
 
-Model, effort, and plan shortcuts work window-wide and target Conductor or a
+Model, effort, thinking, and plan shortcuts work window-wide and target Conductor or a
 live Peek card when focused.
 
 | Keys | Action |
 | --- | --- |
 | `⌘L` | Open the model picker |
 | `⌥⌘N` / `⌥⌘P` | Increase / decrease reasoning effort |
+| `⌃⌘T` | Show or hide thinking |
 | `⇧⌘A` | Open the `@` file picker |
 | `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
 | `⌃` then `v` | Dictate: again to stop |

@@ -215,10 +215,10 @@ private struct WorkspaceShortcutKeys: View {
         .showSessions, .splitSessions,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .rotateSplits, .moveSplitLeft, .moveSplitRight, .zoomSplit,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .reviewChanges,
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .showForks, .sessionInfo, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .inspectorApps, .toggleLiveBrowser, .conversationTree,
         .previousAgent, .nextAgent, .toggleConductor, .quickOpenFile,
-        .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
+        .expandInspector, .modelPicker, .effortUp, .effortDown, .toggleThinking, .togglePlan, .usage, .toggleUnread,
         .dictate,
     ]
 
@@ -377,9 +377,9 @@ struct WorkspaceView: View {
         }
     }
 
-    /// Room for the focused session's controls beside the names, folded.
+    /// Room for the focused session's controls beside the names.
     private var titleControlsAllowance: CGFloat {
-        WindowTitleBarMetrics.foldedControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
+        WindowTitleBarMetrics.minControlsWidth(modelInTitleBar: modelPlacement == .titleBar)
     }
 
     private func titleSpan(windowWidth: CGFloat, detailMinX: CGFloat) -> SessionTitles.Span? {

@@ -9,9 +9,11 @@ Open **Files** in the title bar (`⌥⌘1`, `/diffs`, or **Files** under the `+N
 
 To inspect a running session without following every update, open [In progress](sessions.md#in-progress) in the Inbox. Its read-only snapshot uses the same Session edits as this tab.
 
+**Files** opens on **All**, the files on disk, in every session, and stays on the list you pick: an edit never switches it. To go to the changes, click **Session** or **Branch**, the `+N −M` status in the title bar, or an edit in the conversation. The panel itself starts closed in a new session.
+
 ## Live streaming diffs
 
-In the default **Session** scope, diffs appear as soon as the model starts generating a file-edit or file-write tool call, before anything hits disk:
+In the **Session** scope, diffs appear as soon as the model starts generating a file-edit or file-write tool call, before anything hits disk:
 
 1. As the model streams tool arguments, pcode parses them line by line (roughly 20 times per second) and renders a live preview directly in the Files tab.
 2. While an edit is streaming, pulsing green dots mark the diff header, the file list, and the **Files** tab header.
@@ -30,7 +32,7 @@ Under `…`, switch **Session Edits** between **Combined per File** (grouped by 
 
 The file list sits on the right, so the code stays next to the conversation. When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
 
-The pin button (**Follow incoming edits**, on by default) keeps new edits in view. Scrolling up pauses Follow automatically so you can read earlier hunks without getting pulled back down; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
+The pin button (**Follow incoming edits**, on by default) keeps new edits in view until you go somewhere yourself. Opening a file's diff from the transcript or the list, stepping between files, clicking a line, or scrolling pauses it, and the file you are reading stays put while others change (in **Edits as They Happen**, scrolling pauses it only once you leave the end). Click the pin to follow again; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
 
 ## Line references into the composer (`⌘L`)
 
@@ -44,18 +46,6 @@ The reference shows as a short label, such as **orders.py:35–36**, and the cod
 `⌘L` works the same way from a cursor or selection in **Source** mode (inserting `@path` when nothing is selected). While focus is inside the diff viewer, press `[` and `]` to step between changed files.
 
 In Pcode.app, `/diffs` opens this tab instead of the terminal diff browser. The CLI [`/diffs`](../commands.md#diff-browser) browser (also available when attached to the same background session from a terminal) adds persistent `Since review` checkpoints (`Ctrl+A`) and inline review notes (`Ctrl+N`); see [Review the changes: `/diffs`](../guide/scrollback.md#review-the-changes-diffs).
-
-## Session start view
-
-Before the session's first edit lands, the Files tab shows a session start view instead of an empty diff:
-
-- **Plan**, the agent's live checklist as soon as it has one (shared with the composer meter and [Activity](activity.md)). While it's on screen here or in Activity, the composer doesn't float a second copy, and the plan shortcut (`⇧⌘K`) points at this one instead.
-- **Read by the agent**, up to 12 recently read files (newest first); click any row to open it in **Source**.
-- **Start on a backlog task**, up to 5 unstarted, unblocked tasks from [the Task Board](board.md) on a blank session.
-- **Existing working-tree changes**, when git already has uncommitted or branch changes this session didn't make, with a **Show** jump straight to **Branch**.
-- **This session**, listing the active model and effort, sandbox state, every loaded skill, enabled MCP servers, and clickable instruction files (`AGENTS.md`, `CLAUDE.md`, and similar).
-
-As soon as the first edit lands, the list switches to **Session** automatically unless you already picked another view or opened a file.
 
 ## Reviewing Session, Branch, and Single Edit scopes
 
@@ -80,7 +70,7 @@ Long lines scroll horizontally by default. Click the wrap arrow beside **Source*
 
 A few things built specifically around working alongside an agent:
 
-- Turn on **Follow Files the Agent Reads** in `…` (off by default) to have the editor open files and jump to the exact line range as the agent reads them. It never switches away from a buffer with unsaved edits.
+- Turn on **Follow Files the Agent Reads** in `…` (off by default) to have the editor open files and jump to the exact line range as the agent reads them. It never switches away from a file you opened yourself, from a link or the list, or one with unsaved edits; close that file, or turn the setting off and on, to follow again.
 - Clean open files reload automatically when the agent or an external tool modifies them on disk. If you have unsaved edits when disk changes, a banner offers **Reload** or **Keep Mine** (and **Save Copy** or **Close** if the file was moved or deleted).
 - Markdown files open in a formatted **Reader** view with clickable workspace links and copyable code blocks; switch to raw editing with **Edit** in the toolbar.
 - Quick Open (`⌘P`) indexes tracked and non-ignored files via `git ls-files` (up to 20,000 files), ranking open tabs and recently read files first. The **All** tree starts with a **Recently Read** list (up to 5 files), badges changed files and parent folders, and skips noisy build or dependency directories (`.venv`, `node_modules`, `DerivedData`, `target`, `.worktrees`, and similar) while keeping dotfiles like `.envrc` and `.gitignore`.

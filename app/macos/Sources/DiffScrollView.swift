@@ -72,6 +72,9 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     private var isAnimatingScrollToFile = false
     private var isFollowPinnedToBottom = false
     private var lastDocumentHeight: CGFloat = 0
+    private var lastClipY: CGFloat = 0
+    /// The view moved up or down, not by our doing, since `handleLiveScrolled` last looked.
+    private var movedByUser = false
 
     // Callbacks wired by Coordinator
     var onToggleCollapse: ((String, String) -> Void)?
@@ -86,6 +89,8 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     var onReferenceSelection: (() -> Bool)?
     var onOpenFocusedInEditor: (() -> Bool)?
     var onUserScrolledAwayFromBottom: (() -> Void)?
+    /// The user scrolled up or down, wherever that landed.
+    var onUserScrolled: (() -> Void)?
     var onToggleWrap: (() -> Void)?
 
     init(theme: DiffTheme, syntaxStore: DiffSyntaxStore) {
@@ -180,10 +185,10 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
             let maxOriginY = max(0, oldHeight - viewportH)
             return previousClipY + smoothGlide.remainingOffset >= maxOriginY - 24
         }()
-        // What the viewport shows now, so a following glide keeps it in place when a section
-        // above it changes height (a parallel edit's preview growing, or a preview swapped
-        // for its finished diff) instead of measuring from the bottom and pushing it down.
-        let viewportAnchor = followBottom ? snapshot.contentAnchor(atY: previousClipY) : nil
+        // What the viewport shows now, to keep it in place when a section above it changes
+        // height or a newer file is listed before it. A following glide measures from it
+        // too, instead of from the bottom, which would push it down.
+        let viewportAnchor = snapshot.contentAnchor(atY: previousClipY)
         // Wrapping (or a new wrap width) keeps every row and changes only heights: keep the
         // row at the top of the viewport there, so line references stay where the reader is.
         let rowAnchor = (wrapChanged || wrapWidthChanged) && !layoutChanged
@@ -242,11 +247,17 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
             stopDisplayLink()
         }
 
-        if !keptBottom, let rowAnchor, let scrollView = enclosingScrollView,
-           let anchoredY = newSnapshot.y(of: rowAnchor)
+        // An animated jump to a file, or a bounce past either end, is already going somewhere.
+        let oldMaxY = max(0, oldHeight - viewportH)
+        if !keptBottom, !isAnimatingScrollToFile, (0...oldMaxY + 0.5).contains(previousClipY), let scrollView = enclosingScrollView,
+           let anchoredY = rowAnchor.flatMap({ newSnapshot.y(of: $0) })
+               ?? viewportAnchor.flatMap({ newSnapshot.y(of: $0) })
         {
             let maxOriginY = max(0, targetDocHeight - scrollView.contentView.bounds.height)
-            setClipOriginY(max(0, min(maxOriginY, anchoredY)), in: scrollView)
+            let targetY = max(0, min(maxOriginY, anchoredY))
+            if abs(targetY - scrollView.contentView.bounds.origin.y) > 0.5 {
+                setClipOriginY(targetY, in: scrollView)
+            }
         }
 
         // Reconcile mounted views in-place instead of wholesale unmount/remount,
@@ -390,6 +401,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     // MARK: - Scroll Notifications & 120Hz CADisplayLink
 
     func handleLiveScrollBegan() {
+        movedByUser = false
         if smoothGlide.isActive {
             // Let user take over immediately without fighting their fingers.
             resetToStreamingGlide()
@@ -397,8 +409,19 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         }
     }
 
+    /// The user's own scrolling moved something. A sideways swipe posts this too.
+    func handleLiveScrolled() {
+        guard movedByUser else { return }
+        movedByUser = false
+        onUserScrolled?()
+    }
+
     func handleClipBoundsDidChange() {
+        let clipY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        let moved = abs(clipY - lastClipY) > 0.5
+        lastClipY = clipY
         guard programmaticScrollDepth == 0 else { return }
+        if moved { movedByUser = true }
         mountViews(in: viewportRect)
         (enclosingScrollView as? DiffScrollView)?.updateStickyHeader()
 
@@ -718,7 +741,11 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
             if lower == "o", onOpenFocusedInEditor?() == true { return }
         }
         super.keyDown(with: event)
+        if Self.scrollKeyCodes.contains(event.keyCode) { onUserScrolled?() }
     }
+
+    /// Up, Down, Page Up, Page Down, Home, End and Space.
+    private static let scrollKeyCodes: Set<UInt16> = [126, 125, 116, 121, 115, 119, 49]
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
@@ -794,6 +821,16 @@ final class DiffScrollView: VirtualizedScrollView {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.diffDocumentView.handleLiveScrollBegan()
+            }
+        })
+        // Only the user's own scrolling posts this: wheel, trackpad or scroller.
+        observers.append(nc.addObserver(
+            forName: NSScrollView.didLiveScrollNotification,
+            object: self,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.diffDocumentView.handleLiveScrolled()
             }
         })
     }
@@ -934,6 +971,7 @@ struct NativeDiffScrollView: NSViewRepresentable {
     let onReferenceSelection: () -> Bool
     let onOpenFocusedInEditor: () -> Bool
     let onUserScrolledAwayFromBottom: () -> Void
+    let onUserScrolled: () -> Void
     var onToggleWrap: (() -> Void)? = nil
     var showsFileHeaders = true
 
@@ -970,6 +1008,7 @@ struct NativeDiffScrollView: NSViewRepresentable {
         doc.onReferenceSelection = onReferenceSelection
         doc.onOpenFocusedInEditor = onOpenFocusedInEditor
         doc.onUserScrolledAwayFromBottom = onUserScrolledAwayFromBottom
+        doc.onUserScrolled = onUserScrolled
         doc.onToggleWrap = onToggleWrap
 
         let bottomPadding: CGFloat = selection != nil ? 56 : 16

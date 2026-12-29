@@ -96,6 +96,8 @@ struct CommandPalette: Equatable {
                 case .effortUp: return "brain.head.profile"
                 case .effortDown: return "brain"
                 case .togglePlan: return "checklist"
+                case .toggleThinking: return "eye"
+                case .sessionInfo: return "info.circle"
                 case .insertFile: return "at"
                 case .dictate: return "mic"
                 case .commandPalette: return "command"
@@ -139,6 +141,8 @@ struct CommandPalette: Equatable {
                 case .conversationTree: words += ["tree", "branch", "rewind"]
                 case .showForks: words += ["tree", "family", "parent", "related", "sessions"]
                 case .toggleShell: words += ["terminal", "drawer"]
+                case .toggleThinking: words += ["reasoning"]
+                case .sessionInfo: words += ["status", "access", "sandbox", "mcp", "skills", "instructions", "agents.md"]
                 case .usage: words += ["limits", "quota", "rate"]
                 case .modelPicker: words += ["model", "provider"]
                 default: break
@@ -445,6 +449,9 @@ extension Workspace {
             return sessionSplit.neighbour(1) != nil && spaceLayout.visible.contains(.sessions)
         case .showForks:
             return !showingDirectoryPicker && ForkFamilies(rowFacts).mark(for: selectedPane?.sessionID) != nil
+        case .sessionInfo:
+            return !showingDirectoryPicker
+                && selectedPane.map { WindowTitleBar.hasSessionControls(pane: $0, workspace: self) } == true
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker
         case .insertFile, .dictate:
@@ -452,7 +459,7 @@ extension Workspace {
                 && !DictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
         case .toggleShell:
             return true
-        case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
+        case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .toggleThinking, .togglePlan,
              .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleLiveBrowser, .toggleUnread:
             return selectedPane != nil
@@ -488,7 +495,10 @@ extension Workspace {
         case .modelPicker: openModelPickerForActiveOrPeek()
         case .effortUp: adjustEffortForActiveOrPeek(1)
         case .effortDown: adjustEffortForActiveOrPeek(-1)
+        case .toggleThinking: toggleThinkingForActiveOrPeek()
         case .togglePlan: togglePlanForActiveOrPeek()
+        case .sessionInfo:
+            if canPerform(action) { selectedPane?.composer.pendingPopover = .info } else { NSSound.beep() }
         case .insertFile, .dictate:
             guard canPerform(action), let composer = selectedPane?.composer else { return }
             if action == .insertFile { composer.openFilePicker() }

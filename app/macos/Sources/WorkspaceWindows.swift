@@ -91,7 +91,6 @@ final class WorkspaceWindows: NSObject {
         let saved = WorkspaceWindowState.restored(from: UserDefaults.standard.data(forKey: defaultsKey),
                                                        available: Set(spaces.spaces.map(\.id)))
         primary.restoreFrame(saved.first?.frame)
-        InspectorState.workspaceWindow = primary.window
         let id = saved.first?.spaceID ?? spaces.activeSpaceID
         workspace.activateSpace(id)
         if !workspace.hasRestored { workspace.restore() }
@@ -158,7 +157,6 @@ final class WorkspaceWindows: NSObject {
                 workspace.objectWillChange.send()
             }
         }
-        InspectorState.workspaceWindow = controller.window
         controller.workspace.spaceStore.select(controller.workspace.activeSpaceID)
         save()
     }
@@ -169,7 +167,6 @@ final class WorkspaceWindows: NSObject {
         if open.count == 1 { save() }
         open.remove(at: index)
         controller.workspace.detachSpacePresentation()
-        InspectorState.workspaceWindow = open.first?.window
         save()
     }
 
