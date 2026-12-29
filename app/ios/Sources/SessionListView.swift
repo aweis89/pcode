@@ -29,9 +29,16 @@ struct SessionListView: View {
                             }
                             .listRowBackground(rowBackground(for: section.group, hasFailed: session.state == "failed"))
                             .swipeActions(allowsFullSwipe: true) {
-                                if section.group == .unread, session.mark != nil {
+                                if section.group == .unread,
+                                   gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
                                     Button("Mark Read", systemImage: "envelope.open") {
                                         withAnimation { gateway.markRead(session) }
+                                    }
+                                    .tint(.blue)
+                                } else if section.group == .read, session.group != "needs",
+                                          gateway.syncsRead, gateway.status == .connected {
+                                    Button("Mark Unread", systemImage: "envelope.badge") {
+                                        withAnimation { gateway.markUnread(session) }
                                     }
                                     .tint(.blue)
                                 }

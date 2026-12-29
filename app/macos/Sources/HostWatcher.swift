@@ -145,6 +145,35 @@ struct HostStatus: Equatable {
         return parseStoppedUnseenFile(file, expectedSessionID: sessionID, uid: Darwin.getuid())
     }
 
+    /// Fresh live host entry for `sessionID` directly from `hosts/`, avoiding stale cache
+    /// races with `HostWatcher`'s coalesced scan when applying external read marks.
+    static func liveStatus(
+        forSessionID sessionID: String,
+        in directory: URL = SessionInfo.hostRoot
+    ) -> HostStatus? {
+        guard PCode.valid(sessionID, length: 1...64),
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil)
+        else { return nil }
+        let uid = Darwin.getuid()
+        var matches: [HostStatus] = []
+        for file in files where file.pathExtension == "json" {
+            var st = stat()
+            guard Darwin.lstat(file.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == uid,
+                  let data = try? Data(contentsOf: file),
+                  let status = HostStatus.parse(data),
+                  status.hostID == file.deletingPathExtension().lastPathComponent,
+                  status.sessionID == sessionID,
+                  kill(status.pid, 0) == 0,
+                  HostProcess.isPCodeOrHost(status.pid)
+            else { continue }
+            matches.append(status)
+        }
+        return HostStatus.bySession(matches)[sessionID]
+    }
+
     /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) whose last turn
     /// finished unseen while no client was attached.
     static func stoppedUnseen(in directory: URL = SessionInfo.hostRoot) -> [String: Double] {
