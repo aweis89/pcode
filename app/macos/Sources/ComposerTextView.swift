@@ -557,6 +557,18 @@ final class ComposerTextView: NSTextView {
         return convert(inWindow, from: nil).origin
     }
 
+    // SwiftUI can reparent the session's editor in one update. AppKit hands the
+    // keyboard back to the window on removal, before viewDidMoveToWindow runs.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, let window, window.firstResponder === self {
+            remountFocusWindow = window
+            DispatchQueue.main.async { [weak self] in self?.remountFocusWindow = nil }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    weak var remountFocusWindow: NSWindow?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onWindowChange?()

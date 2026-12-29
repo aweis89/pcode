@@ -26,6 +26,43 @@ struct ComposerTests {
         #expect(!session.isViewed)
     }
 
+    @Test @MainActor func remountKeepsTypingInTheFocusedPrompt() throws {
+        let session = ComposerSession(directory: FileManager.default.temporaryDirectory.path,
+                                      resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let content = try #require(window.contentView)
+        let editor = session.editor
+        content.addSubview(editor)
+        session.focus()
+        let text = editor.textView
+        text.insertText("ac", replacementRange: text.selectedRange())
+        text.setSelectedRange(NSRange(location: 1, length: 0))
+
+        editor.removeFromSuperview()
+        content.addSubview(editor)
+        #expect(window.firstResponder === text)
+        if let target = window.firstResponder as? NSTextView {
+            target.insertText("b", replacementRange: target.selectedRange())
+        }
+        #expect(text.string == "abc")
+
+        // A new keyboard owner or a cancelled request wins over a transient remount.
+        let other = NSTextView(frame: content.bounds)
+        content.addSubview(other)
+        editor.removeFromSuperview()
+        window.makeFirstResponder(other)
+        content.addSubview(editor)
+        #expect(window.firstResponder === other)
+
+        session.focus()
+        editor.removeFromSuperview()
+        session.clearPendingFocus()
+        content.addSubview(editor)
+        #expect(window.firstResponder !== text)
+    }
+
     @Test @MainActor func expandedOverviewRejectsImmediateAndDeferredParentFocus() throws {
         let dir = FileManager.default.temporaryDirectory.path
         let session = ComposerSession(directory: dir, resumeSessionID: nil,
