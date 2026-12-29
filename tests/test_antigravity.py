@@ -437,6 +437,52 @@ def test_a_crash_mid_turn_fails_it_and_the_next_turn_starts_over(fake_agy, tmp_p
     assert "[User]\none" in prompts(fake_agy)[-1][0]["text"]
 
 
+def _reply(text, provider, response_id=None):
+    return ModelResponse(
+        parts=[TextPart(text)], provider_name=provider, provider_response_id=response_id
+    )
+
+
+def test_a_session_joined_from_another_model_resumes_after_a_restart(
+    fake_agy, tmp_path, monkeypatch
+):
+    told = []
+    monkeypatch.setattr("pcode.claude_notices.tell", told.append)
+    earlier = [
+        ModelRequest(parts=[UserPromptPart("one " + "x" * 150_000)]),
+        _reply("from gpt", "openai-codex", "resp_1"),
+    ]
+
+    async def go():
+        first = await agent_for(AcpModel("fake-neon"), tmp_path).run("two", message_history=earlier)
+        assert len(told) == 1  # The switch itself has to replay, and trims.
+        # A new model object: pcode restarted, so no live process is left.
+        await agent_for(AcpModel("fake-neon"), tmp_path).run(
+            "three", message_history=first.all_messages()
+        )
+
+    run(go())
+    assert [e["params"]["sessionId"] for e in fake_agy("session/resume")] == ["s-1"]
+    assert len(fake_agy("session/new")) == 1
+    assert prompts(fake_agy)[-1] == [{"type": "text", "text": "three"}]
+    assert len(told) == 1
+
+
+def test_a_session_that_missed_another_models_turn_is_replayed(fake_agy, tmp_path):
+    antigravity._record_turn("s-old", 2)
+    earlier = [
+        ModelRequest(parts=[UserPromptPart("one")]),
+        _reply("ok", "antigravity", "s-old#1"),
+        ModelRequest(parts=[UserPromptPart("two")]),
+        _reply("from gpt", "openai-codex", "resp_1"),
+        ModelRequest(parts=[UserPromptPart("three")]),
+        _reply("ok", "antigravity", "s-old#2"),
+    ]
+    run(agent_for(AcpModel("fake-neon"), tmp_path).run("four", message_history=earlier))
+    assert fake_agy("session/resume") == []
+    assert "from gpt" in prompts(fake_agy)[-1][0]["text"]
+
+
 def test_a_session_that_cannot_resume_is_replayed(fake_agy, tmp_path):
     antigravity._record_turn("gone-1", 1)
     earlier = [
@@ -537,6 +583,25 @@ def test_a_new_session_replays_the_interrupted_request_too(fake_agy, tmp_path):
     replayed, latest = prompts(fake_agy)[-1]
     assert "[User]\nhalf-done ask" in replayed["text"]
     assert latest == {"type": "text", "text": "after"}
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_prompt_the_session_never_got_is_sent_with_the_next(fake_agy, tmp_path, restarted):
+    async def go():
+        model = AcpModel("fake-neon")
+        first = await agent_for(model, tmp_path).run("one")
+        # "two" went to another model and was cancelled before any reply.
+        kept = interrupted(first.all_messages(), "two")
+        if restarted:
+            model = AcpModel("fake-neon")
+        return await agent_for(model, tmp_path).run("three", message_history=kept)
+
+    result = run(go())
+    assert len(fake_agy("session/new")) == 1
+    missed, latest = prompts(fake_agy)[-1]
+    assert "[User]\ntwo" in missed["text"] and "one" not in missed["text"]
+    assert latest == {"type": "text", "text": "three"}
+    assert result.all_messages()[-1].provider_response_id == "s-1#2"
 
 
 def test_two_cancels_in_a_row_still_continue_the_session(fake_agy, tmp_path):
