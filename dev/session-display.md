@@ -136,7 +136,7 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 | Event | Behaviour |
 |---|---|
 | Turn ends while you are following live | The answer stays where it is. Follow-ups, if any, appear below it and the view follows them, stopping with their top near the top of the window if they don't fit |
-| Turn ends with an answer taller than the window | The answer's first line stays on screen; follow-ups are below it |
+| Turn ends with an answer taller than the window | The answer's first line stays on screen, with the "Worked for" row above it; follow-ups are below it |
 | Turn ends while you are reading earlier | Nothing moves; Latest leads to the end of the answer |
 | Open an idle session | Where you left it, or the unread mark; otherwise the end of the transcript, on the latest answer |
 | Open a review notification | The end of the transcript |

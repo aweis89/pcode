@@ -14,6 +14,12 @@ struct TurnWork: Equatable {
 
     static let idPrefix = "turn-work-"
 
+    /// Gap between the row and what follows it.
+    static let spacingAfter: CGFloat = 10
+    /// What the row takes above an answer. A view that stops at the answer leaves this much of
+    /// the work showing, and the row takes its place when the turn ends.
+    static let room: CGFloat = ToolGroupCardView.rowHeight + spacingAfter
+
     var title: String {
         guard let elapsed, elapsed >= 1 else { return "Worked" }
         return "Worked for \(ComposerStatus.formatElapsed(elapsed))"
@@ -98,7 +104,7 @@ extension ToolGrouper.Projection {
                         work: TurnWork(
                             turnID: turn.id, elapsed: foldCount == 1 ? elapsed[turn.id] : nil,
                             rowIDs: hidden.map(\.id)))),
-                    spacingAfter: 10))
+                    spacingAfter: TurnWork.spacingAfter))
                 if isExpanded {
                     rows += hidden
                 } else {
@@ -253,6 +259,22 @@ extension Narration {
         var start = end
         while start > 0, messageID(for: items[start - 1]) == key { start -= 1 }
         return start
+    }
+
+    /// Whether the answer that starts at `index` stands right below its turn's work: the
+    /// finished turn's "Worked for" row, or the rows that one will stand for.
+    static func followsWork(_ index: Int, in items: [TranscriptItem]) -> Bool {
+        // Right below another message, it signs that one off or goes on from it.
+        guard index > 0, messageID(for: items[index - 1]) == nil else { return false }
+        for item in items[..<index].reversed() where item.depth == 0 {
+            if isToolLike(item) { return true }
+            if let key = messageID(for: item) {
+                if isToUser(messageID: key) { return false }
+            } else if ToolGrouper.Projection.staysOutOfFolds(item) {
+                return false
+            }
+        }
+        return false
     }
 
     /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.

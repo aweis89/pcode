@@ -376,19 +376,24 @@ final class TranscriptFolding {
     //
     // A turn that ends live has its work on display, and folding it takes those rows away. It
     // waits in `itemizedTurnRows` until none of them is on screen or in use, so nothing the
-    // reader is looking at ever disappears or moves. Only a projection asked to
+    // reader is looking at ever disappears or moves. The exception is the line or so showing
+    // above an answer the view stopped at, whose room is meant for the fold's row. Only a projection asked to
     // (`TurnFolds`: the turn just ended, or a later check) lets a turn go: with
     // nothing else changing, the scroll position makes up for the lost rows exactly. History
     // has nothing on display and folds as it loads.
 
     /// Whether folding `rowIDs` away would take something the reader can see or is using.
-    private func turnFoldDisturbsReader(_ rowIDs: [String], in context: FoldContext) -> Bool {
+    /// Of rows above `givesWayAbove`, only what is below it counts as seen.
+    private func turnFoldDisturbsReader(
+        _ rowIDs: [String], givesWayAbove: CGFloat? = nil, in context: FoldContext
+    ) -> Bool {
         let viewport = context.viewport ?? .zero
+        let top = max(viewport.minY, givesWayAbove ?? viewport.minY)
         return rowIDs.contains { id in
             guard let index = context.indexByID[id], context.entries.indices.contains(index) else { return false }
             if isRowInUse(at: index, in: context) { return true }
             let entry = context.entries[index]
-            return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > viewport.minY + 0.5
+            return entry.yOffset < viewport.maxY && entry.yOffset + entry.height > top + 0.5
         }
     }
 
@@ -483,10 +488,13 @@ final class TranscriptFolding {
         in context: FoldContext, turnFolds: TurnFolds, bypassCommandSectionHolds: Bool,
         run: (ProjectionInputs) -> ToolGrouper.Projection
     ) -> ToolGrouper.Projection {
+        let answerTop = turnFolds == .clearOfReader ? context.heldAnswerTop() : nil
         switch turnFolds {
         case .none, .endOfSection: break
         case .clearOfReader:
-            itemizedTurnRows = itemizedTurnRows.filter { turnFoldDisturbsReader($0.value, in: context) }
+            itemizedTurnRows = itemizedTurnRows.filter {
+                turnFoldDisturbsReader($0.value, givesWayAbove: answerTop, in: context)
+            }
         case .all: itemizedTurnRows.removeAll()
         }
         let projection = projectHoldingCommandSections(
@@ -503,7 +511,8 @@ final class TranscriptFolding {
         var holds = false
         for turnID in folding {
             let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs, in: context)
-            guard turnFolds == .clearOfReader ? turnFoldDisturbsReader(rows, in: context) : !rows.isEmpty
+            guard turnFolds == .clearOfReader
+                ? turnFoldDisturbsReader(rows, givesWayAbove: answerTop, in: context) : !rows.isEmpty
             else { continue }
             itemizedTurnRows[turnID] = rows
             holds = true
@@ -551,8 +560,13 @@ final class TranscriptFolding {
 
     /// Whether a held turn or section is out of the reader's way.
     func canFoldHeldWork(in context: FoldContext) -> Bool {
-        itemizedTurnRows.values.contains { !turnFoldDisturbsReader($0, in: context) }
-            || canFoldHeldSection(in: context)
+        if !itemizedTurnRows.isEmpty {
+            let answerTop = context.heldAnswerTop()
+            if itemizedTurnRows.values.contains(where: {
+                !turnFoldDisturbsReader($0, givesWayAbove: answerTop, in: context)
+            }) { return true }
+        }
+        return canFoldHeldSection(in: context)
     }
 
     func canFoldHeldSection(in context: FoldContext) -> Bool {

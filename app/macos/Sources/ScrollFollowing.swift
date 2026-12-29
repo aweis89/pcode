@@ -233,7 +233,7 @@ final class ScrollFollowing {
 
     // MARK: Stopping at an answer
 
-    /// Gap kept above a held answer's first line.
+    /// Gap kept above a held answer's first line, or above the "Worked for" row over it.
     static let answerTopMargin: CGFloat = 12
 
     /// Following stops once the turn's answer reaches the top of the viewport, so streaming
@@ -243,11 +243,12 @@ final class ScrollFollowing {
     /// The answer following last stopped at or already passed; each answer holds once.
     private var doneAnswerID: String?
     /// The answer following is paused at, until the reader scrolls past its top or it folds.
-    private var heldAnswerID: String?
+    private(set) var heldAnswerID: String?
 
     var isHoldingAnswer: Bool { heldAnswerID != nil }
 
-    /// An answer, and the scroll origin that puts its first line at the top.
+    /// An answer, and the scroll origin to read it from: its first line at the top, under the
+    /// "Worked for" row if it has one.
     struct Answer {
         let messageID: String
         let originY: CGFloat

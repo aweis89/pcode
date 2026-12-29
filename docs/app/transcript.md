@@ -34,7 +34,7 @@ Commands don't appear there on their own. One shows only when the agent attached
 
 Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
 
-If you have scrolled up when a turn finishes, the view stays where you are; **Latest ↓**, next to the model name by the editor, takes you to the end of the answer. With the model controls in the title bar, it is an arrow in the transcript's corner. A long answer opens at its first line, and one still being written stops scrolling once its first line reaches the top, so you can read it from the start. Side threads and sub-agent transcripts do the same.
+If you have scrolled up when a turn finishes, the view stays where you are; **Latest ↓**, next to the model name by the editor, takes you to the end of the answer. With the model controls in the title bar, it is an arrow in the transcript's corner. A long answer opens at its first line, right under its **Worked for** row, and one still being written stops scrolling there once it reaches the top, so you can read it from the start. Side threads and sub-agent transcripts do the same.
 
 ## Native rendering, smooth reveal, and layout stability
 
@@ -60,7 +60,7 @@ Progress notes the agent writes between tool calls render at full size in Activi
 
 While a turn runs, only the current step shows in full. When the agent moves on to the next one, the last step folds into a line with its opening words, how many tools it used and how long they took, so a long turn stays easy to scan. Click a line to open that step. Steps stay open while something in them is still running, while you're reading further up, and when the note is long, and errors always stay in view. To keep every step open, turn off **Fold earlier steps while working** in **Settings > Transcript**.
 
-Once a turn finishes, everything between your prompt and the answer folds into one line, such as `Worked for 3m 12s · 42 tools · 5 edits`. Click it to see the turn as it ran, and again to put it away. Work that is still on your screen when the turn ends stays open until you have scrolled past it, so nothing you are reading moves. Warnings, errors, and replies to messages you sent mid-turn stay in view, and searching **Everything** with Find (⌘F) unfolds it all so it can be searched. To keep finished turns open, turn off **Fold finished work** in **Settings > Transcript**.
+Once a turn finishes, everything between your prompt and the answer folds into one line, such as `Worked for 3m 12s · 42 tools · 5 edits`. Click it to see the turn as it ran, and again to put it away. Work that is still on your screen when the turn ends stays open until you have scrolled past it, so nothing you are reading moves. When the view has stopped at the top of a long answer, the line of work showing above it becomes the **Worked for** row. Warnings, errors, and replies to messages you sent mid-turn stay in view, and searching **Everything** with Find (⌘F) unfolds it all so it can be searched. To keep finished turns open, turn off **Fold finished work** in **Settings > Transcript**.
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 

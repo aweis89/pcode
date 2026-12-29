@@ -170,6 +170,97 @@ extension TranscriptTests {
         #expect(abs(scrollView.contentView.bounds.origin.y - heldY) < 0.5)
     }
 
+    /// How far below the viewport's top a row is.
+    @MainActor private static func topOnScreen(
+        _ id: String, _ doc: TranscriptDocumentView, _ scrollView: TranscriptScrollView
+    ) throws -> CGFloat {
+        let index = try #require(doc.indexOfItem(id: id))
+        return doc.layoutEngine.entries[index].yOffset - scrollView.contentView.bounds.minY
+            - scrollView.contentInsets.top
+    }
+
+    /// Following stops with room above the answer for the "Worked for" row, and the turn's
+    /// work folds into it there when the turn ends, without moving the answer.
+    @Test(arguments: [1, 12], [CGFloat(0), 60]) @MainActor
+    func followingStopsUnderTheWorkedRow(calls: Int, inset: CGFloat) throws {
+        let (scrollView, doc) = Self.holdDoc(height: 400)
+        doc.foldsFinishedWork = true
+        doc.groupTools = true
+        doc.setItems((0..<20).map { Self.prose("old-\($0)") }, pinToBottom: true)
+        scrollView.topContentInset = inset
+        doc.beginStreamingTurn(prompt: "Fix it")
+        doc.beginStreamingMessage(id: "note")
+        doc.appendStreamingDelta("Looking at it first.\n\n")
+        doc.finishStreamingMessage()
+        for index in 0..<calls { doc.upsertItem(Self.tool("call-\(index)")) }
+        doc.beginStreamingMessage(id: "msg-1")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.following.isHoldingAnswer)
+        let held = try Self.topOnScreen("msg-1-b0", doc, scrollView)
+        #expect(abs(held - ScrollFollowing.answerTopMargin - TurnWork.room) < 1)
+
+        doc.finishStreamingTurn(status: .complete)
+        doc.layoutSubtreeIfNeeded()
+        let work = try #require(doc.items.first { $0.id.hasPrefix(TurnWork.idPrefix) })
+        #expect(abs(try Self.topOnScreen(work.id, doc, scrollView) - ScrollFollowing.answerTopMargin) < 1)
+        #expect(abs(try Self.topOnScreen("msg-1-b0", doc, scrollView) - held) < 0.5)
+        #expect(!doc.items.contains { $0.id == "note-b0" })
+    }
+
+    /// The reader who moved to look at the work keeps it.
+    @Test @MainActor func workTheReaderScrolledToStaysOpenWhenTheTurnEnds() throws {
+        let (scrollView, doc) = Self.holdDoc()
+        doc.foldsFinishedWork = true
+        doc.groupTools = true
+        doc.beginStreamingTurn(prompt: "Fix it")
+        doc.beginStreamingMessage(id: "note")
+        doc.appendStreamingDelta("Looking at it first.\n\n")
+        doc.finishStreamingMessage()
+        doc.upsertItem(Self.tool("call-1"))
+        doc.beginStreamingMessage(id: "msg-1")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
+        let clip = scrollView.contentView
+        doc.handleWillStartLiveScroll()
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 6))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+        let rows = doc.items.map(\.id), y = clip.bounds.minY
+        doc.finishStreamingTurn(status: .complete)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id).starts(with: rows.prefix(3)))
+        #expect(abs(clip.bounds.minY - y) < 0.5)
+    }
+
+    /// A finished answer opens under its "Worked for" row too.
+    @Test @MainActor func revealLatestAnswerShowsTheWorkedRow() throws {
+        let (scrollView, doc) = Self.holdDoc()
+        doc.foldsFinishedWork = true
+        doc.groupTools = true
+        var items = [Self.prompt("p1"), Self.prose("note-b0"), Self.tool("call-1")]
+        items += (0..<30).map { Self.prose("m1-b\($0)") }
+        items.append(Self.row("m1-actions", .answerActions(copyMarkdown: "x")))
+        doc.setItems(items, pinToBottom: true)
+        doc.revealLatestAnswer()
+        scrollView.layoutSubtreeIfNeeded()
+        let work = try #require(doc.items.first { $0.id.hasPrefix(TurnWork.idPrefix) })
+        #expect(abs(try Self.topOnScreen(work.id, doc, scrollView) - ScrollFollowing.answerTopMargin) < 1)
+    }
+
+    @Test func onlyWorkRightAboveAnAnswerCounts() {
+        func follows(_ above: [TranscriptItem]) -> Bool {
+            Narration.followsWork(above.count, in: above + [Self.prose("m-b0")])
+        }
+        let thought = Self.row("think", .thinking(.init(text: "Hm")))
+        #expect(follows([Self.prompt("p"), Self.tool("t")]))
+        #expect(follows([Self.prompt("p"), Self.tool("t"), thought]))
+        #expect(!follows([Self.prompt("p")]))
+        #expect(!follows([Self.prompt("p"), thought]))
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prompt("steer")]))
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("fuller-b0")]))
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.row("n", .note(text: "Broke", tone: .error))]))
+    }
+
     @Test @MainActor func holdIsOffUnlessEnabled() {
         let (_, doc) = Self.holdDoc()
         doc.following.holdsAtAnswers = false

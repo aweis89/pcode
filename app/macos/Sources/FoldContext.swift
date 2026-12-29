@@ -39,6 +39,9 @@ struct FoldContext {
     var heldCardIDs: Set<String>
     /// Nil for a transcript in no scroll view.
     var viewport: CGRect?
+    /// Where the answer the view stopped at begins, while no more shows above it than the
+    /// "Worked for" row takes: finished work above this gives way to that row on screen.
+    var heldAnswerTop: () -> CGFloat? = { nil }
     /// The displayed rows the reader's text selection covers.
     var selectedRows: ClosedRange<Int>?
     /// Whether the view follows the end of the transcript.

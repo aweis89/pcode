@@ -1767,6 +1767,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             narrationIDByRawItemID: narrationIDByRawItemID,
             heldCardIDs: cardHolds.heldIDs,
             viewport: enclosingScrollView?.contentView.bounds,
+            heldAnswerTop: { [unowned self] in heldAnswerTopLeavingRoomForWork() },
             selectedRows: textSelection.selection.map {
                 min($0.anchor.itemIndex, $0.focus.itemIndex)...max($0.anchor.itemIndex, $0.focus.itemIndex)
             },
@@ -3322,9 +3323,26 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private var latestAnswerID: String? { Narration.latestAnswerStart(in: items)?.messageID }
 
-    /// Scroll origin that puts the row at `index` just below the top of the viewport.
+    /// Scroll origin to read the answer at `index` from: its first row just below the top of
+    /// the viewport, with room for the turn's "Worked for" row between them if it has work.
     private func answerTopOriginY(index: Int, in scrollView: NSScrollView) -> CGFloat {
-        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - ScrollFollowing.answerTopMargin
+        layoutEngine.entries[index].yOffset - workRoom(aboveAnswerAt: index)
+            - scrollView.contentInsets.top - ScrollFollowing.answerTopMargin
+    }
+
+    private func workRoom(aboveAnswerAt index: Int) -> CGFloat {
+        foldsFinishedWork && Narration.followsWork(index, in: items) ? TurnWork.room : 0
+    }
+
+    /// `FoldContext.heldAnswerTop`.
+    private func heldAnswerTopLeavingRoomForWork() -> CGFloat? {
+        guard let held = following.heldAnswerID, let scrollView = enclosingScrollView,
+              let index = items.firstIndex(where: { Narration.messageID(for: $0) == held }),
+              layoutEngine.entries.indices.contains(index),
+              // Its top may be off already, under the plan drawer.
+              answerTopOriginY(index: index, in: scrollView) <= scrollView.contentView.bounds.minY + 0.5
+        else { return nil }
+        return layoutEngine.entries[index].yOffset
     }
 
     /// The answer following may have to stop at. A Peek follows past it.
@@ -3417,8 +3435,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         revealLatestAnswer()
     }
 
-    /// The latest answer, when the view follows the bottom with that answer's first line already
-    /// scrolled off: the reader chose to be past it.
+    /// The latest answer, when the view follows the bottom beyond where that answer is read
+    /// from: the reader chose to be past it.
     var answerPassedAtBottom: String? {
         guard following.followsBottom, let scrollView = enclosingScrollView,
               let answer = Narration.latestAnswerStart(in: items),
@@ -3443,7 +3461,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Bring the latest answer into view for someone glancing at the transcript (Peek): its
-    /// first line at the top, so as much of it shows as fits, or simply the bottom when the
+    /// first line at the top, under the "Worked for" row if there is one, so as much of it shows as fits, or simply the bottom when the
     /// whole answer already fits. Waits for the viewport to have a size if it has none yet.
     ///
     /// Runs on the scroll view's next layout, so a view just moved into a differently sized
@@ -3485,7 +3503,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             mountViews(in: pcodeClipViewportRect)
         }
         let answerToEnd = layoutEngine.totalHeight - layoutEngine.entries[answer.index].yOffset
-        if answerToEnd + ScrollFollowing.answerTopMargin <= viewport {
+        if answerToEnd + workRoom(aboveAnswerAt: answer.index) + ScrollFollowing.answerTopMargin <= viewport {
             // The whole answer fits: the bottom shows all of it and whatever led up to it.
             // Its top stays on screen there, so it can still hold if it keeps streaming.
             scrollToBottomAndPin()
