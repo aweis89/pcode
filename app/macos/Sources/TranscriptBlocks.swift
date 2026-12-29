@@ -151,6 +151,19 @@ extension CurtainEdge {
     /// Rows shorter than this get the plain soft edge. The tint is meant to ride the edge of a
     /// block; on a one-line row, such as a tool call, it covers the row and reads as a flash.
     static let minimumDecoratedHeight: CGFloat = 60
+    /// From here on the decorations show in full. Between the two they grow with the row, so a
+    /// block still being written doesn't gain them all at once.
+    static let fullyDecoratedHeight: CGFloat = 120
+
+    /// How strongly the edge is decorated, `0...1`. Once the leading edge is at the row's foot
+    /// it falls with what is left to show, reaching 0 as the solid edge gets there, so nothing
+    /// vanishes at full strength when the reveal ends.
+    static func decorationStrength(rowHeight: CGFloat, solidEndY: CGFloat) -> CGFloat {
+        let grown = (rowHeight - minimumDecoratedHeight) / (fullyDecoratedHeight - minimumDecoratedHeight)
+        let feather = featherFraction(rowHeight: rowHeight) * rowHeight
+        let left = (rowHeight - solidEndY) / max(1, feather)
+        return min(1, max(0, grown)) * min(1, max(0, left))
+    }
 
     /// Remove every decoration and hand the row back to out-of-process compositing.
     static func removeAll(in view: NSView, layer: CALayer) {
@@ -166,7 +179,7 @@ extension CurtainEdge {
         solidEndY: CGFloat, leadY: CGFloat
     ) {
         let height = view.bounds.height
-        let isTallEnough = height >= minimumDecoratedHeight
+        let isTallEnough = height > minimumDecoratedHeight
         let wantsBlur = isTallEnough && (effect == .blurRise || effect == .blurRiseTint) && params.blurRadius > 0
         let wantsTint = isTallEnough && effect.usesTint && params.tintStrength > 0
         guard wantsBlur || wantsTint else {
@@ -174,6 +187,7 @@ extension CurtainEdge {
             return
         }
         layer.setValue(true, forKey: decoratedKey)
+        let strength = Float(decorationStrength(rowHeight: height, solidEndY: solidEndY))
         let width = layer.bounds.width
         // Row views are flipped, so frames count down from the top, like the mask's locations.
         func band(top: CGFloat, height: CGFloat) -> CGRect {
@@ -190,6 +204,7 @@ extension CurtainEdge {
             let top = max(0, solidEndY - 24)
             let bottom = max(top + 1, leadY - params.blurRadius * 1.6)
             blurLayer.frame = band(top: top, height: bottom - top)
+            blurLayer.opacity = strength
             let radius = params.blurRadius * 0.8
             if blurLayer.backgroundFilters == nil,
                let blur = CIFilter(name: "CIGaussianBlur")
@@ -217,10 +232,7 @@ extension CurtainEdge {
         if let tintLayer {
             let tintHeight = max(1, leadY - solidEndY) + 18
             tintLayer.frame = band(top: max(0, leadY - tintHeight), height: tintHeight)
-            // Once the edge reaches the foot of the row the tint fades with what is left to
-            // show, rather than vanishing at full strength when the reveal ends.
-            let feather = featherFraction(rowHeight: height) * height
-            tintLayer.opacity = Float(min(1, max(0, (height - solidEndY) / max(1, feather))))
+            tintLayer.opacity = strength
             let applied = "\(params.tintStrength)|\(params.tintColor)"
             if tintLayer.value(forKey: appliedKey) as? String != applied {
                 let peak = min(1, max(0, params.tintStrength)) * 0.32

@@ -140,20 +140,37 @@ struct RevealEffectTests {
         #expect(!view.layerUsesCoreImageFilters)
     }
 
-    @Test @MainActor func curtainTintFadesOutBeforeTheRevealEnds() throws {
-        let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+    @Test @MainActor func curtainDecorationsFadeOutBeforeTheRevealEnds() {
+        let row = ToolCardView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        row.wantsLayer = true
+        let layer = row.layer!
+        func opacities(at progress: CGFloat) -> [Float] {
+            row.setCurtainRevealProgress(progress, effect: .blurRiseTint, params: RevealEffectParams())
+            return CurtainEdge.layers(in: layer).map(\.opacity)
+        }
+        #expect(opacities(at: 0.5) == [1, 1])
+        #expect(opacities(at: 0.95).allSatisfy { $0 > 0 && $0 < 1 })
+        #expect(opacities(at: 0.999).allSatisfy { $0 < 0.05 })
+        #expect(opacities(at: 1).isEmpty)
+    }
+
+    @Test @MainActor func curtainDecorationsFollowTheRowsHeight() {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 40))
         view.wantsLayer = true
         let layer = view.layer!
-        func opacity(solidEndY: CGFloat) throws -> Float {
+        func opacities(height: CGFloat) -> [Float] {
+            view.setFrameSize(CGSize(width: 300, height: height))
             CurtainEdge.update(
-                in: view, layer: layer, effect: .edgeTint, params: RevealEffectParams(),
-                solidEndY: solidEndY, leadY: 200)
-            return try #require(CurtainEdge.layers(in: layer).first).opacity
+                in: view, layer: layer, effect: .blurRiseTint, params: RevealEffectParams(),
+                solidEndY: 10, leadY: 30)
+            return CurtainEdge.layers(in: layer).map(\.opacity)
         }
-        #expect(try opacity(solidEndY: 50) == 1)
-        let late = try opacity(solidEndY: 195)
-        #expect(late > 0 && late < 1)
-        #expect(try opacity(solidEndY: 200) == 0)
+        #expect(opacities(height: CurtainEdge.minimumDecoratedHeight).isEmpty)
+        #expect(opacities(height: 90) == [0.5, 0.5])
+        #expect(opacities(height: 120) == [1, 1])
+        // Shrunk back to a short row, it drops them and the blur's in-process compositing.
+        #expect(opacities(height: 40).isEmpty)
+        #expect(!view.layerUsesCoreImageFilters)
     }
 
     @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {
