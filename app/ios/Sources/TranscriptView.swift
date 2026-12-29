@@ -14,6 +14,7 @@ struct TranscriptView: View {
     }
 
     let session: String
+    var onOpen: (String) -> Void = { _ in }
 
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
@@ -22,6 +23,7 @@ struct TranscriptView: View {
     @State private var opened: Work?
     @State private var picked: MessageQuote?
     @State private var isShowingChanges = false
+    @State private var forkTarget: ForkTarget?
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// Whether new text scrolls into view: only while the reader is at the end.
     @State private var isFollowing = true
@@ -50,7 +52,10 @@ struct TranscriptView: View {
                         .padding(.bottom, 12)
                 }
                 ForEach(items) { item in
-                    ItemView(item: item) { opened = $0 }
+                    ItemView(
+                        item: item, canFork: gateway.canFork && gateway.status == .connected,
+                        open: { opened = $0 },
+                        fork: { row in forkTarget = makeForkTarget(turn: row.turn, excerpt: row.text) })
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
                 }
                 ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
@@ -169,17 +174,30 @@ struct TranscriptView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            if let changes = transcript?.changes, !changes.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let changes = transcript?.changes, !changes.isEmpty {
                     ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
                         isShowingChanges = true
                     }
+                }
+                if gateway.canFork, transcript?.ended == nil {
+                    Button("Fork Session", systemImage: "arrow.triangle.branch") {
+                        forkTarget = makeForkTarget(turn: nil, excerpt: nil)
+                    }
+                    .disabled(gateway.status != .connected)
+                    .accessibilityIdentifier("fork session")
                 }
             }
         }
         .sheet(isPresented: $isShowingChanges) {
             if let transcript, let changes = transcript.changes {
                 ChangesSheet(session: session, changes: changes, isWorking: transcript.isWorking)
+            }
+        }
+        .sheet(item: $forkTarget) { target in
+            ForkSessionView(target: target) { forked in
+                forkTarget = nil
+                onOpen(forked)
             }
         }
         .modelPicker(isPresented: $isPicking, choice: transcript?.choice ?? ModelChoice()) { new in
@@ -209,6 +227,20 @@ struct TranscriptView: View {
 
     private var title: String {
         gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
+    }
+
+    private func makeForkTarget(turn: String?, excerpt: String?) -> ForkTarget {
+        let model = transcript?.choice
+            ?? gateway.sessions.first { $0.isNamed(session) }.map { ModelChoice(model: $0.model) }
+            ?? ModelChoice()
+        return ForkTarget(
+            session: session,
+            title: title,
+            turn: turn,
+            excerpt: excerpt.flatMap { ForkTarget.excerpt(from: $0) },
+            choice: model,
+            isWorking: transcript?.isWorking == true,
+            hasUncommittedChanges: transcript?.changes?.state == "uncommitted")
     }
 
     private var staleNotice: some View {
@@ -256,7 +288,7 @@ struct TranscriptView: View {
     private func topSpace(of item: TranscriptItem, isFirst: Bool) -> CGFloat {
         if isFirst { return 0 }
         switch item {
-        case .prompt: return 26
+        case .prompt: return 20
         // Its tap target has room of its own.
         case .work: return 2
         case .answer: return 6
@@ -267,15 +299,69 @@ struct TranscriptView: View {
 
 private struct ItemView: View {
     let item: TranscriptItem
+    let canFork: Bool
     let open: (Work) -> Void
+    let fork: (Row) -> Void
 
     var body: some View {
         switch item {
         case .prompt(let row): PromptBubble(text: row.text)
         case .work(let work): WorkLine(work: work) { open(work) }
-        case .answer(let row): MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
+        case .answer(let row):
+            VStack(alignment: .leading, spacing: 2) {
+                MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
+                if row.state != "running" {
+                    AnswerActions(
+                        markdown: row.text,
+                        canFork: canFork && row.turn?.isEmpty == false,
+                        onFork: { fork(row) })
+                }
+            }
         case .note(let row): NoteView(row: row).environment(\.quoteSource, .activity)
         }
+    }
+}
+
+/// Subtle per-answer overflow menu right beneath each finished response.
+private struct AnswerActions: View {
+    let markdown: String
+    let canFork: Bool
+    let onFork: () -> Void
+
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Menu {
+                if canFork {
+                    Button("Fork from Here", systemImage: "arrow.triangle.branch", action: onFork)
+                }
+                Button("Copy", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = markdown
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "ellipsis.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 32, minHeight: 30, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("answer actions")
+            .accessibilityLabel("Answer actions")
+            if copied {
+                Text("Copied")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: copied)
     }
 }
 

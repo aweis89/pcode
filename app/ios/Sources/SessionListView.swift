@@ -11,6 +11,7 @@ struct SessionListView: View {
     @FocusState private var searchFocused: Bool
     @State private var isStarting = false
     @State private var isShowingUsage = false
+    @State private var forkTarget: ForkTarget?
 
     var body: some View {
         let sections = self.sections
@@ -34,6 +35,26 @@ struct SessionListView: View {
                                         withAnimation { gateway.markRead(session) }
                                     }
                                     .tint(.blue)
+                                }
+                            }
+                            .contextMenu {
+                                if gateway.canFork {
+                                    Button("Fork", systemImage: "arrow.triangle.branch") {
+                                        forkTarget = ForkTarget(
+                                            session: session.id,
+                                            title: session.title,
+                                            turn: nil,
+                                            excerpt: nil,
+                                            choice: ModelChoice(model: session.model),
+                                            isWorking: section.group == .running,
+                                            hasUncommittedChanges: false)
+                                    }
+                                    .disabled(gateway.status != .connected)
+                                }
+                                if section.group == .unread, session.mark != nil {
+                                    Button("Mark Read", systemImage: "envelope.open") {
+                                        withAnimation { gateway.markRead(session) }
+                                    }
                                 }
                             }
                             .accessibilityIdentifier("session")
@@ -67,7 +88,9 @@ struct SessionListView: View {
             .navigationTitle("Sessions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: isSearching ? nil : .title)
-            .navigationDestination(for: String.self) { TranscriptView(session: $0) }
+            .navigationDestination(for: String.self) {
+                TranscriptView(session: $0) { forked in path.append(forked) }
+            }
             .toolbar {
                 if isSearching {
                     ToolbarItem(placement: .principal) {
@@ -113,12 +136,19 @@ struct SessionListView: View {
             }
         }
         .sheet(isPresented: $isShowingUsage) { UsageSheet() }
+        .sheet(item: $forkTarget) { target in
+            ForkSessionView(target: target) { forked in
+                forkTarget = nil
+                path = [forked]
+            }
+        }
         .onChange(of: shortcuts.pending, initial: true) { _, action in
             guard let action else { return }
             shortcuts.pending = nil
             store.isAdding = false
             store.isShowingComputers = false
             isShowingUsage = false
+            forkTarget = nil
             path = []
             switch action {
             case .newSession:
@@ -254,6 +284,11 @@ private struct SessionRow: View {
                     .foregroundStyle(titleColor)
                     .lineLimit(2)
                 HStack(spacing: 4) {
+                    if session.isFork {
+                        Image(systemName: "arrow.triangle.branch")
+                            .imageScale(.small)
+                            .accessibilityLabel("Forked")
+                    }
                     // Only the project gives way when the line is full.
                     Text(session.project)
                     if !model.isEmpty { Text("· \(model)").layoutPriority(1) }

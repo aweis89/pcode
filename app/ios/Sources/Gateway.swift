@@ -30,6 +30,7 @@ final class Gateway {
         var piece: ServerMessage.Piece?
         var media: MediaFile?
         var plans: [UsagePlan]?
+        var draft: String?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -66,6 +67,8 @@ final class Gateway {
     private(set) var plans: [UsagePlan] = []
     /// Whether this Mac's pcode is new enough to say.
     private(set) var hasUsage = false
+    /// Whether this Mac's pcode can fork sessions.
+    private(set) var canFork = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -234,6 +237,7 @@ final class Gateway {
         models = []
         plans = []
         hasUsage = false
+        canFork = false
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -493,6 +497,24 @@ final class Gateway {
         ])
     }
 
+    /// Fork `session` (optionally from a specific `turn`), with an optional model change and
+    /// first message.
+    func fork(
+        _ session: String, from turn: String? = nil, sending text: String = "",
+        attaching files: [Attachment] = [], on choice: ModelChoice = ModelChoice()
+    ) async -> Reply {
+        deliveries += 1
+        defer { delivered() }
+        let (message, problem) = await upload(files, with: text)
+        guard let message else { return Reply(error: problem) }
+        var payload: [String: Any] = ["type": "fork", "session": key(session)]
+        if let turn, !turn.isEmpty { payload["turn"] = turn }
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payload["text"] = message }
+        if !choice.model.isEmpty { payload["model"] = choice.model }
+        if !choice.effort.isEmpty { payload["effort"] = choice.effort }
+        return await request(payload)
+    }
+
     private func request(_ message: [String: Any]) async -> Reply {
         guard status == .connected else { return Reply(error: "Not connected to your Mac.", wasDropped: true) }
         let tag = UUID().uuidString
@@ -672,7 +694,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -681,6 +703,7 @@ final class Gateway {
             self.uploadLimit = uploadLimit
             answersPings = pings
             hasUsage = usage
+            canFork = fork
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -707,12 +730,12 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
-                plans: plans))
+                plans: plans, draft: draft?.isEmpty == false ? draft : nil))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

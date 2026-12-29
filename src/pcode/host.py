@@ -1895,6 +1895,12 @@ class SessionHost:
             else []
         )
         asides = controller.side_questions.asides
+        session = getattr(runtime, "session", None)
+        holder = (
+            getattr(controller, "_saved_session", None)
+            if session is None and controller.startup_pending
+            else session
+        )
         return {
             "id": self.entry.id,
             "session_id": self.entry.session_id,
@@ -1910,6 +1916,7 @@ class SessionHost:
             "unseen": self.entry.unseen,
             "held": self.entry.held,
             "busy_with": self.busy_with(),
+            "fork_draft": getattr(holder, "fork_draft", "") or "",
             "startup_pending": controller.startup_pending,
             "startup_error": (
                 error_message(controller.startup_error) if controller.startup_error else ""
