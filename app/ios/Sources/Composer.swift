@@ -32,6 +32,11 @@ struct Composer: View {
         nonmutating set { gateway.attachments[gateway.key(session)] = newValue }
     }
 
+    private var quotes: [MessageQuote] {
+        get { gateway.quotes[gateway.key(session)] ?? [] }
+        nonmutating set { gateway.quotes[gateway.key(session)] = newValue }
+    }
+
     private var isEmpty: Bool {
         attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -44,6 +49,9 @@ struct Composer: View {
                     .foregroundStyle(.red)
             }
             VStack(alignment: .leading, spacing: 10) {
+                if !quotes.isEmpty {
+                    QuoteStrip(quotes: Binding { quotes } set: { quotes = $0 })
+                }
                 if !attachments.isEmpty {
                     AttachmentStrip(files: Binding { attachments } set: { attachments = $0 })
                 }

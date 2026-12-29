@@ -4,6 +4,25 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dictate messages on this iPhone. Audio stays on the device.</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pcode.mobile.new</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>New Session</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pcode.mobile.search</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Search Sessions</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>magnifyingglass</string>
+		</dict>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

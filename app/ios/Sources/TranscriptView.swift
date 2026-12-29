@@ -75,6 +75,7 @@ struct TranscriptView: View {
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+            .environment(\.addToMessage, transcript?.ended == nil ? addQuote : nil)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -190,6 +191,8 @@ struct TranscriptView: View {
             WorkSheet(work: items.compactMap { item in
                 if case .work(let now) = item, now.id == work.id { now } else { nil }
             }.first ?? work)
+            .environment(\.quoteSource, .activity)
+            .environment(\.addToMessage, transcript?.ended == nil ? addQuote : nil)
         }
         .onAppear { gateway.open(session) }
         .onDisappear { gateway.close(session) }
@@ -197,6 +200,13 @@ struct TranscriptView: View {
 
     private var title: String {
         gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
+    }
+
+    private func addQuote(_ quote: MessageQuote) {
+        guard let transcript, transcript.ended == nil else { return }
+        gateway.addQuote(quote, to: session)
+        opened = nil
+        isTyping = true
     }
 
     private var staleNotice: some View {
@@ -262,7 +272,7 @@ private struct ItemView: View {
         case .prompt(let row): PromptBubble(text: row.text)
         case .work(let work): WorkLine(work: work) { open(work) }
         case .answer(let row): MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media)
-        case .note(let row): NoteView(row: row)
+        case .note(let row): NoteView(row: row).environment(\.quoteSource, .activity)
         }
     }
 }
@@ -289,8 +299,8 @@ struct PromptBubble: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
-                Text(text)
-                    .textSelection(.enabled)
+                TranscriptText(text: AttributedString(text))
+                    .environment(\.quoteSource, .prompt)
                     .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
             }
             if isLong {
@@ -319,7 +329,7 @@ private struct NoteView: View {
         if row.state == "failed" || row.state == "warning" {
             let color: Color = row.state == "failed" ? .red : .orange
             Label {
-                Text(row.text).textSelection(.enabled)
+                TranscriptText(text: AttributedString(row.text), style: .subheadline)
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
             }
@@ -328,10 +338,7 @@ private struct NoteView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(color.opacity(0.1), in: .rect(cornerRadius: 12))
         } else {
-            Text(row.text)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+            TranscriptText(text: AttributedString(row.text), style: .footnote, secondary: true)
         }
     }
 }

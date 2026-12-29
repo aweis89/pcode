@@ -50,10 +50,9 @@ private struct BlockStack: View {
     private func view(of block: MarkdownBlock, isFirst: Bool, isGrowing: Bool) -> some View {
         switch block {
         case .text(let text):
-            Text(MarkdownText.inline(text)).lineSpacing(2)
+            TranscriptText(text: MarkdownText.inline(text), spacing: 2)
         case .heading(let level, let text):
-            Text(MarkdownText.inline(text))
-                .font(level < 3 ? .title3.weight(.semibold) : .headline)
+            TranscriptText(text: MarkdownText.inline(text), style: level < 3 ? .title3 : .headline, weight: .semibold)
                 .padding(.top, isFirst ? 0 : 7)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
@@ -147,7 +146,7 @@ private struct ListBlock: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 12, alignment: .trailing)
-                        Text(MarkdownText.inline(text)).lineSpacing(2)
+                        TranscriptText(text: MarkdownText.inline(text), spacing: 2)
                     }
                     .accessibilityElement(children: .combine)
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, file in
@@ -197,8 +196,9 @@ private struct CodeBlock: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 12)
             ScrollView(.horizontal) {
-                Text(isFolded ? lines.prefix(Self.foldedLines).joined(separator: "\n") : code)
-                    .font(.footnote.monospaced())
+                TranscriptText(
+                    text: AttributedString(isFolded ? lines.prefix(Self.foldedLines).joined(separator: "\n") : code),
+                    style: .footnote, monospaced: true)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
             }

@@ -64,6 +64,7 @@ final class Gateway {
     var drafts: [String: String] = [:]
     /// What is attached to them.
     var attachments: [String: [Attachment]] = [:]
+    var quotes: [String: [MessageQuote]] = [:]
     /// Messages sent and not yet in the conversation, by session. Kept here, as its screen can
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
@@ -256,12 +257,19 @@ final class Gateway {
         send(["type": "close"])
     }
 
+    func addQuote(_ quote: MessageQuote, to session: String) {
+        let key = key(session)
+        guard quotes[key]?.contains(where: { $0.text == quote.text && $0.source == quote.source }) != true else { return }
+        quotes[key, default: []].append(quote)
+    }
+
     /// Send `session` its draft and what is attached to it. Returns at once: the message is
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
         outbox[key, default: []].append(Outgoing(
-            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id))
+            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id,
+            quotes: quotes.removeValue(forKey: key) ?? []))
         drafts[key] = ""
         attachments[key] = []
         problems[key] = nil
@@ -304,6 +312,7 @@ final class Gateway {
         outbox[key]?.removeAll { $0.id == item.id }
         drafts[key] = [item.text, drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments[key] = item.files + (attachments[key] ?? [])
+        quotes[key] = item.quotes + (quotes[key] ?? [])
         // It may have held up others.
         deliver(to: key)
     }
@@ -340,7 +349,7 @@ final class Gateway {
 
     private func deliver(_ item: Outgoing, to session: String) async {
         update(item.id) { $0.state = .sending }
-        let (message, problem) = await upload(item.files, with: item.text)
+        let (message, problem) = await upload(item.files, with: item.prompt)
         guard status == .connected else {
             // The message itself has not gone out, so it can go again.
             return update(item.id) { $0.state = .waiting }
@@ -607,6 +616,7 @@ final class Gateway {
             for session in sessions {
                 guard let host = session.host, host != session.id else { continue }
                 if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+                if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
                 if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
                 if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
                 if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }

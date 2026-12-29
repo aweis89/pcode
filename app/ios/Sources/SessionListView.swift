@@ -3,6 +3,7 @@ import SwiftUI
 struct SessionListView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
+    @EnvironmentObject private var shortcuts: HomeScreenActions
     @State private var path: [String] = []
     @State private var search = ""
     @State private var isSearching = false
@@ -80,14 +81,29 @@ struct SessionListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $isStarting) {
-                NewSessionView { session in
-                    isStarting = false
-                    path = [session]
-                }
-            }
             .sheet(isPresented: Binding { store.isShowingComputers } set: { store.isShowingComputers = $0 }) {
                 MachinesView()
+            }
+        }
+        .sheet(isPresented: $isStarting) {
+            NewSessionView { session in
+                isStarting = false
+                path = [session]
+            }
+        }
+        .onChange(of: shortcuts.pending, initial: true) { _, action in
+            guard let action else { return }
+            shortcuts.pending = nil
+            store.isAdding = false
+            store.isShowingComputers = false
+            path = []
+            switch action {
+            case .newSession:
+                isStarting = true
+            case .search:
+                // Don't throw away a first message already being written in the sheet.
+                isSearching = true
+                searchFocused = true
             }
         }
         #if DEBUG
