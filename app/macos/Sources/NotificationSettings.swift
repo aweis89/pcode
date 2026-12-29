@@ -181,25 +181,30 @@ struct NotificationSettingsPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: $questionPanel) {
-                    SettingLabel(
-                        "Show questions over any app",
-                        detail: Settings.questionPanelDisabledReason(questions: questions))
-                }
-                .disabled(!questions)
+                SettingsToggleRow(
+                    title: "Show questions over any app",
+                    isOn: $questionPanel,
+                    disabled: !questions,
+                    detail: Settings.questionPanelDisabledReason(questions: questions)
+                )
                 .settingsAnchor("notifications.questionPanel")
-                Picker(selection: $questionsCentered) {
-                    Text("Top right").tag(false)
-                    Text("Top center").tag(true)
+                let positionDisabled = !questions || !questionPanel
+                LabeledContent {
+                    Picker("Position", selection: $questionsCentered) {
+                        Text("Top right").tag(false)
+                        Text("Top center").tag(true)
+                    }
+                    .labelsHidden()
+                    .disabled(positionDisabled)
+                    .opacity(positionDisabled ? SettingsToggleDimming.disabledOpacity : 1)
                 } label: {
                     SettingLabel(
                         "Position",
                         detail: Settings.questionPositionDisabledReason(
-                            questions: questions, questionPanel: questionPanel))
+                            questions: questions, questionPanel: questionPanel),
+                        dimmedTitle: positionDisabled)
                 }
                 .padding(.leading, 18)
-                .disabled(!questions || !questionPanel)
-                .opacity(questions && questionPanel ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.questionPosition")
             } footer: {
                 Text("A question from any session drops down as one line at the top of the screen. Point at it to answer without opening Pcode. Turn this off to get cards and macOS alerts instead.")
@@ -210,13 +215,13 @@ struct NotificationSettingsPane: View {
                     .settingsAnchor("notifications.inApp")
                 Toggle("Send macOS notifications", isOn: $native)
                     .settingsAnchor("notifications.native")
-                Toggle(isOn: $backgroundOnly) {
-                    SettingLabel(
-                        "Only when Pcode is in the background",
-                        detail: Settings.backgroundOnlyDisabledReason(native: native))
-                }
+                SettingsToggleRow(
+                    title: "Only when Pcode is in the background",
+                    isOn: $backgroundOnly,
+                    disabled: !native,
+                    detail: Settings.backgroundOnlyDisabledReason(native: native)
+                )
                 .padding(.leading, 18)
-                .disabled(!native)
                 .settingsAnchor("notifications.backgroundOnly")
                 Toggle("Play sounds", isOn: $sounds)
                     .settingsAnchor("notifications.sounds")
@@ -248,6 +253,7 @@ struct NotificationSettingsPane: View {
                 Picker("Position", selection: $position) {
                     ForEach(Settings.Position.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                .disabled(!inApp)
                 .opacity(inApp ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.position")
                 Picker("Duration", selection: $seconds) {
@@ -256,6 +262,7 @@ struct NotificationSettingsPane: View {
                         Text("\(value) seconds").tag(value)
                     }
                 }
+                .disabled(!inApp)
                 .opacity(inApp ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.duration")
             } header: {
@@ -265,17 +272,19 @@ struct NotificationSettingsPane: View {
                     Text(reason).settingsFooter()
                 }
             }
-            .disabled(!inApp)
             Section {
                 Picker("Previews", selection: $previews) {
                     Text("Use system setting").tag(true)
                     Text("Hidden").tag(false)
                 }
+                .disabled(!native)
                 .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
                 .settingsAnchor("notifications.previews")
                 Toggle("Group by session", isOn: $groupBySession)
+                    .disabled(!native)
                     .settingsAnchor("notifications.groupBySession")
                 LabeledContent("Permission", value: permission)
+                    .disabled(!native)
                     .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
                     .settingsAnchor("notifications.permission")
                 HStack {
@@ -286,6 +295,7 @@ struct NotificationSettingsPane: View {
                     Button("Send Test Alert") { Task { await sendTest() } }
                         .disabled(testing)
                 }
+                .disabled(!native)
                 .opacity(native ? 1 : SettingsToggleDimming.disabledOpacity)
                 if let testResult {
                     Text(testResult)
@@ -299,7 +309,6 @@ struct NotificationSettingsPane: View {
                     Text(reason).settingsFooter()
                 }
             }
-            .disabled(!native)
             Section {
                 SettingsResetRow(
                     title: "Reset notification settings",

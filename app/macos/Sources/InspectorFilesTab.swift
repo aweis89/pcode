@@ -940,10 +940,20 @@ extension DiffScope {
     }
 }
 
+/// Works around CodeEditTextView 0.12.1's `TextLayoutManager.layoutLine` shadowing its
 /// Clips the source editor's scroll view, keeps horizontal scrolling configured for unwrapped
 /// lines, and tracks trailing horizontal overflow so `SourceViewer` can draw a subtle edge cue.
+///
+/// In `CodeEditTextView` 0.12.1, `TextLayoutManager.layoutLine` shadows its `inout maxFoundLineWidth`
+/// parameter so `maxLineWidth` stays 0 and `TextView.updateFrameIfNeeded()` clamps unwrapped widths
+/// to the viewport. Supplying the measured width via `textView.textInsets.right` updates
+/// `layoutManager.estimatedWidth()` directly (without altering `selectionManager.edgeInsets` or
+/// `maxLineLayoutWidth` when unwrapped), so `updateFrameIfNeeded()` settles cleanly in one pass
+/// with no layout feedback loop and no ObjC runtime swizzling.
 @MainActor
 final class SourceEditorClipCoordinator: TextViewCoordinator {
+    static let unwrappedTrailingPadding: CGFloat = 16
+
     var backgroundColor: NSColor? {
         didSet {
             guard backgroundColor != oldValue,
@@ -960,6 +970,13 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
     private weak var controller: TextViewController?
     private var observers: [NSObjectProtocol] = []
     private var flashedForCurrentController = false
+    private var trackedUnwrappedContentWidth: CGFloat = 0
+    private var appliedExtraRightInset: CGFloat = 0
+    private var lastWrittenRightInset: CGFloat?
+    private var isSyncingOverflow = false
+    private var pendingSyncScheduled = false
+    private var pendingForceNotify = false
+    private var pendingResetTrackedWidth = false
 
     deinit {
         for observer in observers {
@@ -974,6 +991,18 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
         tolerance: CGFloat = 2
     ) -> Bool {
         !wrapLines && documentWidth > visibleMaxX + tolerance
+    }
+
+    /// Measures the actual horizontal extent of `documentView`'s laid-out lines.
+    /// In CodeEditTextView 0.12.1, `documentView.frame.width` stays at the viewport width while
+    /// its visible `LineFragmentView` subviews retain their true unwrapped widths.
+    static func measuredContentWidth(of documentView: NSView?) -> CGFloat {
+        guard let documentView else { return 0 }
+        var maxSubviewX: CGFloat = 0
+        for subview in documentView.subviews where !subview.isHidden && subview.frame.width > 0 {
+            maxSubviewX = max(maxSubviewX, subview.frame.maxX)
+        }
+        return maxSubviewX > 0 ? maxSubviewX : documentView.frame.width
     }
 
     static func configureScrollView(
@@ -998,8 +1027,14 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
     }
 
     func controllerDidAppear(controller: TextViewController) {
+        if self.controller === controller {
+            restoreUnwrappedTextInsets(on: controller)
+        }
         self.controller = controller
         flashedForCurrentController = false
+        trackedUnwrappedContentWidth = 0
+        appliedExtraRightInset = 0
+        lastWrittenRightInset = nil
         if let scrollView = controller.scrollView {
             Self.configureScrollView(
                 scrollView,
@@ -1008,29 +1043,103 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
             )
             installObservers(for: scrollView)
         }
-        syncOverflow(forceNotify: true)
+        syncOverflow(forceNotify: true, resetTrackedWidth: true)
+        scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
     }
 
     func controllerDidDisappear(controller: TextViewController) {
         guard self.controller === controller else { return }
+        restoreUnwrappedTextInsets(on: controller)
         clearObservers()
         self.controller = nil
         flashedForCurrentController = false
+        trackedUnwrappedContentWidth = 0
         updateTrailingOverflow(false)
     }
 
     func textViewDidChangeText(controller: TextViewController) {
-        syncOverflow()
+        scheduleOverflowSync(resetTrackedWidth: true)
     }
 
-    func syncOverflow(forceNotify: Bool = false) {
+    func scheduleOverflowSync(forceNotify: Bool = false, resetTrackedWidth: Bool = false) {
+        pendingForceNotify = pendingForceNotify || forceNotify
+        pendingResetTrackedWidth = pendingResetTrackedWidth || resetTrackedWidth
+        guard !pendingSyncScheduled else { return }
+        pendingSyncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let force = self.pendingForceNotify
+            let reset = self.pendingResetTrackedWidth
+            self.pendingSyncScheduled = false
+            self.pendingForceNotify = false
+            self.pendingResetTrackedWidth = false
+            if let documentView = self.controller?.scrollView?.documentView,
+               documentView.subviews.isEmpty,
+               documentView.window != nil
+            {
+                documentView.layoutSubtreeIfNeeded()
+            }
+            self.syncOverflow(forceNotify: force, resetTrackedWidth: reset)
+        }
+    }
+
+    func syncOverflow(forceNotify: Bool = false, resetTrackedWidth: Bool = false) {
         guard let controller, let scrollView = controller.scrollView else { return }
-        let wrapLines = controller.wrapLines
+        syncOverflow(
+            in: scrollView,
+            wrapLines: controller.wrapLines,
+            forceNotify: forceNotify,
+            resetTrackedWidth: resetTrackedWidth
+        )
+    }
+
+    func syncOverflow(
+        in scrollView: NSScrollView,
+        wrapLines: Bool,
+        forceNotify: Bool = false,
+        resetTrackedWidth: Bool = false
+    ) {
+        guard !isSyncingOverflow else { return }
+        isSyncingOverflow = true
+        defer { isSyncingOverflow = false }
+
         if scrollView.hasHorizontalScroller != !wrapLines {
             scrollView.hasHorizontalScroller = !wrapLines
         }
+
+        let viewportWidth = scrollView.contentSize.width
+        let documentView = scrollView.documentView
+        let hasVisibleSubviews = documentView?.subviews.contains(where: { !$0.isHidden && $0.frame.width > 0 }) == true
+        let measuredWidth = hasVisibleSubviews
+            ? Self.measuredContentWidth(of: documentView)
+            : (appliedExtraRightInset > 0 ? 0 : Self.measuredContentWidth(of: documentView))
+
+        let effectiveContentWidth: CGFloat
+        if wrapLines {
+            trackedUnwrappedContentWidth = 0
+            effectiveContentWidth = viewportWidth
+            if let controller {
+                restoreUnwrappedTextInsets(on: controller)
+            }
+        } else {
+            if resetTrackedWidth || (!hasVisibleSubviews && appliedExtraRightInset == 0) {
+                trackedUnwrappedContentWidth = measuredWidth
+            } else {
+                trackedUnwrappedContentWidth = max(trackedUnwrappedContentWidth, measuredWidth)
+            }
+            effectiveContentWidth = trackedUnwrappedContentWidth
+
+            if let controller, viewportWidth > 0 {
+                let overflowsViewport = effectiveContentWidth > viewportWidth + 2
+                let desiredWidth = overflowsViewport
+                    ? ceil(effectiveContentWidth + Self.unwrappedTrailingPadding)
+                    : 0
+                applyUnwrappedWidth(desiredWidth, on: controller)
+            }
+        }
+
         let next = Self.hasHorizontalOverflow(
-            documentWidth: scrollView.documentView?.frame.width ?? 0,
+            documentWidth: effectiveContentWidth,
             visibleMaxX: scrollView.contentView.bounds.maxX,
             wrapLines: wrapLines
         )
@@ -1041,16 +1150,38 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
         updateTrailingOverflow(next, forceNotify: forceNotify)
     }
 
-    func syncOverflow(in scrollView: NSScrollView, wrapLines: Bool) {
-        if scrollView.hasHorizontalScroller != !wrapLines {
-            scrollView.hasHorizontalScroller = !wrapLines
+    private func applyUnwrappedWidth(_ desiredWidth: CGFloat, on controller: TextViewController) {
+        guard let textView = controller.textView else { return }
+        let currentRight = textView.textInsets.right
+        let holdingOurInset = lastWrittenRightInset.map { abs(currentRight - $0) <= 0.5 } ?? false
+        let effectiveApplied = holdingOurInset ? appliedExtraRightInset : 0
+        let baseRight = max(0, currentRight - effectiveApplied)
+        let rawEstimatedWidth = max(0, textView.layoutManager.estimatedWidth() - effectiveApplied)
+        let desiredExtra: CGFloat = desiredWidth > rawEstimatedWidth
+            ? ceil(desiredWidth - rawEstimatedWidth)
+            : 0
+        let targetRight = baseRight + desiredExtra
+        appliedExtraRightInset = desiredExtra
+        lastWrittenRightInset = desiredExtra > 0 ? targetRight : nil
+        if abs(currentRight - targetRight) > 0.5 {
+            textView.textInsets.right = targetRight
         }
-        let next = Self.hasHorizontalOverflow(
-            documentWidth: scrollView.documentView?.frame.width ?? 0,
-            visibleMaxX: scrollView.contentView.bounds.maxX,
-            wrapLines: wrapLines
-        )
-        updateTrailingOverflow(next)
+    }
+
+    private func restoreUnwrappedTextInsets(on controller: TextViewController) {
+        guard appliedExtraRightInset > 0, let textView = controller.textView else {
+            appliedExtraRightInset = 0
+            lastWrittenRightInset = nil
+            return
+        }
+        let currentRight = textView.textInsets.right
+        let holdingOurInset = lastWrittenRightInset.map { abs(currentRight - $0) <= 0.5 } ?? false
+        let baseRight = holdingOurInset ? max(0, currentRight - appliedExtraRightInset) : currentRight
+        appliedExtraRightInset = 0
+        lastWrittenRightInset = nil
+        if holdingOurInset, abs(currentRight - baseRight) > 0.5 {
+            textView.textInsets.right = baseRight
+        }
     }
 
     private func updateTrailingOverflow(_ next: Bool, forceNotify: Bool = false) {
@@ -1101,6 +1232,7 @@ final class SourceEditorClipCoordinator: TextViewCoordinator {
         guard controller == nil else { return }
         clearObservers()
         flashedForCurrentController = false
+        trackedUnwrappedContentWidth = 0
         updateTrailingOverflow(false)
     }
 }

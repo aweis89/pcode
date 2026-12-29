@@ -592,6 +592,7 @@ struct ModelsTests {
         }
         #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
         // As `plan_usage` in `src/pcode/auto_model.py` writes it.
         let message = try decode(#"""
@@ -602,10 +603,124 @@ struct ModelsTests {
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
               {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?) = message else { Issue.record("no plans"); return }
+        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles) = message else {
+            Issue.record("no plans"); return
+        }
         #expect(plans.map(\.name) == ["Claude", "Grok"])
         #expect(plans[0].windows.map { $0.titleBarValue(verbose: true) } == ["24%", "$5/$10"])
         #expect(plans[0].readAt == Date(timeIntervalSince1970: 100.5) && plans[1].readAt == nil)
+        #expect(profile == nil && profiles == nil)
+
+        // Newer servers also include the canonical profile ID and available profiles.
+        let withProfiles = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "profile": "DEF",
+             "profiles": [{"id": "DEF", "name": "Default"}, {"id": "WORK", "name": "Work"}],
+             "plans": []}
+            """#)
+        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles) = withProfiles else {
+            Issue.record("no profile payload"); return
+        }
+        #expect(emptyPlans.isEmpty && returnedProfile == "DEF")
+        #expect(returnedProfiles == [UsageProfile(id: "DEF", name: "Default"), UsageProfile(id: "WORK", name: "Work")])
+    }
+
+    @MainActor @Test func usageCachesPlansPerProfileAndReconcilesRemovedProfiles() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
+        let defaultProfile = UsageProfile(id: "DEF", name: "Default")
+        let workProfile = UsageProfile(id: "WORK", name: "Work")
+        let defaultPlan = UsagePlan(provider: "claude", name: "Claude", at: 10, error: "", windows: [], groups: [])
+        let workPlan = UsagePlan(provider: "grok", name: "Grok", at: 20, error: "", windows: [], groups: [])
+
+        // Initial unqualified response discovers profiles without bumping selection version.
+        let initialError = gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: nil)
+        #expect(initialError == nil)
+        #expect(gateway.usageProfiles == [defaultProfile, workProfile])
+        #expect(gateway.selectedUsageProfile == "DEF" && gateway.usageSelectionVersion == 0)
+        #expect(gateway.plans == [defaultPlan] && gateway.hasLoadedUsage(for: "DEF"))
+        #expect(!gateway.hasLoadedUsage(for: "WORK"))
+
+        // Switching profile shows its empty uncached state until its own reply arrives.
+        gateway.selectUsageProfile("WORK")
+        #expect(gateway.selectedUsageProfile == "WORK" && gateway.usageSelectionVersion == 1)
+        #expect(gateway.plans.isEmpty && !gateway.hasLoadedUsage(for: "WORK"))
+
+        // A mismatched reply for another profile is ignored.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: "WORK") == nil)
+        #expect(gateway.plans.isEmpty && !gateway.hasLoadedUsage(for: "WORK"))
+
+        // Work's reply populates only Work's bucket; switching back keeps Default cached.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [workPlan], profile: "WORK", profiles: [defaultProfile, workProfile]),
+            requested: "WORK") == nil)
+        #expect(gateway.plans == [workPlan] && gateway.hasLoadedUsage(for: "WORK"))
+
+        // A non-deleted error (e.g. direnv failure) preserves cached plans and reports the error.
+        let direnvError = gateway.applyUsageReply(
+            Gateway.Reply(error: "env failed", plans: [], profile: "WORK", profiles: [defaultProfile, workProfile]),
+            requested: "WORK")
+        #expect(direnvError == "env failed" && gateway.plans == [workPlan])
+
+        // A dropped connection reports the drop without touching cached plans or profiles.
+        #expect(gateway.applyUsageReply(Gateway.Reply(wasDropped: true), requested: "WORK") == "The connection dropped.")
+        #expect(gateway.plans == [workPlan] && gateway.usageProfiles == [defaultProfile, workProfile])
+
+        // An error-only reply lacking profile metadata does not wipe profiles or bump selection.
+        let versionBeforeError = gateway.usageSelectionVersion
+        let bareError = gateway.applyUsageReply(
+            Gateway.Reply(error: "Your Mac could not read your usage.", plans: []),
+            requested: "WORK")
+        #expect(bareError == "Your Mac could not read your usage.")
+        #expect(gateway.usageProfiles == [defaultProfile, workProfile])
+        #expect(gateway.selectedUsageProfile == "WORK" && gateway.usageSelectionVersion == versionBeforeError)
+        #expect(gateway.plans == [workPlan])
+
+        gateway.selectUsageProfile("DEF")
+        #expect(gateway.plans == [defaultPlan])
+
+        // Empty-but-loaded profile is distinguished from never-loaded.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: "DEF") == nil)
+        #expect(gateway.plans.isEmpty && gateway.hasLoadedUsage(for: "DEF"))
+
+        // If Work is deleted on the Mac, an error with the updated list reconciles back to Default.
+        gateway.selectUsageProfile("WORK")
+        let versionBeforeDelete = gateway.usageSelectionVersion
+        let deleteError = gateway.applyUsageReply(
+            Gateway.Reply(
+                error: "That profile no longer exists on your Mac.",
+                plans: [], profile: "", profiles: [defaultProfile]),
+            requested: "WORK")
+        #expect(deleteError == nil)
+        #expect(gateway.usageProfiles == [defaultProfile])
+        #expect(gateway.selectedUsageProfile == "DEF")
+        #expect(gateway.usageSelectionVersion == versionBeforeDelete + 1)
+        #expect(gateway.hasLoadedUsage(for: "DEF"))
+
+        // Older Mac response (no profile/profiles) never lands under a named selection.
+        let legacyError = gateway.applyUsageReply(
+            Gateway.Reply(plans: [workPlan], profile: nil, profiles: nil),
+            requested: "DEF")
+        #expect(legacyError == nil)
+        #expect(gateway.usageProfiles.isEmpty && gateway.selectedUsageProfile == nil)
+        #expect(gateway.plans == [workPlan])
+
+        // Upgrading from an older Mac to a profile-aware reply migrates cleanly.
+        #expect(gateway.applyUsageReply(
+            Gateway.Reply(plans: [defaultPlan], profile: "DEF", profiles: [defaultProfile, workProfile]),
+            requested: nil) == nil)
+        #expect(gateway.selectedUsageProfile == "DEF" && gateway.plans == [defaultPlan])
+
+        // Switching computers clears all usage state.
+        gateway.forget()
+        #expect(gateway.usageProfiles.isEmpty && gateway.selectedUsageProfile == nil && gateway.plans.isEmpty)
     }
 
     @MainActor @Test func sessionSectionsPutUnreadAboveRunningThenRead() throws {
@@ -678,5 +793,74 @@ struct ModelsTests {
             updated: 70, host: nil, group: nil, mark: nil)
         #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
             .map(\.group) == [.needs, .unread, .running])
+
+        // Pinned read/unread sessions go in Pinned above Needs You; active status (Needs You, Running) wins over pins.
+        let pinnedRead = Session(
+            id: "p1", title: "Pinned read", project: "pcode", model: "", state: "idle", unseen: false,
+            updated: 90, host: nil, group: "read", mark: "1:complete", pinned: true)
+        let pinnedUnread = Session(
+            id: "p2", title: "Pinned unread", project: "pcode", model: "", state: "idle", unseen: true,
+            updated: 95, host: nil, group: "unread", mark: "2:complete", pinned: true)
+        let pinnedRunning = Session(
+            id: "p3", title: "Pinned running", project: "pcode", model: "", state: "working", unseen: false,
+            updated: 99, host: nil, group: "running", mark: "1:running", pinned: true)
+        let pinnedNeeds = Session(
+            id: "p4", title: "Pinned waiting", project: "pcode", model: "", state: "waiting", unseen: false,
+            updated: 98, host: nil, group: "needs", mark: "1:waiting", pinned: true)
+        let pinnedSections = SessionSection.sections(
+            from: [read, pinnedRead, pinnedUnread, pinnedRunning, pinnedNeeds], group: gateway.group(of:))
+        #expect(pinnedSections.map(\.group) == [.pinned, .needs, .running, .read])
+        #expect(pinnedSections[0].sessions.map(\.id) == ["p1", "p2"])
+        #expect(gateway.isUnread(pinnedUnread) && !gateway.isUnread(pinnedRead))
+        #expect(gateway.isPinned(pinnedRunning) && gateway.isPinned(pinnedNeeds))
+
+        // A pinned failed session moves from Needs You to Pinned once seen, without unread styling.
+        let pinnedFailed = Session(
+            id: "pf1", title: "Pinned failed", project: "pcode", model: "", state: "failed", unseen: false,
+            updated: 97, host: nil, group: "needs", mark: "1:failed:97", pinned: true)
+        #expect(reloaded.group(of: pinnedFailed) == .needs)
+        reloaded.markRead(pinnedFailed)
+        #expect(reloaded.group(of: pinnedFailed) == .pinned && !reloaded.isUnread(pinnedFailed))
+
+        // Legacy active sessions with unseen=true are never styled as unread.
+        let legacyActiveUnseen = Session(
+            id: "la1", title: "Old working", project: "pcode", model: "", state: "working", unseen: true,
+            updated: 61, host: nil, group: nil, mark: nil)
+        #expect(reloaded.group(of: legacyActiveUnseen) == .running && !reloaded.isUnread(legacyActiveUnseen))
+    }
+
+    @Test func aMacSaysWhetherItCanForkAndAnswersCarryTheirTurnID() throws {
+        #expect(try decode(#"{"type": "hello", "version": 2, "fork": true}"#) == .hello(version: 2, fork: true))
+        #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "session": "s2", "draft": "edit me"}"#)
+            == .done(tag: "t", error: "", session: "s2", draft: "edit me"))
+        var transcript = Transcript(session: "s")
+        transcript.apply(try decode("""
+            {"type": "transcript", "session": "s", "truncated": false,
+             "rows": [{"id": "r0", "kind": "prompt", "text": "hi"},
+                      {"id": "r1", "kind": "answer", "text": "hello", "state": "done", "final": true, "turn": "t1"}]}
+            """))
+        #expect(transcript.rows[1].turn == "t1")
+        guard case .sessions(let sessions) = try decode("""
+            {"type": "sessions", "sessions": [
+             {"id": "s2", "title": "Forked", "project": "p", "model": "m", "state": "idle",
+              "unseen": false, "updated": 1, "forked_from": "s1"}]}
+            """) else { throw CancellationError() }
+        #expect(sessions[0].isFork && sessions[0].forkedFrom == "s1")
+    }
+
+    @Test func forkTargetKeepsUnchangedModelAndExcerptsFirstReadableLine() {
+        let initial = ModelChoice(model: "team:pair", effort: "high")
+        #expect(ForkTarget.modelDelta(from: initial, to: initial) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: "low"))
+            == ModelChoice(model: "", effort: "low"))
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "team:pair", effort: ""))
+            == ModelChoice(model: "", effort: "default"))
+        #expect(ForkTarget.modelDelta(from: ModelChoice(model: "team:pair", effort: "default"),
+                                      to: ModelChoice(model: "team:pair", effort: "")) == ModelChoice())
+        #expect(ForkTarget.modelDelta(from: initial, to: ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+            == ModelChoice(model: "claude:claude-opus-5-6", effort: ""))
+        #expect(ForkTarget.excerpt(from: "\n```swift\nlet x = 1\n```\n## Real summary\nMore") == "let x = 1")
+        #expect(ForkTarget.excerpt(from: "\n## \n## Heading summary\nBody") == "Heading summary")
+        #expect(ForkTarget.excerpt(from: "   \n") == nil)
     }
 }

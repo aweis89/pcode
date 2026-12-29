@@ -9,6 +9,32 @@ struct UsageSheet: View {
     /// Counts the times to read it again; each cancels the one before.
     @State private var reads = 0
 
+    private struct LoadKey: Equatable {
+        let selection: Int
+        let reads: Int
+    }
+
+    private var activeProfile: UsageProfile? {
+        if let id = gateway.selectedUsageProfile,
+           let match = gateway.usageProfiles.first(where: { $0.id == id }) {
+            return match
+        }
+        return gateway.usageProfiles.first
+    }
+
+    private var profileBinding: Binding<String> {
+        Binding(
+            get: { activeProfile?.id ?? "" },
+            set: { gateway.selectUsageProfile($0) })
+    }
+
+    private var emptyDescription: String {
+        if gateway.usageProfiles.count > 1, let active = activeProfile {
+            return "Claude, Codex, Antigravity and Grok subscriptions signed in for \(active.name) on your Mac show here."
+        }
+        return "Claude, Codex, Antigravity and Grok subscriptions signed in on your Mac show here."
+    }
+
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 30)) { timeline in
@@ -27,7 +53,7 @@ struct UsageSheet: View {
                     } else {
                         ContentUnavailableView(
                             "No plan usage", systemImage: "gauge.medium",
-                            description: Text("Claude, Codex, Antigravity and Grok subscriptions signed in on your Mac show here."))
+                            description: Text(emptyDescription))
                     }
                 }
             }
@@ -41,22 +67,58 @@ struct UsageSheet: View {
                         Button("Refresh", systemImage: "arrow.clockwise") { reads += 1 }
                     }
                 }
+                if gateway.usageProfiles.count > 1, let active = activeProfile {
+                    ToolbarItem(placement: .principal) {
+                        Menu {
+                            Picker("Profile", selection: profileBinding) {
+                                ForEach(gateway.usageProfiles) { profile in
+                                    Text(profile.name).tag(profile.id)
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: 1) {
+                                Text("Usage")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                HStack(spacing: 3) {
+                                    Text(active.name)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityLabel("Usage profile, \(active.name)")
+                        .accessibilityHint("Switches which profile's plan usage is shown")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
-        .task(id: reads) { await load() }
+        .task(id: LoadKey(selection: gateway.usageSelectionVersion, reads: reads)) { await load() }
     }
 
     /// What the Mac last read shows at once, and then what the providers say now.
     private func load() async {
         isLoading = true
         problem = nil
-        var failure = gateway.plans.isEmpty ? await gateway.loadUsage(refresh: false) : nil
-        if failure == nil, !Task.isCancelled { failure = await gateway.loadUsage(refresh: true) }
-        guard !Task.isCancelled else { return }
+        let version = gateway.usageSelectionVersion
+        let initial = gateway.selectedUsageProfile
+        var failure = gateway.hasLoadedUsage(for: initial)
+            ? nil
+            : await gateway.loadUsage(profile: initial, refresh: false)
+        // A deleted-profile fallback bumps `usageSelectionVersion`; let the new `.task` take over.
+        guard !Task.isCancelled, gateway.usageSelectionVersion == version else { return }
+        if failure == nil {
+            let current = gateway.selectedUsageProfile
+            failure = await gateway.loadUsage(profile: current, refresh: true)
+            guard !Task.isCancelled, gateway.usageSelectionVersion == version else { return }
+        }
         problem = failure
         isLoading = false
     }

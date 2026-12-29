@@ -5,6 +5,10 @@ import SwiftUI
 /// Menus, hidden key buttons, and the hints throughout the app follow the change at once.
 struct ShortcutsSettingsPane: View {
     static let tab = "shortcuts"
+    /// Adaptive warning color for shortcut conflict and registration refusal captions.
+    static let warningColor: Color = .pcodeAttention
+    /// Leading SF Symbol paired with shortcut warning captions so conflicts don't rely on color alone.
+    static let warningSymbol = "exclamationmark.triangle.fill"
 
     @ObservedObject private var store = ShortcutStore.shared
     @ObservedObject private var globals = GlobalHotkeys.shared
@@ -206,7 +210,11 @@ struct ShortcutsSettingsPane: View {
                 }
             }
         } label: {
-            SettingLabel(action.title, detail: globalWarning(for: action), detailColor: .orange)
+            SettingLabel(
+                action.title,
+                detail: globalWarning(for: action),
+                detailColor: Self.warningColor,
+                detailSymbol: Self.warningSymbol)
         }
         .settingsAnchor(SettingsSearch.Anchor.globalShortcut(action))
     }
@@ -233,7 +241,11 @@ struct ShortcutsSettingsPane: View {
                 .disabled(!store.isCustomized(action))
             }
         } label: {
-            SettingLabel(action.title, detail: warning(for: action), detailColor: .orange)
+            SettingLabel(
+                action.title,
+                detail: warning(for: action),
+                detailColor: Self.warningColor,
+                detailSymbol: Self.warningSymbol)
         }
         .settingsAnchor(SettingsSearch.Anchor.shortcut(action))
     }

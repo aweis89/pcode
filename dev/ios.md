@@ -1,7 +1,7 @@
 # iPhone app
 
 Status (2026-12-28): it lists every session in the Status view's groups, follows one
-live, changes its model and effort, sends it messages with pictures and files, shows the files its answers name, shows what it changed and whether that is merged, stops it and starts new ones, on any computer it was told
+live, changes its model and effort, sends it messages with pictures and files, shows the files its answers name, shows what it changed and whether that is merged, stops it, starts new ones and forks them from any finished answer or from the latest turn, on any computer it was told
 about, in the simulator or on an iPhone.
 
 ```
@@ -178,6 +178,13 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   profile, model and worktree setting. A project whose launch code is not trusted yet
   has to be opened on the Mac first. The phone picks from projects with saved
   sessions; it cannot name another folder.
+- **Forking copies lock-free and works even while a turn is running** (`fork` message,
+  advertised as `"fork": true` in `hello`). Finished answers carry their `turn` ID
+  (`run_id`) so each response's `⋯` menu can fork right after that turn (`--fork-turn`);
+  the session toolbar and list context menu fork from the active tip (passing
+  `--fork-keep-turn` when a first message is sent, or handing back the running prompt as
+  a draft in `done` when empty). `ForkSessionView` mirrors `NewSessionView` so the user
+  can change the model or start typing before waiting on worktree creation.
 - **A project in `~/Desktop`, `~/Documents` or `~/Downloads` is tried before a host starts there**
   (`mac_privacy.py`). macOS judges the service as its own Python, not as Pcode.app, and a read it
   hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which

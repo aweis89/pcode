@@ -110,6 +110,19 @@ def _cache_path() -> Path:
     return _state_dir() / f"usage-{active_profile_id()}.json"
 
 
+def cache_path_for(profile_id: str | None = None) -> Path:
+    """The usage cache file for `profile_id`, or the active profile when omitted."""
+    if profile_id is None:
+        return _cache_path()
+    from pcode.antigravity import _state_dir
+    from pcode.profiles import is_valid_profile_id
+
+    cleaned = profile_id.strip()
+    if not is_valid_profile_id(cleaned):
+        raise ValueError(f"Invalid profile id: {profile_id!r}")
+    return _state_dir() / f"usage-{cleaned.upper()}.json"
+
+
 def _load_usage(path: Path | None = None) -> dict[str, dict]:
     try:
         data = json.loads((path or _cache_path()).read_text())
@@ -390,13 +403,20 @@ def _start_reading(path: Path, max_age: float) -> list[threading.Thread]:
         return readers
 
 
-def plan_usage(*, refresh: bool, max_age: float = 60.0) -> list[dict]:
+def plan_usage(
+    *, refresh: bool, max_age: float = 60.0, profile_id: str | None = None
+) -> list[dict]:
     """What each signed-in plan has used, for a person to look at.
 
     As last read, unless `refresh` waits for those older than `max_age` to be read again.
     """
-    path = _cache_path()
+    path = cache_path_for(profile_id)
     if refresh:
+        if profile_id is not None:
+            from pcode.profiles import active_profile_id
+
+            if profile_id.strip().upper() != active_profile_id():
+                raise ValueError("Cannot refresh usage for another profile in-process.")
         for reader in _start_reading(path, max_age):
             reader.join()
     usage, plans = _load_usage(path), []

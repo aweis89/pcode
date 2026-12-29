@@ -3,7 +3,7 @@ import UIKit
 
 /// Markdown at phone width: lists hang, tables take the layout that fits, charts are drawn,
 /// files on the Mac show, and long code folds.
-struct MarkdownText: View {
+struct MarkdownText: View, Equatable {
     let markdown: String
     /// More of it is still to come.
     var isStreaming = false
@@ -35,19 +35,26 @@ struct MarkdownText: View {
 private struct BlockStack: View {
     let blocks: [MarkdownBlock]
     let isStreaming: Bool
-    @Environment(\.answerFiles) private var files
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                view(of: block, isFirst: index == 0, isGrowing: isStreaming && index == blocks.count - 1)
+                RenderedBlock(block: block, isFirst: index == 0, isGrowing: isStreaming && index == blocks.count - 1)
+                    .equatable()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    @ViewBuilder
-    private func view(of block: MarkdownBlock, isFirst: Bool, isGrowing: Bool) -> some View {
+/// Like the Mac's block diff, keep settled blocks out of inline parsing and figure
+/// construction. Compare the parsed value: new lines can reinterpret an earlier block.
+struct RenderedBlock: View, Equatable {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isGrowing: Bool
+
+    var body: some View {
         switch block {
         case .text(let text):
             TranscriptText(text: MarkdownText.inline(text), spacing: 2)
@@ -60,19 +67,15 @@ private struct BlockStack: View {
         case .table(let table):
             TableBlock(table: table, isGrowing: isGrowing).equatable()
         case .code(let language, let code, let isOpen):
-            if language.lowercased() == "chart", isOpen && isStreaming {
+            if language.lowercased() == "chart", isOpen && isGrowing {
                 ChartPlaceholder()
             } else if language.lowercased() == "chart", let spec = ChartSpec(code: code) {
                 ChartBlock(spec: spec, source: code)
-            } else if language.lowercased() == "compare", isOpen && isStreaming {
+            } else if language.lowercased() == "compare", isOpen && isGrowing {
                 MediaPlaceholder(caption: "Comparison", kind: .image)
-            } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)),
-                      let place = files.place(of: spec) {
-                switch place {
-                case .files(let files): ComparisonBlock(spec: spec, files: files)
-                case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
-                }
-            } else if Drawing.isNamed(by: language), isOpen && isStreaming {
+            } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)) {
+                AnswerComparison(spec: spec, language: language, code: code)
+            } else if Drawing.isNamed(by: language), isOpen && isGrowing {
                 DrawingPlaceholder()
             } else if !isOpen || language.lowercased() == "svg", let drawing = Drawing.of(language: String(language), code: code) {
                 DrawingBlock(drawing: drawing)
@@ -85,6 +88,22 @@ private struct BlockStack: View {
             AnswerFile(reference: reference, isAlone: isAlone)
         case .rule:
             Divider()
+        }
+    }
+}
+
+/// Keep file updates from invalidating unrelated blocks when media arrives or streaming ends.
+private struct AnswerComparison: View {
+    let spec: ComparisonSpec
+    let language: String
+    let code: String
+    @Environment(\.answerFiles) private var files
+
+    var body: some View {
+        switch files.place(of: spec) {
+        case .files(let files): ComparisonBlock(spec: spec, files: files)
+        case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
+        case nil: CodeBlock(language: language, code: code)
         }
     }
 }

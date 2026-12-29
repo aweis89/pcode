@@ -30,6 +30,9 @@ final class Gateway {
         var piece: ServerMessage.Piece?
         var media: MediaFile?
         var plans: [UsagePlan]?
+        var draft: String?
+        var profile: String?
+        var profiles: [UsageProfile]?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -63,12 +66,24 @@ final class Gateway {
     private(set) var models: [Model] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
-    /// What the plans on this Mac have used, as last asked for.
-    private(set) var plans: [UsagePlan] = []
+    /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
+    private(set) var usageProfiles: [UsageProfile] = []
+    /// The profile currently shown in Usage, or nil before the Mac has named any.
+    private(set) var selectedUsageProfile: String?
+    /// Incremented when the active usage profile changes (user pick or deleted-profile fallback).
+    private(set) var usageSelectionVersion = 0
+    /// Plans cached per profile key ("" for an older Mac with no profile support).
+    private var plansByProfile: [String: [UsagePlan]] = [:]
+    /// What the selected profile's plans on this Mac have used, as last asked for.
+    var plans: [UsagePlan] { plansByProfile[selectedUsageProfile ?? ""] ?? [] }
     /// Whether this Mac's pcode is new enough to say.
     private(set) var hasUsage = false
+    /// Whether this Mac's pcode can fork sessions.
+    private(set) var canFork = false
     /// Whether this Mac syncs read/unread state both ways.
     private(set) var syncsRead = false
+    /// Whether this Mac syncs pinned sessions both ways.
+    private(set) var syncsPins = false
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -88,15 +103,16 @@ final class Gateway {
 
     /// The turn last seen on this phone (`Session.mark`), by session.
     private var seen: [String: String]
-    /// Optimistic read/unread changes sent to the Mac and waiting for its updated list.
-    private var pendingUnread: [String: PendingUnread] = [:]
+    /// Optimistic read/unread and pin/unpin changes sent to the Mac and waiting for its updated list.
+    private var pendingUnread: [String: PendingToggle] = [:]
+    private var pendingPinned: [String: PendingToggle] = [:]
     /// The `Session.mark` already auto-read for the open transcript, so an explicit Mark as
     /// Unread from the Mac (same mark) is not immediately undone while the transcript stays open.
     private var openReadMark: String?
     private let defaults: UserDefaults
 
-    private struct PendingUnread: Equatable {
-        let unread: Bool
+    private struct PendingToggle: Equatable {
+        let value: Bool
         let tag: UUID
     }
 
@@ -246,10 +262,16 @@ final class Gateway {
         sessions = []
         projects = []
         models = []
-        plans = []
+        usageProfiles = []
+        selectedUsageProfile = nil
+        usageSelectionVersion = 0
+        plansByProfile = [:]
         hasUsage = false
+        canFork = false
         syncsRead = false
+        syncsPins = false
         pendingUnread = [:]
+        pendingPinned = [:]
         openReadMark = nil
         uploadLimit = nil
         transcript = nil
@@ -267,20 +289,45 @@ final class Gateway {
         send(["type": "open", "session": session, "appends": true])
     }
 
-    /// Which group `session` is in, given what was read here.
+    /// Whether `session` is pinned, including optimistic in-flight changes.
+    func isPinned(_ session: Session) -> Bool {
+        pendingPinned[session.id]?.value ?? (session.pinned == true)
+    }
+
+    /// Whether `session` is unread (independent of whether it's pinned), including optimistic changes.
+    func isUnread(_ session: Session) -> Bool {
+        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
+            return pending.value
+        }
+        let isSeen = session.mark != nil && seen[session.id] == session.mark
+        switch session.group {
+        case "unread": return (!syncsRead && isSeen) ? false : true
+        case "read", "needs", "running": return false
+        default:
+            if session.state == "waiting" || session.state == "working" || session.state == "starting" {
+                return false
+            }
+            return session.unseen
+        }
+    }
+
+    /// Which group `session` is in, given what was read or pinned here.
     func group(of session: Session) -> SessionGroup {
         let isSeen = session.mark != nil && seen[session.id] == session.mark
-        if let pending = pendingUnread[session.id], session.group == "unread" || session.group == "read" {
-            return pending.unread ? .unread : .read
-        }
+        let pinned = isPinned(session)
         switch session.group {
-        case "needs": return session.state == "failed" && isSeen ? .read : .needs
-        case "running": return .running
-        case "unread": return (!syncsRead && isSeen) ? .read : .unread
-        case "read": return .read
+        case "needs":
+            if session.state == "failed", isSeen { return pinned ? .pinned : .read }
+            return .needs
+        case "running":
+            return .running
+        case "unread", "read":
+            if pinned { return .pinned }
+            return isUnread(session) ? .unread : .read
         default:
             if session.state == "waiting" { return .needs }
             if session.state == "working" || session.state == "starting" { return .running }
+            if pinned { return .pinned }
             return session.unseen ? .unread : .read
         }
     }
@@ -298,22 +345,37 @@ final class Gateway {
             }
         }
         guard syncsRead else { return }
-        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread" || session.unseen)
-        guard isUnread else { return }
+        let unread = pendingUnread[session.id]?.value ?? (session.group == "unread" || session.unseen)
+        guard unread else { return }
         sendUnread(false, for: session.id)
     }
 
     func markUnread(_ session: Session) {
         guard syncsRead else { return }
-        let isUnread = pendingUnread[session.id]?.unread ?? (session.group == "unread")
-        guard !isUnread else { return }
+        let unread = pendingUnread[session.id]?.value ?? (session.group == "unread")
+        guard !unread else { return }
         sendUnread(true, for: session.id)
+    }
+
+    func setPinned(_ pinned: Bool, for session: Session) {
+        guard syncsPins, status == .connected else { return }
+        guard isPinned(session) != pinned else { return }
+        let tag = UUID()
+        pendingPinned[session.id] = PendingToggle(value: pinned, tag: tag)
+        deliveries += 1
+        Task {
+            defer { delivered() }
+            _ = await request(["type": "pin", "session": session.id, "pinned": pinned])
+            if pendingPinned[session.id]?.tag == tag {
+                pendingPinned.removeValue(forKey: session.id)
+            }
+        }
     }
 
     private func sendUnread(_ unread: Bool, for sessionID: String) {
         guard status == .connected else { return }
         let tag = UUID()
-        pendingUnread[sessionID] = PendingUnread(unread: unread, tag: tag)
+        pendingUnread[sessionID] = PendingToggle(value: unread, tag: tag)
         deliveries += 1
         Task {
             defer { delivered() }
@@ -524,14 +586,99 @@ final class Gateway {
         ]).error
     }
 
-    /// Update `plans`: what the Mac last read, or with `refresh` what the providers say now,
-    /// which can take half a minute. Nil once done, else why not.
-    func loadUsage(refresh: Bool) async -> String? {
+    /// Whether `profile` has received a usage response on this connection.
+    func hasLoadedUsage(for profile: String?) -> Bool {
+        plansByProfile[profile ?? ""] != nil
+    }
+
+    /// Switch the profile shown in Usage.
+    func selectUsageProfile(_ id: String) {
+        guard selectedUsageProfile != id else { return }
+        selectedUsageProfile = id
+        usageSelectionVersion += 1
+    }
+
+    private static func sameProfile(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
+    /// Update cached plans for `profile` (or the default profile when nil): what the Mac last
+    /// read, or with `refresh` what the providers say now, which can take half a minute.
+    /// Nil once done, else why not.
+    func loadUsage(profile: String? = nil, refresh: Bool) async -> String? {
         let mac = server?.id
-        let reply = await request(["type": "usage", "refresh": refresh])
-        // Another computer may have been picked while this one was asking.
-        if let plans = reply.plans, reply.error == nil, server?.id == mac { self.plans = plans }
-        return reply.wasDropped ? "The connection dropped." : reply.error
+        var message: [String: Any] = ["type": "usage", "refresh": refresh]
+        if let profile { message["profile"] = profile }
+        let reply = await request(message)
+        // Another computer or profile may have been picked while this one was asking.
+        guard !Task.isCancelled, server?.id == mac else { return nil }
+        if let profile, let current = selectedUsageProfile, !Self.sameProfile(current, profile) {
+            return nil
+        }
+        return applyUsageReply(reply, requested: profile)
+    }
+
+    /// Apply a decoded `usage` reply to the per-profile cache and reconcile profile selection.
+    func applyUsageReply(_ reply: Reply, requested: String?) -> String? {
+        if reply.wasDropped { return "The connection dropped." }
+        var reconciledToFallback = false
+        if let profiles = reply.profiles {
+            usageProfiles = profiles
+            let valid = Set(profiles.map(\.id))
+            plansByProfile = plansByProfile.filter { valid.contains($0.key) }
+            if let current = selectedUsageProfile {
+                if !valid.contains(current) {
+                    selectedUsageProfile = profiles.first?.id
+                    usageSelectionVersion += 1
+                    reconciledToFallback = true
+                }
+            } else if let returned = reply.profile, !returned.isEmpty, valid.contains(returned) {
+                selectedUsageProfile = returned
+            } else {
+                selectedUsageProfile = profiles.first?.id
+            }
+        }
+        let isProfileAware = reply.profiles != nil || reply.profile != nil
+        if !isProfileAware {
+            // An error-only reply without profile metadata shouldn't wipe known profiles.
+            if let error = reply.error {
+                if let requested, let current = selectedUsageProfile, !Self.sameProfile(current, requested) {
+                    return nil
+                }
+                return error
+            }
+            // An older Mac doesn't support profiles: never file its answer under a named profile.
+            if requested != nil || !usageProfiles.isEmpty {
+                usageProfiles = []
+                plansByProfile = [:]
+                if selectedUsageProfile != nil {
+                    selectedUsageProfile = nil
+                    usageSelectionVersion += 1
+                }
+            }
+            if let plans = reply.plans {
+                plansByProfile[""] = plans
+            }
+            return nil
+        }
+        if let error = reply.error {
+            if reconciledToFallback { return nil }
+            if let requested, let current = selectedUsageProfile, !Self.sameProfile(current, requested) {
+                return nil
+            }
+            return error
+        }
+        if let plans = reply.plans {
+            let returned = (reply.profile?.isEmpty == false ? reply.profile : nil) ?? selectedUsageProfile ?? ""
+            if let requested, !returned.isEmpty, !Self.sameProfile(returned, requested) {
+                return nil
+            }
+            if selectedUsageProfile == nil, !returned.isEmpty {
+                selectedUsageProfile = returned
+            }
+            plansByProfile[returned] = plans
+        }
+        return nil
     }
 
     /// Start a session in `project` with its first message.
@@ -546,6 +693,24 @@ final class Gateway {
             "type": "start", "project": project, "text": message,
             "model": choice.model, "effort": choice.effort,
         ])
+    }
+
+    /// Fork `session` (optionally from a specific `turn`), with an optional model change and
+    /// first message.
+    func fork(
+        _ session: String, from turn: String? = nil, sending text: String = "",
+        attaching files: [Attachment] = [], on choice: ModelChoice = ModelChoice()
+    ) async -> Reply {
+        deliveries += 1
+        defer { delivered() }
+        let (message, problem) = await upload(files, with: text)
+        guard let message else { return Reply(error: problem) }
+        var payload: [String: Any] = ["type": "fork", "session": key(session)]
+        if let turn, !turn.isEmpty { payload["turn"] = turn }
+        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payload["text"] = message }
+        if !choice.model.isEmpty { payload["model"] = choice.model }
+        if !choice.effort.isEmpty { payload["effort"] = choice.effort }
+        return await request(payload)
     }
 
     private func request(_ message: [String: Any]) async -> Reply {
@@ -729,7 +894,7 @@ final class Gateway {
 
     private func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let readSync, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let readSync, let pinSync, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -738,7 +903,9 @@ final class Gateway {
             self.uploadLimit = uploadLimit
             answersPings = pings
             hasUsage = usage
+            canFork = fork
             syncsRead = readSync
+            syncsPins = pinSync
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
             if let server { machines.heard(from: server.id) }
@@ -765,12 +932,13 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
-                plans: plans))
+                plans: plans, draft: draft?.isEmpty == false ? draft : nil,
+                profile: profile, profiles: profiles))
         default:
             if case .transcript(let session, _, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true

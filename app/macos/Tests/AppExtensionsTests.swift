@@ -52,4 +52,9 @@ struct AppExtensionsTests {
         #expect(WorkspaceSurface.allCases.filter { AppExtension($0) == nil } == [.sessions])
         #expect(AppExtension.allCases.allSatisfy { AppExtension($0.surface) == $0 })
     }
+
+    @Test func boardExtensionSummaryKeepsSlashTodoTogether() {
+        #expect(AppExtension.board.summary.contains("/\u{2060}todo"))
+        #expect(!AppExtension.board.summary.contains("/todo"))
+    }
 }
