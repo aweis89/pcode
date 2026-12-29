@@ -125,6 +125,14 @@ struct PhoneAccessTests {
         #expect(store.link == nil && store.didConnect)
         await store.showCode()
         #expect(store.link == "pcode://4" && !store.didConnect)
+        mac.withLock {
+            $0.codes = []
+            $0.devices += #", {"id": "b", "name": "iPhone 2", "added": 1, "last_seen": 1, "connected": true}"#
+        }
+        await store.poll()
+        #expect(store.didConnect)
+        await store.reset()
+        #expect(!store.didConnect)
     }
 
     @Test func eachPhoneIsListedAndRemovedByItsID() async throws {

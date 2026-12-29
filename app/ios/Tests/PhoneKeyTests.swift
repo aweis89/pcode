@@ -82,6 +82,43 @@ struct PhoneKeyTests {
         guard case .missing = keychain.read(server.id.uuidString) else { return #expect(Bool(false), "still there") }
     }
 
+    @MainActor @Test func aLockedPhoneReadsItsComputersOnceItIsUnlocked() throws {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var isLocked = false
+        let keychain = Keychain(service: suite) { isLocked ? errSecInteractionNotAllowed : SecItemCopyMatching($0, $1) }
+        func open() -> ServerStore { ServerStore(defaults: defaults, keychain: keychain) }
+        let home = try #require(Server(address: "ws://home", access: Access(computer: "h")))
+        let work = try #require(Server(address: "ws://work", access: Access(computer: "w")))
+        let first = open()
+        #expect(first.add(home) && first.add(work))
+        #expect(PhoneKey.load(from: keychain) != nil)
+
+        isLocked = true
+        #expect(PhoneKey.load(from: keychain) == nil)
+        let store = open()
+        store.readKeychain()
+        #expect(store.servers.isEmpty && store.selected == nil)
+        isLocked = false
+        store.readKeychain()
+        #expect(store.servers == [home, work] && store.selected == work)
+
+        // Added again before it could be read, it is still one computer.
+        isLocked = true
+        let again = try #require(Server(address: "ws://home", access: Access(computer: "h", code: "c")))
+        #expect(open().add(again))
+        isLocked = false
+        #expect(Set(open().servers.map(\.id)) == [again.id, work.id])
+        for account in [again.id.uuidString, work.id.uuidString, "phone-key"] { keychain.delete(account) }
+    }
+
+    @Test func aChallengeOfAnotherFormIsNotSigned() {
+        for nonce in ["", "a\nb", PhoneKey.nonce() + "\n", String(repeating: "A", count: 1 << 20)] {
+            #expect(PhoneKey().answer(to: nonce, of: "k", code: nil, name: "iPhone") == nil)
+        }
+    }
+
     @Test func thePhoneKeepsItsKey() throws {
         let keychain = Keychain(service: "test-\(UUID().uuidString)")
         defer { keychain.delete("phone-key") }

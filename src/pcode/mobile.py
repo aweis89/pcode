@@ -133,6 +133,8 @@ KEEP_CHECK_SECONDS = 30.0
 UPDATE_SECONDS = 60.0
 # How soon a phone that was removed is cut off.
 ACCESS_SECONDS = 1.0
+# The longest question about who this Mac is that gets an answer.
+MAX_CHALLENGE = 128
 # How many connections may be about to say who they are.
 MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
@@ -961,12 +963,13 @@ class _Connection:
 
 def _screen(connection, request):
     """Refuse what can't be a phone before there is a connection."""
-    if request.headers.get("Upgrade", "").lower() == "websocket":
+    # `get` fails on a header that is there twice.
+    if [value.lower() for value in request.headers.get_all("Upgrade")] == ["websocket"]:
         return None  # It says who it is in its first message.
-    elif challenge := request.headers.get(CHALLENGE):
-        answer = f"{REFUSAL} {mobile_access.sign_check(challenge)}"
-    else:
-        answer = REFUSAL
+    answer = REFUSAL
+    challenges = request.headers.get_all(CHALLENGE)
+    if len(challenges) == 1 and 0 < len(challenges[0]) <= MAX_CHALLENGE:
+        answer = f"{REFUSAL} {mobile_access.sign_check(challenges[0])}"
     return connection.respond(HTTPStatus.UNAUTHORIZED, f"{answer}\n")
 
 

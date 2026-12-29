@@ -41,6 +41,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 CODE_SECONDS = 600.0
+# The longest answer to a challenge that is read. A phone's has about 500 characters.
+MAX_HANDSHAKE = 4096
 # How long a connection may take to say who it is.
 HANDSHAKE_SECONDS = 15.0
 # Codes that work at once: Settings may show one while `make ios-device` uses another.
@@ -236,10 +238,11 @@ def _statement(who: str, mac: str, phone: str, mac_nonce: str, phone_nonce: str)
 
 def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
     """The phone that `answer` is from, if it may come in, and what this Mac signs for it."""
-    key, phone_nonce, signature, name, proof = (
-        str(answer.get(part, "")) for part in ("key", "nonce", "signature", "name", "code")
-    )
-    if answer.get("type") != "auth" or not (key + phone_nonce + signature + proof).isascii():
+    parts = [answer.get(part, "") for part in ("key", "nonce", "signature", "name", "code")]
+    if answer.get("type") != "auth" or not all(isinstance(part, str) for part in parts):
+        return None, b""
+    key, phone_nonce, signature, name, proof = parts
+    if not (key + signature + proof).isascii() or not _is_nonce(phone_nonce):
         return None, b""
     statement = _statement("phone", mac, key, nonce, phone_nonce)
     if not _is_signed(key, signature, statement):
@@ -261,12 +264,22 @@ def _admit(answer: dict, mac: str, nonce: str) -> tuple[Phone | None, bytes]:
     return phone, _statement("mac", mac, key, nonce, phone_nonce)
 
 
+def _is_nonce(text: str) -> bool:
+    try:
+        return len(base64.b64decode(text, validate=True)) == 32
+    except ValueError:
+        return False
+
+
 async def shake_hands(socket) -> Phone | None:
     """The phone at the other end, once it proved who it is. None when it may not come in."""
     mac, nonce = public_key(), _encoded(secrets.token_bytes(32))
     await socket.send(json.dumps({"type": "challenge", "nonce": nonce}))
     try:
-        answer = json.loads(await asyncio.wait_for(socket.recv(), HANDSHAKE_SECONDS))
+        message = await asyncio.wait_for(socket.recv(), HANDSHAKE_SECONDS)
+        if len(message) > MAX_HANDSHAKE:
+            return None
+        answer = json.loads(message)
     except TimeoutError, ValueError, RecursionError:
         return None
     if not isinstance(answer, dict):

@@ -123,13 +123,13 @@ final class PhoneAccessStore: ObservableObject {
     }
 
     func setEnabled(_ on: Bool) async {
-        link = nil
+        hideCode()
         guard let output = await perform(on ? "on" : "off") else { return }
         read(output)
     }
 
     func reset() async {
-        link = nil
+        hideCode()
         guard let output = await perform("reset") else { return }
         read(output)
     }

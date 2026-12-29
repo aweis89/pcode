@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -13,7 +14,7 @@ from mobile_phone import Phone, Refused, address, encoded
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pcode import mobile, mobile_access, mobile_setup
+from pcode import mobile, mobile_access, mobile_network, mobile_setup
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +104,77 @@ def test_an_answer_is_good_for_one_connection_and_one_key():
             # Its code is still good.
             async with phone.connected(url):
                 pass
+
+    asyncio.run(run())
+
+
+def test_an_answer_of_another_form_is_not_taken():
+    async def run():
+        async with mobile.listen(0) as server:
+            url, phone = address(server), scanned()
+
+            def signed(nonce: str, own: str, **change) -> str:
+                answer = phone.answer(nonce)[0]
+                statement = mobile_access._statement("phone", phone.mac, phone.key, nonce, own)
+                answer |= {"nonce": own, "signature": encoded(phone.private.sign(statement))}
+                return json.dumps(answer | change)
+
+            good = encoded(b"n" * 32)
+            for own, change in (
+                ("a\nb", {}), (good + "\n", {}), ("A" * 2000, {}), ("", {}), (good, {"name": None}),
+                (good, {"name": "x" * 5000}),
+            ):  # fmt: skip
+                async with connect(url) as socket:
+                    nonce = json.loads(await socket.recv())["nonce"]
+                    await socket.send(signed(nonce, own, **change))
+                    with contextlib.suppress(ConnectionClosed):
+                        assert json.loads(await socket.recv())["type"] == "refused"
+            assert mobile_access.phones() == []
+            async with phone.connected(url):
+                pass
+
+    asyncio.run(run())
+
+
+def test_of_many_phones_at_once_a_code_lets_in_one():
+    async def run():
+        async with mobile.listen(0) as server:
+            url, first = address(server), scanned()
+
+            async def enter() -> bool:
+                phone = Phone()
+                phone.mac, phone.code = first.mac, first.code
+                try:
+                    async with phone.connected(url):
+                        return True
+                except Refused:
+                    return False
+
+            assert sum(await asyncio.gather(*(enter() for _ in range(6)))) == 1
+
+    asyncio.run(run())
+    assert len(mobile_access.phones()) == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Upgrade", "websocket"), ("Upgrade", "websocket")],
+        [("X-Pcode-Identity", "a"), ("X-Pcode-Identity", "b")],
+        [("X-Pcode-Identity", "a" * 200)],
+    ],
+)
+def test_a_question_of_another_form_is_refused_without_proof(headers):
+    async def run():
+        async with mobile.listen(0) as server:
+            port = server.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            lines = ["GET / HTTP/1.1", "Host: a", *(f"{name}: {value}" for name, value in headers)]
+            writer.write("\r\n".join([*lines, "", ""]).encode())
+            answer = (await reader.read()).decode()
+            writer.close()
+            assert " 401 " in answer.splitlines()[0]
+            assert answer.strip().endswith(mobile_network.REFUSAL)
 
     asyncio.run(run())
 

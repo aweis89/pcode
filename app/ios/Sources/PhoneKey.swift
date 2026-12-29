@@ -60,6 +60,8 @@ struct PhoneKey {
     func answer(
         to nonce: String, of computer: String, code: String?, name: String, own: String = Self.nonce()
     ) -> Answer? {
+        // Anything else could shift what is signed from one part to the next.
+        guard Data(base64Encoded: nonce)?.count == 32 else { return nil }
         func statement(_ who: String) -> Data {
             Data(["pcode mobile \(who) 1", computer, publicKey, nonce, own].joined(separator: "\n").utf8)
         }

@@ -213,9 +213,10 @@ struct ModelsTests {
         #expect(old.map(\.id) == ["x", "y"])
     }
 
-    @Test func aServerNeedsAWebSocketAddressAndAToken() {
+    @Test func aServerNeedsAWebSocketAddress() {
         #expect(Server(address: " ws://127.0.0.1:8790 ", access: Access(computer: "t"))?.url.port == 8790)
         #expect(Server(address: "http://127.0.0.1", access: Access(computer: "t")) == nil)
+        #expect(Server(address: "ws://:8790", access: Access(computer: "t")) == nil)
         #expect(Server(name: " ", address: "ws://a.example.ts.net:8790", access: Access(computer: "t"))?.name
             == "a.example.ts.net")
     }

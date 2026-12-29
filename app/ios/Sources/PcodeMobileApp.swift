@@ -63,6 +63,7 @@ struct PcodeMobileApp: App {
                 if scenePhase == .background {
                     gateway.leave()
                 } else {
+                    store.readKeychain()
                     gateway.comeBack()
                     if gateway.status == .disconnected { reconnect() }
                 }

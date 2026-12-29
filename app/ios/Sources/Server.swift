@@ -13,7 +13,7 @@ struct Server: Equatable, Identifiable {
     init?(id: UUID = UUID(), name: String = "", address: String, access: Access) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["ws", "wss"].contains(url.scheme), let host = url.host()
+              ["ws", "wss"].contains(url.scheme), let host = url.host(), !host.isEmpty
         else { return nil }
         self.id = id
         self.name = name.isEmpty ? host : name
@@ -57,7 +57,7 @@ final class ServerStore {
     var isAdding = false
     /// Whether the sheet that lists the computers is open.
     var isShowingComputers = false
-    /// Computers whose access the keychain would not give now, kept for the next launch.
+    /// Computers whose access the keychain would not give yet.
     private var unreadable: [Saved] = []
     private let defaults: UserDefaults
     private let keychain: Keychain
@@ -67,21 +67,32 @@ final class ServerStore {
         self.keychain = keychain
         if let data = defaults.data(forKey: Self.serversKey),
            let saved = try? JSONDecoder().decode([Saved].self, from: data) {
-            for item in saved {
-                switch keychain.read(item.id.uuidString) {
-                case .found(let saved):
-                    if let access = Access(saved: saved), let server = Server(
-                        id: item.id, name: item.name, address: item.address, access: access) {
-                        servers.append(server)
-                    } else {
-                        // It lets nobody in, so it has to be added again.
-                        keychain.delete(item.id.uuidString)
-                    }
-                case .missing: break
-                case .unreadable: unreadable.append(item)
+            unreadable = saved
+            readKeychain()
+        }
+    }
+
+    /// Read what the keychain would not give before. iOS can start the app while the phone
+    /// is still locked.
+    func readKeychain() {
+        guard !unreadable.isEmpty else { return }
+        let waiting = unreadable
+        unreadable = []
+        for item in waiting {
+            switch keychain.read(item.id.uuidString) {
+            case .found(let saved):
+                if let access = Access(saved: saved), let server = Server(
+                    id: item.id, name: item.name, address: item.address, access: access) {
+                    servers.append(server)
+                } else {
+                    // It lets nobody in, so it has to be added again.
+                    keychain.delete(item.id.uuidString)
                 }
+            case .missing: break
+            case .unreadable: unreadable.append(item)
             }
         }
+        guard selected == nil else { return }
         let wanted = defaults.string(forKey: Self.selectedKey)
         selected = servers.first { $0.id.uuidString == wanted } ?? servers.first
     }
@@ -116,6 +127,10 @@ final class ServerStore {
         } else {
             servers.append(server)
         }
+        for old in unreadable where old.address == server.url.absoluteString {
+            keychain.delete(old.id.uuidString)
+        }
+        unreadable.removeAll { $0.address == server.url.absoluteString }
         selected = server
         save()
         return true
@@ -153,6 +168,7 @@ final class ServerStore {
 
 struct Keychain {
     var service = "com.pcode.mobile.tokens"
+    var copy: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
 
     private func item(_ account: String) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
@@ -169,7 +185,7 @@ struct Keychain {
         var query = item(account)
         query[kSecReturnData] = true
         var result: CFTypeRef?
-        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        switch copy(query as CFDictionary, &result) {
         case errSecSuccess:
             return (result as? Data).map { .found(String(decoding: $0, as: UTF8.self)) } ?? .missing
         case errSecItemNotFound: return .missing
