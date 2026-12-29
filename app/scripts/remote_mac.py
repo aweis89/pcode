@@ -18,7 +18,8 @@ only `PATHS`, on top of origin/master: nothing else of the checkout leaves this 
 Env:
   PCODE_BUILD_ON        "local" to build here, "github" to never do so (default: either)
   PCODE_REMOTE_WAIT     seconds to try for a Mac before building here (default 90)
-  PCODE_REMOTE_LIMIT    seconds a run may then take before building here (default 900)
+  PCODE_REMOTE_LIMIT    seconds a run may then take before building here (default 900, or
+                        300 for ios-test)
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ BUILD_HERE = 75  # EX_TEMPFAIL, as build_slot.py has it.
 TRY_SECONDS = 25
 # Most runs take 8 to 11 minutes, and one that hangs would take the workflow's whole hour.
 LIMIT_SECONDS = 15 * 60
+# These take a minute or two here, and often hang there as the simulator boots.
+IOS_LIMIT_SECONDS = 5 * 60
 # With nowhere else to build. Longer than the workflow's own limit: only for a run GitHub
 # lost track of.
 RUN_SECONDS = 90 * 60
@@ -336,7 +339,8 @@ def main(arguments: list[str]) -> int:
     signal.signal(signal.SIGHUP, stop)
     try:
         wait = float(os.environ.get("PCODE_REMOTE_WAIT", "90"))
-        limit = float(os.environ.get("PCODE_REMOTE_LIMIT", LIMIT_SECONDS))
+        usual = IOS_LIMIT_SECONDS if target == "ios-test" else LIMIT_SECONDS
+        limit = float(os.environ.get("PCODE_REMOTE_LIMIT", usual))
         return on_github(target, only, wait, app, RUN_SECONDS if where == "github" else limit)
     except KeyboardInterrupt:
         return 130
