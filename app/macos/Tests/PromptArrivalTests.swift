@@ -45,6 +45,30 @@ import Testing
         #expect(abs(echo.beginTime - standIn.beginTime) < 0.001)
     }
 
+    /// The echo isn't drawn as new, but its turn is still timed for the "Worked for" row.
+    @Test func aTurnThatEchoesASentPromptIsTimed() throws {
+        let (doc, controller, window) = Self.liveDoc(pace: .off)
+        defer { controller.detach(); window.contentView = nil }
+        doc.foldsFinishedWork = false
+        controller.showLocalPrompt("Fix it")
+        controller.markLocalPromptsSent()
+        controller.receiveHostEvent(.turnStarted(prompt: "Fix it", isSide: false, runID: "turn-1"))
+        doc.appendCompleteMessage(id: "note", markdown: "Looking first.")
+        doc.upsertItem(.init(
+            id: "call-1",
+            payload: .tool(PeekToolCall(
+                id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 1, command: "ls"),
+                isExpanded: false),
+            spacingAfter: 5))
+        doc.appendCompleteMessage(id: "answer", markdown: "Done.")
+        doc.finishStreamingTurn(status: .complete)
+        doc.foldsFinishedWork = true
+        let work = doc.items.lazy.compactMap { item in
+            if case .toolGroup(let group) = item.payload { group.turnWork } else { nil }
+        }.first
+        #expect(try #require(work).elapsed != nil)
+    }
+
     @Test func aPromptSentWhileScrolledUpArrivesToo() throws {
         let (doc, controller, window) = Self.liveDoc()
         defer { controller.detach(); window.contentView = nil }

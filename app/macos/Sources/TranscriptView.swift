@@ -2766,6 +2766,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         upsertItem(item, reveal: reveal)
     }
 
+    /// `LiveTurn.timeMainTurn`.
+    func timeMainTurnFromNow() { liveTurn.timeMainTurn(from: CACurrentMediaTime()) }
+
     /// When a turn starting now began, for timing it. A turn read back was timed by its journal.
     private func turnStartTime(reveal: Bool) -> TimeInterval? {
         reveal && !isReloadingHistory ? CACurrentMediaTime() : nil

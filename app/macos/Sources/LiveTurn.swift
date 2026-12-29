@@ -93,6 +93,12 @@ final class LiveTurn {
             isMainTurnPrompt: false)
     }
 
+    /// The conversation's own turn just began, though its prompt was not drawn as new (it was
+    /// on screen already): time it from here.
+    func timeMainTurn(from start: TimeInterval) {
+        if mainIsOpen, startedAt == nil { startedAt = start }
+    }
+
     private func open(isSide: Bool) {
         isStreaming = true
         if isSide { sideIsOpen = true } else { mainIsOpen = true }

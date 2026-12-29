@@ -879,6 +879,7 @@ final class LiveTranscriptController: ObservableObject {
                 let matchedEcho = consumeEcho(event)
                 // Off screen there is nothing to animate in.
                 reducer.apply(event, reveal: !matchedEcho && !isWarm, isLive: true)
+                if case .turnStarted(_, isSide: false, _, _, _) = event { documentView.timeMainTurnFromNow() }
             }
         } else {
             _ = consumeEcho(event)
