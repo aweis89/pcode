@@ -1266,8 +1266,9 @@ private struct ActiveSessionTitleContent: View {
         .padding(.trailing, branchLabel == nil ? 4 : 0)
     }
 
-    /// The project, its branch's pull request, then what the session changed. Without room for
-    /// all, the branch's name shortens first, then the link goes: the changes' card has it too.
+    /// The project, its branch's pull request, then what came out of the session: its changes and
+    /// attachments. Without room for all, the branch's name shortens first, then the status drops
+    /// its words, then the link goes: the changes' card has it too.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1283,8 +1284,11 @@ private struct ActiveSessionTitleContent: View {
                     }
                     .layoutPriority(0.5)
                 }
-                SteadyIdealWidth(minIdeal: 170) {
-                    WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
+                HStack(spacing: SessionOutputPill.spacing) {
+                    SteadyIdealWidth(minIdeal: 184, leaving: 100) {
+                        WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
+                    }
+                    SessionAssetsButton(workspace: workspace, pane: pane)
                 }
                 .layoutPriority(1)
             }
@@ -1313,8 +1317,6 @@ private struct ActiveSessionTitleContent: View {
                 // The name still drags the window.
                 .allowsHitTesting(false)
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
-                .layoutPriority(1)
-            SessionAssetsButton(workspace: workspace, pane: pane)
                 .layoutPriority(1)
         }
     }

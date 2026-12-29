@@ -709,6 +709,25 @@ struct WorkWatcher: View {
 
 // MARK: - Drawing
 
+/// The look the changes and the attachments share: two buttons side by side, for what came out
+/// of the session. Strong enough to read as something to click.
+struct SessionOutputPill: ViewModifier {
+    static let spacing: CGFloat = 5
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(Capsule(style: .continuous).fill(Color.primary.opacity(isActive ? 0.15 : 0.09)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(isActive ? 0.18 : 0.12)))
+            .contentShape(Capsule())
+    }
+}
+
 /// The status as one item: counts and where they stand, or without the words where it is tight.
 struct WorkStatusButton<Details: View>: View {
     let glance: WorkGlance?
@@ -777,25 +796,27 @@ struct WorkStatusButton<Details: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, glance.lines == nil && glance.status == nil ? 0 : 2)
             }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
         }
-        .font(.system(size: 11, weight: .medium).monospacedDigit())
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 7)
-        .frame(height: 19)
-        .background(Capsule(style: .continuous).fill(Color.primary.opacity(hovered || isShown ? 0.11 : 0.06)))
-        .contentShape(Capsule())
+        .modifier(SessionOutputPill(isActive: hovered || isShown))
     }
 }
 
 /// Asks for at least `minIdeal` when it has anything to show, though it draws and accepts less.
 /// The title bar labels its controls by the room the ideal widths leave; without this they
 /// would change each time a turn starts and ends, as the status loses and regains its words.
+///
+/// It also offers its content less than there is by `leaving`, so the status drops its words
+/// while the names before it still have room, rather than after they are gone.
 struct SteadyIdealWidth: Layout {
     let minIdeal: CGFloat
+    var leaving: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        var size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        let offer = ProposedViewSize(width: proposal.width.map { max($0 - leaving, 0) }, height: proposal.height)
+        var size = subviews.first?.sizeThatFits(offer) ?? .zero
         if proposal.width == nil, size.width > 0 { size.width = max(size.width, minIdeal) }
         return size
     }

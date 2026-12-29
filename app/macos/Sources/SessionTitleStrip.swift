@@ -226,14 +226,16 @@ struct SessionColumnTitle: View {
             }
             ForkTreeButton(workspace: workspace, resources: workspace.resources, pane: pane)
                 .layoutPriority(1)
-            SessionAssetsButton(workspace: workspace, pane: pane)
-                .layoutPriority(1)
             if hiddenCount > 0 {
                 Text("+\(hiddenCount)")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                     .help(workspace.sessionSplit.zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
             }
-            changes
+            HStack(spacing: SessionOutputPill.spacing) {
+                changes
+                SessionAssetsButton(workspace: workspace, pane: pane)
+            }
+            .layoutPriority(1)
         }
         .padding(.horizontal, 8)
         .frame(height: 22)
@@ -262,7 +264,6 @@ struct SessionColumnTitle: View {
     private var changes: some View {
         WorkTitleStatus(
             pane: pane, workspace: workspace, showsWords: width >= SessionTitles.comfortableTitleWidth)
-            .layoutPriority(1)
     }
 
     private var project: String {
