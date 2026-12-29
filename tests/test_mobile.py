@@ -742,7 +742,78 @@ def test_mobile_websocket_handles_read_and_unread(tmp_path, host_dir):
                 assert frames[0]["sessions"][0]["group"] == "read"
                 assert frames[1] == {"type": "done", "tag": "r1", "error": ""}
 
+                # Pin: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "pin", "session": identity, "pinned": True, "tag": "p1"})
+                )
+                frames = await read_until_done(socket, "p1")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["pinned"] is True
+                assert frames[1] == {"type": "done", "tag": "p1", "error": ""}
+
+                # Unpin: updated sessions arrives before done.
+                await socket.send(
+                    json.dumps({"type": "pin", "session": identity, "pinned": False, "tag": "p2"})
+                )
+                frames = await read_until_done(socket, "p2")
+                assert [f["type"] for f in frames] == ["sessions", "done"]
+                assert frames[0]["sessions"][0]["pinned"] is False
+                assert frames[1] == {"type": "done", "tag": "p2", "error": ""}
+
     asyncio.run(run())
+
+
+def test_phone_pin_and_unpin_sync_with_pcode_app(tmp_path, host_dir):
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, status="complete", updated=now())
+        for name in ("a", "b")
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    app_path = tmp_path / "app-pinned.json"
+    app_path.write_text(json.dumps({"updated": time.time() - 10, "sessions": [ids["a"]]}))
+    index = mobile.SessionIndex()
+
+    def pins() -> dict[str, bool]:
+        return {row["title"]: row["pinned"] for row in index.rows()}
+
+    assert pins() == {"a": True, "b": False}
+
+    # Unpinning a on the phone takes effect immediately and survives stale app-pinned.json writes.
+    assert index.set_pinned(ids["a"], False)
+    assert pins() == {"a": False, "b": False}
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": 0})
+    )
+    assert pins()["a"] is False
+
+    # Pinning b on the phone takes effect immediately.
+    assert index.set_pinned(ids["b"], True)
+    assert pins() == {"a": False, "b": True}
+
+    # Once Pcode.app absorbs mobile-pinned.json and advances mobile_applied, it wins again.
+    mobile_saved = json.loads((tmp_path / "mobile-pinned.json").read_text())
+    applied = max(item["updated"] for item in mobile_saved["sessions"].values())
+    app_path.write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]], "mobile_applied": applied})
+    )
+    assert pins() == {"a": True, "b": False}
+
+    # One malformed entry in mobile-pinned.json does not wipe valid ones.
+    mobile_saved["sessions"]["bad"] = {"pinned": True, "updated": "not-a-number"}
+    (tmp_path / "mobile-pinned.json").write_text(json.dumps(mobile_saved))
+    assert index.set_pinned(ids["a"], False)
+    reloaded = json.loads((tmp_path / "mobile-pinned.json").read_text())["sessions"]
+    assert ids["a"] in reloaded and ids["b"] in reloaded and "bad" not in reloaded
+    assert index.set_pinned("no-such-session", True) is False
+
+    # A pinned stopped session older than SESSION_LIMIT still appears in rows().
+    oldest = saved_session(
+        tmp_path, title="old", turns=1, status="complete", updated="2020-01-01T00:00:00+00:00"
+    )
+    assert index.set_pinned(oldest.info.id, True)
+    # Limit check with a tiny monkeypatch-free slice: verify pinned flag is preserved even when old.
+    row_by_id = {row["id"]: row for row in index.rows()}
+    assert row_by_id[oldest.info.id]["pinned"] is True
 
 
 def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host_dir, monkeypatch):

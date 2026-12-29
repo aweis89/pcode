@@ -19,6 +19,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "usage": true,                                     # and a "usage"
      "fork": true,                                      # and a "fork"
      "read_sync": true,                                 # and syncs read/unread with the Mac
+     "pin_sync": true,                                  # and syncs pinned sessions with the Mac
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -71,6 +72,7 @@ From the app:
                                                         # a piece of one of its `media`
     {"type": "usage", "tag": str, "refresh": bool}      # as last read, or read again first
     {"type": "read", "session": id, "unread": bool, "tag": str}   # sync read/unread to the Mac
+    {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
 
 The files an answer shows stay on the Mac until the phone asks for them. Once it is
 finished, an `answer` row that shows any has `media`, one entry for each:
@@ -639,7 +641,7 @@ class _Connection:
         self._following_changes: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
-        self._reading: asyncio.Task | None = None
+        self._syncing: asyncio.Task | None = None
         self._sessions_lock = asyncio.Lock()
         self._sent_sessions: list[dict] | None = None
         self._uploads = Uploads()
@@ -672,7 +674,7 @@ class _Connection:
     async def run(self) -> None:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
-            usage=True, fork=True, read_sync=True, addresses=self._addresses,
+            usage=True, fork=True, read_sync=True, pin_sync=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -709,7 +711,9 @@ class _Connection:
                 elif message.get("type") == "usage":
                     self._spawn(self._send_usage(message))
                 elif message.get("type") == "read":
-                    self._reading = self._spawn(self._set_unread(message, self._reading))
+                    self._syncing = self._spawn(self._set_unread(message, self._syncing))
+                elif message.get("type") == "pin":
+                    self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") in ("send", "stop", "tune"):
@@ -916,13 +920,34 @@ class _Connection:
         try:
             identity = str(message.get("session", ""))
             unread = message.get("unread") is True
-            await asyncio.to_thread(self._index.set_unread, identity, unread)
-            await self._push_sessions()
+            if await asyncio.to_thread(self._index.set_unread, identity, unread):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
         except ConnectionClosed:
             raise
         except Exception:
             logger.exception("Could not update unread state for %s", message.get("session"))
             error = "Your Mac could not update unread state."
+        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+
+    async def _set_pinned(self, message: dict, previous: asyncio.Task | None) -> None:
+        """Apply a phone's pin/unpin choice in order, push the updated list, then reply."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        error = ""
+        try:
+            identity = str(message.get("session", ""))
+            pinned = message.get("pinned") is True
+            if await asyncio.to_thread(self._index.set_pinned, identity, pinned):
+                await self._push_sessions()
+            else:
+                error = "This session isn't saved yet."
+        except ConnectionClosed:
+            raise
+        except Exception:
+            logger.exception("Could not update pin state for %s", message.get("session"))
+            error = "Your Mac could not update pin state."
         await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
     async def _follow(self, identity: str) -> None:

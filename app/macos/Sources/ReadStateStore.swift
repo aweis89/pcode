@@ -1,6 +1,104 @@
 import Combine
 import Foundation
 
+/// Watches an atomically-replaced JSON file written by `pcode mobile` via its parent directory's
+/// kqueue descriptor, dispatching `onChange` on the main queue only when `(inode, mtime, size)` changes.
+final class MobileFileWatcher {
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let sec: Int
+        let nsec: Int
+        let size: Int64
+    }
+
+    private let fileURL: URL
+    private let queue: DispatchQueue
+    private var source: DispatchSourceFileSystemObject?
+    private var checkPending = false
+    private var lastStamp: FileStamp?
+    private var onChange: (() -> Void)?
+
+    init(fileURL: URL, label: String) {
+        self.fileURL = fileURL
+        self.queue = DispatchQueue(label: label, qos: .utility)
+    }
+
+    deinit {
+        source?.cancel()
+    }
+
+    func start(onChange: @escaping () -> Void) {
+        let first = self.onChange == nil
+        self.onChange = onChange
+        guard first else { return }
+        queue.async { [weak self] in
+            // Open the kqueue source before checking the current stamp so no write between
+            // initial apply and watcher setup can be missed.
+            self?.openSourceIfNeeded()
+            self?.checkChanged()
+        }
+    }
+
+    func poll() {
+        guard onChange != nil else { return }
+        queue.async { [weak self] in
+            self?.openSourceIfNeeded()
+            self?.checkChanged()
+        }
+    }
+
+    private func openSourceIfNeeded() {
+        guard source == nil else { return }
+        let dir = fileURL.deletingLastPathComponent()
+        let fd = Darwin.open(dir.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: queue)
+        source.setEventHandler { [weak self, weak source] in
+            guard let self else { return }
+            if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
+                source?.cancel()
+                self.source = nil
+            }
+            self.scheduleCheck()
+        }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        self.source = source
+    }
+
+    private func scheduleCheck() {
+        guard !checkPending else { return }
+        checkPending = true
+        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.checkPending = false
+            self.openSourceIfNeeded()
+            self.checkChanged()
+        }
+    }
+
+    private func checkChanged() {
+        let stamp = Self.fileStamp(fileURL)
+        guard stamp != lastStamp else { return }
+        lastStamp = stamp
+        guard stamp != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onChange?()
+        }
+    }
+
+    private static func fileStamp(_ url: URL) -> FileStamp? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return FileStamp(
+            inode: info.st_ino,
+            sec: info.st_mtimespec.tv_sec,
+            nsec: info.st_mtimespec.tv_nsec,
+            size: Int64(info.st_size))
+    }
+}
+
 /// What the user has read, and which failures they cleared, shared by every window. What a
 /// window is looking at right now, and for how long, stays with that window.
 final class ReadStateStore: ObservableObject {
@@ -139,10 +237,11 @@ final class ReadStateStore: ObservableObject {
         lastSeenPositions = saved(Self.lastSeenKey)
         hostUnseenDismissed = saved(Self.hostUnseenDismissedKey)
         mobileApplied = defaults.double(forKey: Self.mobileUnreadAppliedKey)
-    }
-
-    deinit {
-        mobileWatchSource?.cancel()
+        mobileWatcher = sharedUnread.map {
+            MobileFileWatcher(
+                fileURL: $0.deletingLastPathComponent().appendingPathComponent("mobile-unread.json"),
+                label: "com.pcode.mobile-unread-watch")
+        }
     }
 
     // MARK: Sharing with the phone
@@ -177,7 +276,20 @@ final class ReadStateStore: ObservableObject {
         let sessions: [String: Entry]
 
         static func read(_ url: URL) -> Self? {
-            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawSessions = root["sessions"] as? [String: Any]
+            else { return nil }
+            var decoded: [String: Entry] = [:]
+            for (id, value) in rawSessions {
+                guard let dict = value as? [String: Any],
+                      let unread = dict["unread"] as? Bool,
+                      let updated = (dict["updated"] as? NSNumber)?.doubleValue
+                else { continue }
+                let turns = (dict["turns"] as? NSNumber)?.intValue ?? 0
+                decoded[id] = Entry(unread: unread, updated: updated, turns: turns)
+            }
+            return Self(sessions: decoded)
         }
     }
 
@@ -200,19 +312,7 @@ final class ReadStateStore: ObservableObject {
     private var isSharing = false
     private var batchingShare = false
     private var sharePending = false
-
-    private struct FileStamp: Equatable {
-        let inode: UInt64
-        let sec: Int
-        let nsec: Int
-        let size: Int64
-    }
-
-    private let mobileWatchQueue = DispatchQueue(label: "com.pcode.mobile-unread-watch", qos: .utility)
-    private var mobileWatchSource: DispatchSourceFileSystemObject?
-    private var mobileWatchPending = false
-    private var lastMobileStamp: FileStamp?
-    private var onMobileUnreadChanged: (() -> Void)?
+    private let mobileWatcher: MobileFileWatcher?
 
     /// Share from now on: call once the hosts and the history were both taken in. Sharing
     /// earlier would pass off what finished while the app was closed as read.
@@ -279,75 +379,12 @@ final class ReadStateStore: ObservableObject {
 
     /// Watch `mobile-unread.json` for changes made while the app is open.
     func startWatchingMobileUnread(onChange: @escaping () -> Void) {
-        guard let url = mobileUnreadURL else { return }
-        let first = onMobileUnreadChanged == nil
-        onMobileUnreadChanged = onChange
-        guard first else { return }
-        mobileWatchQueue.async { [weak self] in
-            // Open the kqueue source before checking the current stamp so no write between
-            // initial apply and watcher setup can be missed.
-            self?.openMobileWatchSourceIfNeeded(for: url)
-            self?.checkMobileFileChanged(url)
-        }
+        mobileWatcher?.start(onChange: onChange)
     }
 
     /// Reopen the watcher if needed and notify on main when `mobile-unread.json` changed.
     func pollMobileUnread() {
-        guard let url = mobileUnreadURL, onMobileUnreadChanged != nil else { return }
-        mobileWatchQueue.async { [weak self] in
-            self?.openMobileWatchSourceIfNeeded(for: url)
-            self?.checkMobileFileChanged(url)
-        }
-    }
-
-    private func openMobileWatchSourceIfNeeded(for fileURL: URL) {
-        guard mobileWatchSource == nil else { return }
-        let dir = fileURL.deletingLastPathComponent()
-        let fd = Darwin.open(dir.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: mobileWatchQueue)
-        source.setEventHandler { [weak self, weak source] in
-            guard let self else { return }
-            if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
-                source?.cancel()
-                self.mobileWatchSource = nil
-            }
-            self.scheduleMobileWatchCheck(fileURL)
-        }
-        source.setCancelHandler { Darwin.close(fd) }
-        source.resume()
-        mobileWatchSource = source
-    }
-
-    private func scheduleMobileWatchCheck(_ fileURL: URL) {
-        guard !mobileWatchPending else { return }
-        mobileWatchPending = true
-        mobileWatchQueue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self else { return }
-            self.mobileWatchPending = false
-            self.checkMobileFileChanged(fileURL)
-        }
-    }
-
-    private func checkMobileFileChanged(_ fileURL: URL) {
-        let stamp = Self.fileStamp(fileURL)
-        guard stamp != lastMobileStamp else { return }
-        lastMobileStamp = stamp
-        guard stamp != nil else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.onMobileUnreadChanged?()
-        }
-    }
-
-    private static func fileStamp(_ url: URL) -> FileStamp? {
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
-        return FileStamp(
-            inode: info.st_ino,
-            sec: info.st_mtimespec.tv_sec,
-            nsec: info.st_mtimespec.tv_nsec,
-            size: Int64(info.st_size))
+        mobileWatcher?.poll()
     }
 
     private func shareUnseen() {
@@ -541,8 +578,8 @@ extension Workspace {
         readState.batchMobileApply(maxUpdated) {
             for (id, mark) in pending {
                 let diskState = SessionInfo.diskReadState(sessionID: id)
-                if diskState?.archived == true
-                    || resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
+                if diskState?.archived
+                    ?? resources.sessionHistory.archivedHistory.contains(where: { $0.id == id }) {
                     continue
                 }
                 let pane = panes.first(where: { $0.sessionID == id })

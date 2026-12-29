@@ -25,18 +25,24 @@ struct SessionListView: View {
                 ForEach(sections) { section in
                     Section {
                         ForEach(section.sessions) { session in
+                            let unread = gateway.isUnread(session)
+                            let pinned = gateway.isPinned(session)
                             NavigationLink(value: session.id) {
-                                SessionRow(session: session, group: section.group, isLive: gateway.isListCurrent)
+                                SessionRow(
+                                    session: session, group: section.group,
+                                    isUnread: unread, isPinned: pinned, isLive: gateway.isListCurrent)
                             }
-                            .listRowBackground(rowBackground(for: section.group, hasFailed: session.state == "failed"))
-                            .swipeActions(allowsFullSwipe: true) {
-                                if section.group == .unread,
+                            .listRowBackground(rowBackground(
+                                for: section.group, isUnread: unread, hasFailed: session.state == "failed"))
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if unread, section.group == .unread || section.group == .pinned,
                                    gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
                                     Button("Mark Read", systemImage: "envelope.open") {
                                         withAnimation { gateway.markRead(session) }
                                     }
                                     .tint(.blue)
-                                } else if section.group == .read, session.group != "needs",
+                                } else if !unread, section.group == .read || section.group == .pinned,
+                                          session.group != "needs",
                                           gateway.syncsRead, gateway.status == .connected {
                                     Button("Mark Unread", systemImage: "envelope.badge") {
                                         withAnimation { gateway.markUnread(session) }
@@ -44,7 +50,20 @@ struct SessionListView: View {
                                     .tint(.blue)
                                 }
                             }
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
+                                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                                        withAnimation { gateway.setPinned(!pinned, for: session) }
+                                    }
+                                    .tint(pinned ? .gray : .orange)
+                                }
+                            }
                             .contextMenu {
+                                if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
+                                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                                        withAnimation { gateway.setPinned(!pinned, for: session) }
+                                    }
+                                }
                                 if gateway.canFork {
                                     Button("Fork", systemImage: "arrow.triangle.branch") {
                                         forkTarget = ForkTarget(
@@ -58,12 +77,13 @@ struct SessionListView: View {
                                     }
                                     .disabled(gateway.status != .connected)
                                 }
-                                if section.group == .unread,
+                                if unread, section.group == .unread || section.group == .pinned,
                                    gateway.syncsRead ? gateway.status == .connected : session.mark != nil {
                                     Button("Mark Read", systemImage: "envelope.open") {
                                         withAnimation { gateway.markRead(session) }
                                     }
-                                } else if section.group == .read, session.group != "needs",
+                                } else if !unread, section.group == .read || section.group == .pinned,
+                                          session.group != "needs",
                                           gateway.syncsRead, gateway.status == .connected {
                                     Button("Mark Unread", systemImage: "envelope.badge") {
                                         withAnimation { gateway.markUnread(session) }
@@ -192,10 +212,11 @@ struct SessionListView: View {
         SessionSection.sections(from: gateway.sessions, matching: search, group: gateway.group(of:))
     }
 
-    private func rowBackground(for group: SessionGroup, hasFailed: Bool) -> some View {
+    private func rowBackground(for group: SessionGroup, isUnread: Bool, hasFailed: Bool) -> some View {
         let base = Color(.secondarySystemGroupedBackground)
         let tint: Color? = switch group {
         case .unread: Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11)
+        case .pinned: isUnread ? Color.accentColor.opacity(scheme == .dark ? 0.16 : 0.11) : nil
         case .needs: (hasFailed ? Color.red : Color.orange).opacity(scheme == .dark ? 0.15 : 0.10)
         case .running, .read: nil
         }
@@ -230,7 +251,12 @@ private struct SessionSectionHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if group == .unread {
+            if group == .pinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            } else if group == .unread {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 7, height: 7)
@@ -262,7 +288,7 @@ private struct SessionSectionHeader: View {
         switch group {
         case .needs: SessionGroupTint.needsText(for: scheme)
         case .unread: SessionGroupTint.unreadText(for: scheme)
-        case .running, .read: .secondary
+        case .pinned, .running, .read: .secondary
         }
     }
 }
@@ -280,16 +306,18 @@ private enum SessionGroupTint {
 private struct SessionRow: View {
     let session: Session
     let group: SessionGroup
+    let isUnread: Bool
+    let isPinned: Bool
     let isLive: Bool
     @Environment(\.colorScheme) private var scheme
     private var model: String { ModelShorthand.name(session.model) }
     private var hasFailed: Bool { session.state == "failed" }
-    private var isEmphasized: Bool { group == .unread || group == .needs }
+    private var isEmphasized: Bool { isUnread || group == .needs }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if group != .read {
-                StateMark(group: group, hasFailed: hasFailed, isLive: isLive)
+                StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed, isLive: isLive)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title)
@@ -306,6 +334,12 @@ private struct SessionRow: View {
                     Text(session.project)
                     if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
                     Spacer(minLength: 8)
+                    if isPinned, group != .pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Pinned")
+                    }
                     Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
                         .font(isEmphasized ? .caption.weight(.semibold) : .caption)
                         .foregroundStyle(timeColor)
@@ -326,29 +360,27 @@ private struct SessionRow: View {
 
     private var titleColor: Color {
         switch group {
-        case .needs, .unread, .running: .primary
+        case .pinned, .needs, .unread, .running: .primary
         case .read: Color.primary.opacity(scheme == .dark ? 0.72 : 0.75)
         }
     }
 
     private var metadataColor: Color {
-        switch group {
-        case .unread, .needs: Color.primary.opacity(scheme == .dark ? 0.65 : 0.6)
-        case .running, .read: .secondary
-        }
+        isEmphasized ? Color.primary.opacity(scheme == .dark ? 0.65 : 0.6) : .secondary
     }
 
     private var timeColor: Color {
+        if isUnread { return SessionGroupTint.unreadText(for: scheme) }
         switch group {
-        case .unread: SessionGroupTint.unreadText(for: scheme)
-        case .needs: hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
-        case .running, .read: .secondary
+        case .needs: return hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
+        case .pinned, .unread, .running, .read: return .secondary
         }
     }
 }
 
 private struct StateMark: View {
     let group: SessionGroup
+    let isUnread: Bool
     let hasFailed: Bool
     let isLive: Bool
 
@@ -367,6 +399,7 @@ private struct StateMark: View {
 
     private var size: CGFloat {
         switch group {
+        case .pinned: 11
         case .needs: 13
         case .unread: 10
         case .running, .read: 9
@@ -374,12 +407,16 @@ private struct StateMark: View {
     }
 
     private var symbol: String {
-        guard group == .needs else { return "circle.fill" }
-        return hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
+        switch group {
+        case .pinned: "pin.fill"
+        case .needs: hasFailed ? "xmark.circle.fill" : "exclamationmark.circle.fill"
+        case .unread, .running, .read: "circle.fill"
+        }
     }
 
     private var color: Color {
         switch group {
+        case .pinned: isUnread ? .accentColor : .secondary
         case .needs: hasFailed ? .red : .orange
         case .unread: .accentColor
         case .running: isSpinning ? .clear : .secondary
@@ -389,6 +426,7 @@ private struct StateMark: View {
 
     private var label: String {
         switch group {
+        case .pinned: isUnread ? "Pinned, not read" : "Pinned"
         case .needs: hasFailed ? "Failed" : "Waiting for you"
         case .unread: "Finished, not read"
         case .running: "Working"
