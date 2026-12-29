@@ -372,7 +372,9 @@ final class NotificationWatcher: ObservableObject {
     private(set) var lastDepartureAnswered = false
     /// Uncovered by the reader while previews are off.
     @Published var revealedQuestionID: String?
-    var playQuestionSound: @MainActor () -> Void = { NSSound(named: "Glass")?.play() }
+    var playQuestionSound: @MainActor () -> Void = {
+        if !AlertSound.isUnattended { NSSound(named: "Glass")?.play() }
+    }
     @MainActor private var drafts: [String: QuestionDraft] = [:]
 
     let directory: URL
