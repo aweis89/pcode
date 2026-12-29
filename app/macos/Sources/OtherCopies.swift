@@ -8,8 +8,8 @@ enum OtherCopies {
     private static let patience: TimeInterval = 15
 
     /// The question and the wait run the event loop, in which a shortcut, a menu or becoming
-    /// active again must not open the workspace early.
-    private(set) static var isAsking = false
+    /// active again must not open the workspace early. Main thread only.
+    nonisolated(unsafe) private(set) static var isAsking = false
 
     /// Ask about other running copies of this app and quit them if told to. Called before the
     /// workspace opens and returns once they are gone, so it restores what they saved. A launch
