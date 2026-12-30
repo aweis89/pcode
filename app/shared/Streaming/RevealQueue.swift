@@ -32,7 +32,7 @@ struct RevealQueue {
     }
 
     struct Entry: Equatable {
-        let itemID: String
+        fileprivate(set) var itemID: String
         let style: Style
         /// Total extent to traverse: horizontal line points for `.inkSweep`, or height in pt for `.curtain`.
         var targetExtent: CGFloat
@@ -172,6 +172,11 @@ struct RevealQueue {
     mutating func updateExtent(for itemID: String, targetExtent: CGFloat) {
         guard let idx = entries.firstIndex(where: { $0.itemID == itemID }) else { return }
         entries[idx].setExtent(targetExtent, at: now)
+    }
+
+    mutating func rename(_ itemID: String, to newID: String) {
+        guard let idx = entries.firstIndex(where: { $0.itemID == itemID }) else { return }
+        entries[idx].itemID = newID
     }
 
     mutating func remove(itemID: String) {

@@ -23,11 +23,12 @@ import Testing
         return window
     }
 
-    private static func configure(_ card: ToolCardView, _ call: PeekToolCall) {
+    private static func configure(_ card: ToolCardView, _ call: PeekToolCall, isExpanded: Bool = false) {
         let text = ToolCardView.attributedText(
-            for: call, isExpanded: false, typography: Typography.shared.snapshot, theme: theme)
+            for: call, isExpanded: isExpanded, typography: Typography.shared.snapshot, theme: theme)
         _ = card.configure(
-            call: call, isExpanded: false, attributedText: text, width: 600, theme: theme, selectedRange: nil, onToggle: {})
+            call: call, isExpanded: isExpanded, attributedText: text, width: 600, theme: theme,
+            selectedRange: nil, onToggle: {})
         card.frame = CGRect(x: 0, y: 0, width: 600, height: ToolRowHeader.height)
     }
 
@@ -125,6 +126,69 @@ import Testing
         card.resetForTranscriptReuse()
         #expect(card.textView.layer?.mask == nil)
         #expect(card.textView.layer?.animation(forKey: kCATransition) == nil)
+    }
+
+    /// The wipe is one line tall, so it would hide the output of a call opened meanwhile.
+    @Test func openingACallEndsItsWipe() {
+        guard Self.motionAllowed else { return }
+        let card = ToolCardView(frame: CGRect(x: 0, y: 0, width: 600, height: 24))
+        let window = Self.window(card)
+        defer { window.contentView = nil }
+        let settled = Self.call(1, running: false, result: " → 120 lines")
+        Self.configure(card, Self.call(1, running: true))
+        Self.configure(card, settled)
+        Self.configure(card, settled)
+        #expect(card.textView.layer?.mask != nil, "laying the same line out again doesn't cut it short")
+        Self.configure(card, settled, isExpanded: true)
+        #expect(card.textView.layer?.mask == nil)
+        #expect(card.textView.layer?.animation(forKey: kCATransition) == nil)
+    }
+
+    @Test func closingAHalfRevealedCardDoesNotBringItInAgain() {
+        let card = ToolCardView(frame: CGRect(x: 0, y: 0, width: 600, height: 24))
+        let window = Self.window(card)
+        defer { window.contentView = nil }
+        let call = Self.call(1, running: false)
+        Self.configure(card, call, isExpanded: true)
+        card.setCurtainRevealProgress(0)
+        card.setCurtainRevealProgress(0.5)
+        Self.configure(card, call)
+        card.setCurtainRevealProgress(0.6)
+        #expect(card.layer?.mask == nil)
+        #expect(card.layer?.animation(forKey: CALayer.rowArrivalKey) == nil)
+    }
+
+    @Test func aRenamedRowKeepsItsTurn() {
+        var queue = RevealQueue()
+        for id in ["preview", "next"] { queue.enqueue(itemID: id, style: .curtain, targetExtent: 24, progress: 3) }
+        queue.rename("preview", to: "call")
+        #expect(queue.entries.map(\.itemID) == ["call", "next"])
+        #expect(queue.entries.first?.progress == 3)
+    }
+
+    /// Otherwise the row above, still sliding up, would be drawn over the new one.
+    @Test func aCallThatStartsDuringAFoldJoinsItsSlide() throws {
+        let view = TranscriptScrollView(typography: .shared, theme: Self.theme)
+        view.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+        let window = Self.window(view)
+        defer { window.contentView = nil }
+        let doc = view.transcriptDocumentView
+        doc.setPaneActive(true)
+        let reducer = TranscriptEventReducer(documentView: doc)
+        func start(_ id: String) {
+            reducer.apply(
+                .toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""),
+                reveal: true)
+        }
+        func row(_ id: String) throws -> CALayer { try #require(doc.mountedRow(forItemID: "call-\(id)")?.layer) }
+        reducer.apply(.turnStarted(prompt: "Look", isSide: false, runID: "r1"), reveal: false)
+        start("a")
+        #expect(try row("a").animation(forKey: CALayer.rowShiftKey) == nil)
+        try row("a").glideRow(from: 24, limit: 400, .liveFold)
+        start("b")
+        let above = try #require(try row("a").animation(forKey: CALayer.rowShiftKey))
+        let below = try #require(try row("b").animation(forKey: CALayer.rowShiftKey))
+        #expect(below.beginTime == above.beginTime)
     }
 
     /// The first fold swaps the heading's own row for a group. The guide under it is the same

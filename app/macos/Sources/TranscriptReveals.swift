@@ -133,6 +133,9 @@ final class TranscriptReveals {
     /// The row is gone, or is something else now.
     func forget(_ rowID: String) { queue.remove(itemID: rowID) }
 
+    /// The same row under a new name: it keeps its turn and how much of it shows.
+    func rename(_ rowID: String, to newID: String) { queue.rename(rowID, to: newID) }
+
     func rowsReplaced() { queue.reset() }
 
     // MARK: Showing rows at once

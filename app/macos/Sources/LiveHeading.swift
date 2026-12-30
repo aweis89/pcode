@@ -321,6 +321,7 @@ struct LiveHeadingView: View {
 
 extension CALayer {
     static let rowArrivalKey = "pcode.row.arrival"
+    static let rowShiftKey = "pcode.row.shift"
 
     /// Bring in a one-line row that just started. With Reduce Motion it only fades.
     func playRowArrival(reduceMotion: Bool) {
@@ -332,7 +333,8 @@ extension CALayer {
         let arrival = CAAnimationGroup()
         arrival.animations = [fade]
         if !reduceMotion {
-            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            // The row's contents rise, not the row, which may be gliding to its place meanwhile.
+            let rise = CABasicAnimation(keyPath: "sublayerTransform.translation.y")
             rise.fromValue = Motion.rowArrivalRise
             rise.toValue = 0
             rise.duration = Motion.scaled(Motion.rowArrivalDuration)
@@ -350,14 +352,22 @@ extension CALayer {
     func glideRow(from shift: CGFloat, limit: CGFloat, _ motion: Motion.Glide) {
         guard abs(shift) > 1, abs(shift) < limit else {
             // A row that now stays put must not keep sliding toward a stale target.
-            return removeAnimation(forKey: "pcode.row.shift")
+            return removeAnimation(forKey: Self.rowShiftKey)
         }
         let glide = CABasicAnimation(keyPath: "transform.translation.y")
         glide.fromValue = shift
         glide.toValue = 0
         glide.duration = motion.duration
         glide.timingFunction = motion.timing
-        add(glide, forKey: "pcode.row.shift")
+        // Set, so that a row arriving below can join in part way (`followGlide`).
+        glide.beginTime = convertTime(CACurrentMediaTime(), from: nil)
+        add(glide, forKey: Self.rowShiftKey)
+    }
+
+    /// A row that just came in under one still sliding into place keeps its distance from it.
+    func followGlide(of above: CALayer) {
+        guard let glide = above.animation(forKey: Self.rowShiftKey) else { return }
+        add(glide, forKey: Self.rowShiftKey)
     }
 
     /// Slide a row that stepped in or out as the live heading over it came or went.

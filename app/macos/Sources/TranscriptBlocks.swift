@@ -91,7 +91,8 @@ extension TranscriptRowHosting {
         if let progress, progress <= 0 {
             return setCurtainMask(0, effect: .feather, params: RevealEffectParams())
         }
-        let wasHidden = layer?.mask != nil
+        // A reader who closes a card part way through its reveal has seen its line already.
+        let wasHidden = layer?.mask?.name == CurtainEdge.hiddenMaskName
         setCurtainMask(nil, effect: .feather, params: RevealEffectParams())
         if wasHidden, window != nil {
             layer?.playRowArrival(reduceMotion: Motion.appKitReduceMotion)
@@ -129,6 +130,8 @@ extension TranscriptRowHosting {
             maskLayer = created
         }
 
+        maskLayer.name = clamped > 0 ? nil : CurtainEdge.hiddenMaskName
+
         let h = max(1, bounds.height)
         let featherFrac = CurtainEdge.featherFraction(rowHeight: h)
         let lead = clamped * (1.0 + featherFrac)
@@ -153,6 +156,8 @@ extension TranscriptRowHosting {
 /// the row's layer, so the curtain mask fades them with the edge; both are removed when the
 /// reveal completes. Coordinates match the mask: y grows downward from the row's top.
 extension CurtainEdge {
+    /// A curtain's mask while nothing of its row shows yet.
+    static let hiddenMaskName = "pcode.curtain.hidden"
     static let blurName = "pcode.curtain.blur"
     static let tintName = "pcode.curtain.tint"
 

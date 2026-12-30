@@ -2094,6 +2094,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 change, from: motionStart, foldSnapshot: foldSnapshot, expandedGroupID: animateExpandedGroupID, motion)
         }
         if let headingStart { glideLiveHeading(from: headingStart, motion) }
+        followGlides(newRows: revealNewIDs)
     }
 
     // MARK: Working out a projection's change
@@ -2581,6 +2582,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         CATransaction.commit()
     }
 
+    /// A call can start while the rows above it are still closing a gap. It joins their slide,
+    /// or the one above would be drawn over it until it was over.
+    private func followGlides(newRows: Set<String>) {
+        for id in newRows {
+            guard let index = itemIndexByID[id], index > 0, let row = mountedViews[id]?.layer,
+                  let above = mountedViews[items[index - 1].id]?.layer
+            else { continue }
+            row.followGlide(of: above)
+        }
+    }
+
     /// Slide each mounted row from where it was drawn on screen to its new frame.
     ///
     /// `previousRowFrames` holds each row's old drawn document frame; `originShift` is how far
@@ -2649,10 +2661,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         // A row still waiting to come in, or on its way, goes on doing so under its new name.
         let arrival = mountedViews[oldID]?.layer?.animation(forKey: CALayer.rowArrivalKey)
-        if !isReloadingHistory, let progress = reveals.progress(of: oldID) {
-            startRevealIfNeeded(
-                for: item, estimatedHeight: heightEstimator.height(for: item), alreadyShown: progress)
-        }
+        if !isReloadingHistory { reveals.rename(oldID, to: item.id) }
         defer {
             if let arrival { mountedViews[item.id]?.layer?.add(arrival, forKey: CALayer.rowArrivalKey) }
         }

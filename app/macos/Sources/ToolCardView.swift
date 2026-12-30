@@ -283,16 +283,19 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         }
     }
 
+    /// Show the line as it is at once: it is about to be something else.
+    private func cancelSettle() {
+        for view in [textView, glyphView, elapsedLabel, metaLabel] { Motion.cancelCrossfade(view) }
+        textView.setWipeIn(from: nil)
+    }
+
     func resetForTranscriptReuse() {
         lastHovered = false
         relayout = nil
         liveClockCharCount = 0
         clockNow = nil
-        for view in [textView, glyphView, elapsedLabel, metaLabel] {
-            view.layer?.removeAnimation(forKey: "pcode.row.settle")
-        }
+        cancelSettle()
         for view in [pictures, elapsedLabel] { view.layer?.removeAllAnimations() }
-        textView.setWipeIn(from: nil)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
@@ -690,8 +693,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             if previous.nestedSummary?.activeTicker != call.nestedSummary?.activeTicker {
                 Motion.crossfadeSettle(textView)
             }
-        } else {
-            textView.layer?.removeAnimation(forKey: "pcode.row.settle")
+        } else if expansionChanged || currentCall?.id != call.id {
+            cancelSettle()
         }
         self.onToggle = onToggle
         self.onInspect = onInspect

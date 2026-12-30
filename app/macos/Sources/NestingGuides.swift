@@ -214,7 +214,9 @@ final class NestingGuideLayer: CALayer {
             else { continue }
             line.animate("path", from: from, to: line.path, duration: duration, timing: timing, key: Self.glideKey)
         }
-        for line in gone.values where abs(shift ?? 0) < limit { fadeOut(line, shift: shift ?? 0, motion) }
+        // Rows that jump leave no spot on screen for their old line to fade in.
+        guard let shift, abs(shift) < limit else { return }
+        for line in gone.values { fadeOut(line, shift: shift, motion) }
     }
 
     /// Draw a line that is no longer in `lines` once more, going.

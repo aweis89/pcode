@@ -166,8 +166,11 @@ enum Motion {
         fade.type = .fade
         fade.duration = scaled(duration)
         fade.timingFunction = easeOut
-        layer.add(fade, forKey: "pcode.row.settle")
+        layer.add(fade, forKey: kCATransition)
     }
+
+    /// Core Animation files every transition under this key, whatever key it was added with.
+    static func cancelCrossfade(_ view: NSView) { view.layer?.removeAnimation(forKey: kCATransition) }
 
     // MARK: - SwiftUI Semantic Animations
 
