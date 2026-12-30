@@ -1736,6 +1736,9 @@ def test_sessions_to_do_or_just_done_are_listed_past_the_limit(tmp_path, host_di
     index = mobile.SessionIndex()
     assert index.set_done({marked.info.id: None}, True)
     assert {row["title"] for row in index.rows()} == {"marked", "open"}
+    with monkeypatch.context() as patch:
+        patch.setattr(mobile_sessions, "TODO_LIMIT", 0)
+        assert [row["title"] for row in index.rows()] == ["marked"]
     monkeypatch.setattr(mobile_sessions, "JUST_DONE_SECONDS", -1)
     assert [row["title"] for row in index.rows()] == ["open"]
 

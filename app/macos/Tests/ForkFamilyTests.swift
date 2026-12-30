@@ -82,11 +82,13 @@ struct ForkFamilyTests {
             Self.info($1, from: "parent", created: $0 + 2)
         }
         let archived = Self.info("old", from: "parent", created: 5, archived: true)
-        let families = ForkFamilies(SidebarRowFacts(
+        var facts = SidebarRowFacts(
             historyByID: Dictionary(uniqueKeysWithValues: listed.map { ($0.id, $0) }),
             hosts: ["working": host("working", "working"), "asking": host("asking", "working", waiting: true)],
             attention: ["flagged": SessionAttention(id: "q", sessionID: "flagged", kind: "question", message: "Ready?")],
-            savedForks: SavedForks(listed: listed, archived: [archived])))
+            savedForks: SavedForks(listed: listed, archived: [archived]))
+        facts.doneAfterDays = 3
+        let families = ForkFamilies(facts)
         // Quiet for long enough to be done.
         let now = try #require(archived.updatedDate).addingTimeInterval(20 * 86_400)
         let family = try #require(families.family(of: "parent", now: now))

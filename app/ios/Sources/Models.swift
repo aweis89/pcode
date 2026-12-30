@@ -105,9 +105,9 @@ struct SessionSection: Identifiable, Equatable {
         return SessionGroup.allCases.compactMap { kind in
             guard var items = grouped[kind], !items.isEmpty else { return nil }
             if kind == .done {
-                items = items.enumerated().map { (offset: $0.offset, date: doneAt($0.element), session: $0.element) }
-                    .sorted { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }
-                    .map(\.session)
+                let dated = items.enumerated().map { (offset: $0.offset, date: doneAt($0.element)) }
+                let order = dated.sorted { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }
+                items = order.map { items[$0.offset] }
             }
             return SessionSection(group: kind, sessions: items)
         }

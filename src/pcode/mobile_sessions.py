@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 SESSION_LIMIT = 100
 # As many older ones come too while they are still to do.
 TODO_LIMIT = 300
-# So do those of them marked done this recently, to be found where they went.
+# Sessions marked done this recently come too, however old, to be found where they went.
 JUST_DONE_SECONDS = 3 * 86400.0
 # A failure older than this is no longer news.
 FAILURE_SECONDS = 3 * 86400.0
@@ -391,11 +391,12 @@ class SessionIndex:
             for number, info in enumerate(stopped):
                 unseen = unread.has(idled.get(info.id), info.id, info.turns)
                 is_pinned = pinned.has(info.id)
-                listed = number < SESSION_LIMIT or unseen or is_pinned
+                done_at = done.since(info.id, info.turns, used=0.0)
+                just_done = time.time() - done_at < JUST_DONE_SECONDS
+                listed = number < SESSION_LIMIT or unseen or is_pinned or just_done
                 if listed or number < SESSION_LIMIT + TODO_LIMIT:
                     row = self._row(None, info, unseen, is_pinned, done, unread.read_at(info.id))
-                    just_done = time.time() - row.get("done_at", 0.0) < JUST_DONE_SECONDS
-                    if listed or row.get("done") is False or just_done:
+                    if listed or row.get("done") is False:
                         rows.append(row)
         return sorted(rows, key=_place)
 

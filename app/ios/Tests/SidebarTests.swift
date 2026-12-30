@@ -124,8 +124,9 @@ struct SidebarTests {
     @Test func theLastSessionDoneIsListedFirst() throws {
         func make(_ id: String, updated: Int, doneAt: Int?) throws -> Session {
             let at = doneAt.map { #","done_at":\#($0)"# } ?? ""
-            return try JSONDecoder().decode(Session.self, from: Data(
-                #"{"id":"\#(id)","title":"","project":"p","model":"","state":"idle","unseen":false,"updated":\#(updated),"done":true\#(at)}"#.utf8))
+            let json = #"{"id":"\#(id)","title":"","project":"p","model":"","state":"idle","unseen":false,"#
+                + #""updated":\#(updated),"done":true\#(at)}"#
+            return try JSONDecoder().decode(Session.self, from: Data(json.utf8))
         }
         let all = [
             try make("used last", updated: 9, doneAt: 10), try make("older Mac", updated: 8, doneAt: nil),
