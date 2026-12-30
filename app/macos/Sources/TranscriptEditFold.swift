@@ -193,6 +193,8 @@ extension TranscriptDocumentView {
         case composer
         /// This far below the viewport's top.
         case top(CGFloat)
+        /// Where it is, this far below the viewport's top, even if that takes extra room above.
+        case still(CGFloat)
     }
 
     /// Mark the prompt that is back in the composer to be changed, until the edit is over, and
@@ -213,7 +215,11 @@ extension TranscriptDocumentView {
         // With no rows yet, they fold as they load.
         guard items.isEmpty || editedPromptIndex(of: turnID) != nil else { return }
         let top = editedPromptIndex(of: turnID).map(screenTop(ofRow:))
-        changeEditFold(landing: .composer) { editFold = EditFold(turnID: turnID, returnTop: top) }
+        // Find reads what is below, so with it up the chip comes open.
+        let landing = isFinding ? top.map(EditFoldLanding.still) : nil
+        changeEditFold(landing: landing ?? .composer) {
+            editFold = EditFold(turnID: turnID, isExpanded: isFinding, returnTop: top)
+        }
     }
 
     /// The edit was sent: its end no longer brings the rows back, as they are about to go.
@@ -227,10 +233,13 @@ extension TranscriptDocumentView {
 
     /// A turn started by itself (a waiting message, a worker's report). Its output has to be in
     /// the transcript, below the prompt, which stays where it is.
-    func endEditFoldForLiveTurn() {
-        guard let fold = editFold else { return }
-        guard let index = editedPromptIndex(of: fold.turnID) else { return editFold = nil }
-        endEditFold(returningTo: screenTop(ofRow: index), animated: false)
+    ///
+    /// The composer can hear that a sent edit is running before the transcript has the new
+    /// branch, so a sent one waits for that, or for a turn after the old rows (`evenIfSent`).
+    func endEditFoldForLiveTurn(evenIfSent: Bool = false) {
+        guard let fold = editFold, evenIfSent || !fold.isSent, !isReloadingHistory,
+              let index = editedPromptIndex(of: fold.turnID) else { return }
+        changeEditFold(landing: .still(screenTop(ofRow: index)), animated: false) { editFold = nil }
     }
 
     /// Whether the rows below the edited prompt are put away now.
@@ -243,6 +252,8 @@ extension TranscriptDocumentView {
         guard let fold = editFold, let index = editedPromptIndex(of: fold.turnID) else { return }
         if fold.isExpanded {
             let top = screenTop(ofRow: index)
+            // Find can't read what is put away.
+            if isFinding { (enclosingScrollView as? TranscriptScrollView)?.isFindBarVisible = false }
             changeEditFold(landing: .composer) {
                 editFold?.isExpanded = false
                 editFold?.returnTop = top
@@ -257,17 +268,79 @@ extension TranscriptDocumentView {
         guard hidesRowsBelowEdit, let fold = editFold, let index = editedPromptIndex(of: fold.turnID),
               let prompt = rawItems.firstIndex(where: { $0.id == items[index].id }),
               rawItems[(prompt + 1)...].contains(where: isWanted) else { return }
-        changeEditFold(landing: .top(screenTop(ofRow: index)), animated: false) { editFold?.isExpanded = true }
+        changeEditFold(landing: .still(screenTop(ofRow: index)), animated: false) { editFold?.isExpanded = true }
     }
 
-    /// The whole transcript is being replaced. A sent edit is done once its prompt is gone.
-    func forgetSentEditFold(replacedBy rows: [TranscriptItem]) {
-        guard let fold = editFold, fold.isSent, !rows.isEmpty,
+    /// The whole transcript is being replaced, and laid out anew after this. The edit's fold is
+    /// done once its prompt is gone. No rows at all are the new branch of a first prompt that was
+    /// sent; otherwise they are only on their way.
+    func editFoldRowsReplaced(by rows: [TranscriptItem]) {
+        layoutEngine.topPadding = Self.baseTopPadding
+        guard let fold = editFold, fold.isSent || !rows.isEmpty,
               !rows.contains(where: { $0.isMainTurnPrompt && $0.turnID == fold.turnID }) else { return }
         editFold = nil
+    }
+
+    /// Bring the result under the rows, and the room above them, in line with what is put away.
+    func refitEditFold() {
+        let hidesResult = isTurnLive || hidesRowsBelowEdit
+        if let footer = resultFooterView, footer.isHidden != hidesResult {
+            footer.isHidden = hidesResult
+            updateFooterLayout()
+        }
+        fitEditFoldRoom()
+    }
+
+    /// An early prompt has too little above it to reach the composer: room above pushes it down.
+    /// Returns whether that changed.
+    @discardableResult
+    func fitEditFoldRoom() -> Bool {
+        guard hidesRowsBelowEdit, let scrollView = enclosingScrollView else { return false }
+        let old = layoutEngine.topPadding
+        let content = layoutEngine.totalHeight - (old - Self.baseTopPadding)
+        let room = TranscriptViewport(scrollView).unobstructedHeight - content
+        layoutEngine.setTopPadding(Self.baseTopPadding + max(0, room))
+        return abs(layoutEngine.topPadding - old) > 0.5
+    }
+
+    /// The window, the composer or a row's height changed.
+    func refitEditFoldRoom() {
+        guard following.followsBottom, fitEditFoldRoom() else { return }
+        applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Room that kept a prompt still (`EditFoldLanding.still`) goes once it is out of sight.
+    func dropSpareTopRoom() {
+        let spare = layoutEngine.topPadding - Self.baseTopPadding
+        guard spare > 0, editFold == nil, let scrollView = enclosingScrollView,
+              clipOriginY + TranscriptViewport(scrollView).topInset >= layoutEngine.topPadding else { return }
         layoutEngine.setTopPadding(Self.baseTopPadding)
-        resultFooterView?.isHidden = isTurnLive
-        updateFooterLayout()
+        applyDocumentHeight(
+            layoutEngine.totalHeight, scrollOriginDelta: -spare, pinIfNeeded: following.followsBottom,
+            allowSmoothGlide: false)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    func invalidateTurnActionRowStates() {
+        var invalidated = false
+        for item in items {
+            switch item.payload {
+            case .prompt, .answerActions:
+                if appliedStates.removeValue(forKey: item.id) != nil {
+                    invalidated = true
+                }
+            case .prose(_, _, _, let showCopy, _, _):
+                if showCopy, appliedStates.removeValue(forKey: item.id) != nil {
+                    invalidated = true
+                }
+            default:
+                break
+            }
+        }
+        if invalidated, !isReloadingHistory {
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     /// The last step of a projection: put the chip under the edited prompt, in place of the rows
@@ -310,7 +383,7 @@ extension TranscriptDocumentView {
         guard hid != hidesRowsBelowEdit || wasShown != (itemIndexByID[EditFold.rowID] != nil) else { return }
 
         layoutEngine.setTopPadding(Self.baseTopPadding)
-        resultFooterView?.isHidden = isTurnLive || hidesRowsBelowEdit
+        refitEditFold()
         updateFooterLayout()
         land(landing, turnID: turnID)
         if let start, let turnID { play(from: start, turnID: turnID) }
@@ -321,15 +394,18 @@ extension TranscriptDocumentView {
         guard let scrollView = enclosingScrollView else { return }
         switch landing {
         case .composer:
-            // An early prompt has too little above it to reach the composer: push it down.
-            let room = TranscriptViewport(scrollView).unobstructedHeight - layoutEngine.totalHeight
-            if hidesRowsBelowEdit, room > 0 { layoutEngine.setTopPadding(Self.baseTopPadding + room) }
+            fitEditFoldRoom()
             scrollToBottomAndPin()
-        case .top(let top):
+            refitEditFoldRoom()  // Its rows are measured now.
+        case .top(let top), .still(let top):
             guard let index = turnID.flatMap(editedPromptIndex(of:)) else { return }
             unpinFromBottom()
             // Mounting measures the rows that came back, which can make room to scroll further.
             for _ in 0..<2 {
+                let lacking = top - TranscriptViewport(scrollView).topInset - layoutEngine.entries[index].yOffset
+                if case .still = landing, lacking > 0 {
+                    layoutEngine.setTopPadding(layoutEngine.topPadding + lacking)
+                }
                 applyDocumentHeight(
                     layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: false, allowSmoothGlide: false)
                 scrollClip(toY: layoutEngine.entries[index].yOffset - top, in: scrollView)

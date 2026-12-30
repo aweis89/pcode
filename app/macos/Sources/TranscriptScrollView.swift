@@ -696,6 +696,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             }
         } else {
             document.setTurnLive(false) { _ in NSView() }
+            document.dropSpareTopRoom()
         }
     }
 
@@ -1268,6 +1269,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         hadNoClipHeight = clipHeight <= 0
         lastTopEdgeInWindow = topEdge
         transcriptDocumentView.resolvePendingAnswerReveal()
+        transcriptDocumentView.refitEditFoldRoom()
         let dissolveH: CGFloat = 28
         let bottomOffset = bottomContentInsetValue
         let dissolveY: CGFloat = isFlipped ? (bounds.height - bottomOffset - dissolveH) : bottomOffset

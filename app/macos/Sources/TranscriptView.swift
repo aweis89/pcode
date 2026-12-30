@@ -392,7 +392,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var lastClipOriginY: CGFloat = 0
     private var lastReconciledClipHeight: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
-    private var isReloadingHistory = false
+    private(set) var isReloadingHistory = false
     /// Inside `coalescingProjection(deferringMounts: true)`: rows mount when it ends.
     private var defersMounts = false
     /// Nesting depth of `coalescingProjection`; while above zero, unrevealed upserts change
@@ -1017,7 +1017,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // A wholesale replace projects everything itself.
         projectionPending = false
         rawItems = newItems
-        forgetSentEditFold(replacedBy: newItems)
+        editFoldRowsReplaced(by: newItems)
         following.dropSlack()
         rebuildRawItemIndexMap()
         let inputs = folding.inputs(in: foldContext)
@@ -1069,6 +1069,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         refreshJumpToBottomVisibility()
 
+        refitEditFold()
         let width = max(1, enclosingScrollView?.contentSize.width ?? bounds.width)
         lastContentWidth = width
         if pinToBottom {
@@ -1293,27 +1294,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             continuationsByPromptTurnID: snapshot.continuationsByPromptTurnID)
         if snapshotChanged || reconciled {
             invalidateTurnActionRowStates()
-        }
-    }
-
-    func invalidateTurnActionRowStates() {
-        var invalidated = false
-        for item in items {
-            switch item.payload {
-            case .prompt, .answerActions:
-                if appliedStates.removeValue(forKey: item.id) != nil {
-                    invalidated = true
-                }
-            case .prose(_, _, _, let showCopy, _, _):
-                if showCopy, appliedStates.removeValue(forKey: item.id) != nil {
-                    invalidated = true
-                }
-            default:
-                break
-            }
-        }
-        if invalidated, !isReloadingHistory {
-            mountViews(in: pcodeClipViewportRect)
         }
     }
 
@@ -2736,7 +2716,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             prompt: prompt, isSide: isSide, turnID: turnID, isMainTurn: isMainTurn, label: label,
             promptSource: promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource,
             startedAt: turnStartTime(reveal: reveal))
-        if isMainTurn && !isSide { resumeLivePeekIfHeld() }
+        if isMainTurn && !isSide {
+            endEditFoldForLiveTurn(evenIfSent: true)
+            resumeLivePeekIfHeld()
+        }
         if following.turnStarted(byReader: forcePin, isPaneActive: isPaneActive) { refreshJumpToBottomVisibility() }
         upsertItem(item, reveal: reveal)
     }
@@ -3701,7 +3684,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard resultFooterView !== view else { return }
         resultFooterView?.removeFromSuperview()
         resultFooterView = view
-        view.isHidden = isTurnLive
+        view.isHidden = isTurnLive || hidesRowsBelowEdit
         addSubview(view)
         positionResultFooter()
     }
@@ -3811,7 +3794,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         // A result can finish measuring before the turn change reaches us, or vice versa.
         // Keep measuring it, but only show and reserve space for it once the turn is over.
-        resultFooterView?.isHidden = live
+        resultFooterView?.isHidden = live || hidesRowsBelowEdit
         if !live && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
         refreshLiveHeading()
         updateFooterLayout()
@@ -4314,6 +4297,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastReconciledClipHeight = clipHeight
         }
         guard following.followsBottom else { return }
+        fitEditFoldRoom()
         applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
         mountViews(in: pcodeClipViewportRect)
     }

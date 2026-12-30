@@ -227,6 +227,75 @@ struct PromptEditTests {
         #expect(mark(in: doc)?.isExpanded == true)
     }
 
+    @Test func anEditStartedWhileFindIsUpKeepsItsRowsReadable() {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        scrollView.isFindBarVisible = true
+        doc.setEditingTurn("t2")
+        #expect(mark(in: doc)?.isExpanded == true)
+        doc.toggleEditFold()
+        #expect(!scrollView.isFindBarVisible && doc.hidesRowsBelowEdit)
+    }
+
+    @Test func sendingTheFirstPromptLeavesNoGapAboveTheNewOne() {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t1")
+        #expect(doc.layoutEngine.topPadding > 200)
+        doc.editWasSent()
+        doc.setEditingTurn(nil)
+        // The composer hears of the turn first: the old answer must not come back for it.
+        doc.setTurnLive(true) { _ in NSView() }
+        #expect(doc.hidesRowsBelowEdit)
+        doc.replaceHostHistory(showThinking: nil) { _ in }
+        #expect(doc.editFold == nil)
+        addTurns(4...4, to: doc)
+        #expect(doc.layoutEngine.entries.first?.yOffset == TranscriptDocumentView.baseTopPadding)
+    }
+
+    @Test func aSentEditThatNeverSwitchedBranchesShowsItsRowsForTheNextTurn() {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        doc.editWasSent()
+        doc.setEditingTurn(nil)
+        addTurns(4...4, to: doc)
+        #expect(doc.editFold == nil && !doc.hidesRowsBelowEdit)
+        #expect(doc.items.contains { $0.turnID == "t4" })
+    }
+
+    @Test func aTurnStartingByItselfDoesNotMoveTheFirstPrompt() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t1")
+        let place = try top(of: "t1", in: scrollView)
+        doc.setTurnLive(true) { _ in NSView() }
+        #expect(!doc.hidesRowsBelowEdit)
+        #expect(abs(try top(of: "t1", in: scrollView) - place) < 1)
+        // Out of sight, the room above it goes without moving what is on screen.
+        doc.scrollToTurn("t3")
+        let later = try top(of: "t3", in: scrollView)
+        doc.setTurnLive(false) { _ in NSView() }
+        doc.dropSpareTopRoom()
+        #expect(doc.layoutEngine.topPadding == TranscriptDocumentView.baseTopPadding)
+        #expect(abs(try top(of: "t3", in: scrollView) - later) < 1)
+    }
+
+    @Test func aTallerWindowKeepsThePromptByTheComposer() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t1")
+        let gap = scrollView.frame.height - (try top(of: "t1", in: scrollView))
+        scrollView.setFrameSize(NSSize(width: 700, height: 700))
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(scrollView.frame.height - (try top(of: "t1", in: scrollView)) - gap) < 1)
+    }
+
     @Test func theFirstPromptReachesTheComposerToo() throws {
         let (scrollView, window) = makeTranscript()
         defer { window.close() }
