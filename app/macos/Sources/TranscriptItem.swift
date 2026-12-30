@@ -181,10 +181,15 @@ struct TranscriptItem: Identifiable, Equatable {
             output.append(row)
         }
         // A report that came back with nothing said since its delegation: the sub-agent's own
-        // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own.
-        func isShownByItsRow(from index: Int, to anchor: Int) -> Bool {
-            anchor <= index || items[(index + 1)...anchor].allSatisfy { item in
-                if item.depth > items[index].depth { return true }
+        // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own. An
+        // anchor that is gone proves nothing: a line already on screen must not vanish with it.
+        func isShownByItsRow(_ prompt: WorkerPrompt, at index: Int) -> Bool {
+            guard prompt.source == "worker", items[index].depth == 0 else { return false }
+            guard let id = prompt.afterItemID else { return true }
+            guard let anchor = indexByID[id] else { return false }
+            return anchor <= index || items[(index + 1)...anchor].allSatisfy { item in
+                // Thoughts can be hidden, so they don't count as something said.
+                if item.depth > 0 || item.kind == .thinking { return true }
                 if case .tool(let call, _) = item.payload { return call.isDelegate }
                 return false
             }
@@ -198,7 +203,7 @@ struct TranscriptItem: Identifiable, Equatable {
                     spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
                 if isReport { output.append(item) }
                 let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
-                if !(isReport && isShownByItsRow(from: index, to: anchor)) {
+                if !isShownByItsRow(prompt, at: index) {
                     arrivals[max(index, anchor), default: []].append(row)
                 }
             } else {

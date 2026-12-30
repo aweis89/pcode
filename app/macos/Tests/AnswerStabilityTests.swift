@@ -367,6 +367,12 @@ extension TranscriptTests {
                            "w3/tool:worker_message", "w3/tool:worker_message"])
     }
 
+    @MainActor private static func rightClick(on row: NSView) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: row.convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
     @Test @MainActor func subAgentRowsAndReportsOpenBelowInsteadOfExpanding() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
@@ -388,6 +394,14 @@ extension TranscriptTests {
         #expect(doc.items.map(\.id) == ["call-a", "answer"])
         #expect((doc.mountedRow(forItemID: "call-a") as? ToolCardView)?.textView.textContentStorage.attributedString?.string
             == "Advise on SVG\nUse one gradient.")
+        #expect(doc.menu(for: try Self.rightClick(on: try #require(doc.mountedRow(forItemID: "call-a"))))?
+            .item(withTitle: "Copy Message")?.representedObject as? String == "\n## Summary\n\nUse **one** gradient.".trimmingCharacters(in: .newlines))
+        // A thought is not something said; an anchor that is gone keeps the report's own line.
+        let thought = TranscriptItem(id: "note", payload: .thinking(ThinkingPayload(text: "Hm")))
+        let delegation = TranscriptItem(id: "call-a", payload: .tool(late, isExpanded: false))
+        #expect(TranscriptItem.projectWorkerPrompts(in: [delegation, thought]).map(\.id) == ["call-a", "note"])
+        #expect(TranscriptItem.projectWorkerPrompts(in: [delegation, answer]).map(\.id)
+            == ["call-a", "worker-report-call-a", "answer"])
         // One that came back later also has a line where it arrived.
         doc.setItems([
             TranscriptItem(id: "call-a", payload: .tool(late, isExpanded: false)), Self.prose("note", "Meanwhile"), answer,
@@ -660,6 +674,12 @@ extension TranscriptTests {
         let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
         #expect(lines() == "Checking totals\nWaiting for an answer")
         #expect(row.glyphView.status == .waiting)
+
+        doc.groupTools = false
+        view.layoutSubtreeIfNeeded()
+        #expect(lines() == "Checking totals\nWaiting for an answer")
+        doc.groupTools = true
+        view.layoutSubtreeIfNeeded()
 
         doc.upsertItem(try ask(running: false))
         view.layoutSubtreeIfNeeded()

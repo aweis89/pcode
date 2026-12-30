@@ -538,32 +538,6 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         return call.isDelegate ? "Sub-agent completed" : "Succeeded"
     }
 
-    /// A closed sub-agent row: its task over what it is doing now, then over what it found.
-    /// There is always a second line, so nothing below moves as the sub-agent works.
-    static func agentRowHeight(_ typography: TypographySnapshot) -> CGFloat {
-        ToolRowHeader.height + typography.lineHeight(scale: ToolRowHeader.lineScale) + agentRowGap
-    }
-
-    /// Room under the second line, keeping it closer to its own task than to the next row.
-    static let agentRowGap: CGFloat = 5
-
-    /// The second line of a sub-agent's closed row.
-    static func agentStatusText(for call: PeekToolCall) -> String {
-        if call.awaitsAnswer { return "Waiting for an answer" }
-        let nested = call.nestedSummary
-        if isEffectivelyRunning(call) {
-            let ticker = nested?.activeTicker?.prefix { !$0.isNewline } ?? ""
-            return ticker.isEmpty ? "Working" : String(ticker)
-        }
-        if let prompt = call.workerPrompt, prompt.source == "worker" {
-            let result = TranscriptEventCard.reportPreview(prompt.body)
-            if !result.isEmpty { return result }
-        }
-        guard let nested, nested.totalCount > 0 else { return statusLabel(for: call) }
-        let tools = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
-        return nested.failedCount > 0 ? "\(tools) · \(nested.failedCount) failed" : tools
-    }
-
     /// Single source of truth for rendered tool card text (shared by drawing and copy).
     static func attributedText(
         for call: PeekToolCall,
@@ -574,6 +548,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     ) -> NSAttributedString {
         if isExpanded, CommandCard.applies(to: call) {
             return CommandCard.attributedText(for: call, showsAll: showsAll, typography: typography, theme: theme)
+        }
+        if call.isDelegate, !isExpanded {
+            return agentRowText(for: call, typography: typography, theme: theme)
         }
         let out = NSMutableAttributedString()
         let lineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
@@ -600,19 +577,6 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             out.append(NSAttributedString(
                 string: string,
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
-        }
-
-        // The task is the subject, not the tool name.
-        if call.isDelegate && !isExpanded {
-            let title = call.delegateTitle
-            append(title.prefix(1).uppercased() + title.dropFirst(),
-                   ToolRowHeader.labelFont(typography, weight: .medium),
-                   theme.foreground.withAlphaComponent(running ? 0.94 : 0.82))
-            append("\n" + agentStatusText(for: call), label,
-                   call.awaitsAnswer
-                       ? theme.palette.color(.attention)
-                       : theme.secondaryForeground.withAlphaComponent(running ? 0.76 : 0.68))
-            return out
         }
 
         let collapsedSummary = Self.collapsedSummary(for: call)

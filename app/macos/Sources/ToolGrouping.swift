@@ -972,6 +972,12 @@ enum ToolGrouper {
             narrationMap = notes.narrationIDByRawItemID
         }
         guard groupTools else {
+            for (index, item) in rawItems.enumerated() where askingAgentRowIDs.contains(item.id) {
+                guard case .tool(let call, let isExpanded) = item.payload, call.isRunning else { continue }
+                let asking = DelegateNestedSummary(
+                    totalCount: 0, failedCount: 0, runningCount: 0, activeTicker: nil, awaitsAnswer: true)
+                rawItems[index] = item.withPayload(.tool(call.withNestedSummary(asking), isExpanded: isExpanded))
+            }
             return Projection(items: rawItems, groupIDByRawItemID: [:], narrationIDByRawItemID: narrationMap)
         }
         let steps = ThinkingSteps.merge(rawItems, expanded: expandedGroupIDs)
