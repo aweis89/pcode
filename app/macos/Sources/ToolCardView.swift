@@ -2,106 +2,6 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
-// MARK: - Running dot
-
-/// A running row's mark: a dot that slowly breathes. The live heading above has the spinner
-/// (`LiveHeadingView`), and a second one per call beside it would compete.
-final class RunningDotView: NSView {
-    private static let animationKey = "pcode.dot.breath"
-    static let diameter: CGFloat = 5
-    /// The dot's centre, on the chevron's axis, from the glyph box's left edge.
-    static let midX: CGFloat = ToolRowHeader.chevronMidX - ToolRowHeader.glyphX
-    private let dot = CALayer()
-    private var color: NSColor = .pcodeAccent
-    private var animationController: RepeatingAnimationController?
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        dot.cornerRadius = Self.diameter / 2
-        layer?.addSublayer(dot)
-        animationController = RepeatingAnimationController(
-            layer: dot,
-            key: Self.animationKey,
-            activeFrameRate: CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15),
-            inactiveFrameRate: nil,
-            makeAnimation: { _ in
-                let breath = CABasicAnimation(keyPath: "opacity")
-                breath.fromValue = 1.0
-                breath.toValue = 0.4
-                breath.duration = 1.2
-                breath.autoreverses = true
-                breath.repeatCount = .infinity
-                breath.isRemovedOnCompletion = false
-                breath.timingFunction = Motion.easeInOut
-                // Every dot on the page breathes together.
-                breath.beginTime = 0
-                breath.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: 2.4)
-                return breath
-            }
-        )
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    deinit {
-        let controller = animationController
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                controller?.detach()
-            }
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        animationController?.attach(to: window)
-    }
-
-    override func layout() {
-        super.layout()
-        placeDot()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColor()
-    }
-
-    func startAnimating(color: NSColor) {
-        self.color = color
-        applyColor()
-        placeDot()
-        animationController?.setRequested(true)
-    }
-
-    func stopAnimating() {
-        animationController?.setRequested(false)
-    }
-
-    private func placeDot() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let side = Self.diameter
-        dot.frame = CGRect(x: Self.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
-        CATransaction.commit()
-    }
-
-    private func applyColor() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            dot.backgroundColor = color.cgColor
-            CATransaction.commit()
-        }
-    }
-}
-
 // MARK: - Tool Card Row (One Quiet Line + Optional Expandable Detail)
 
 final class ToolCardView: NSView, TranscriptRowHosting {
@@ -275,12 +175,27 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        if lastIsExpanded {
+            setCurtainMask(progress, effect: effect, params: params)
+        } else {
+            setOneLineRevealProgress(progress)
+        }
+    }
+
+    /// Show the line as it is at once: it is about to be something else.
+    private func cancelSettle() {
+        for view in [textView, glyphView, elapsedLabel, metaLabel] { Motion.cancelCrossfade(view) }
+        textView.setWipeIn(from: nil)
+    }
+
     func resetForTranscriptReuse() {
         lastHovered = false
         relayout = nil
         liveClockCharCount = 0
         clockNow = nil
-        textView.layer?.removeAnimation(forKey: "pcode.row.settle")
+        cancelSettle()
+        for view in [pictures, elapsedLabel] { view.layer?.removeAllAnimations() }
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
@@ -678,8 +593,8 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             if previous.nestedSummary?.activeTicker != call.nestedSummary?.activeTicker {
                 Motion.crossfadeSettle(textView)
             }
-        } else {
-            textView.layer?.removeAnimation(forKey: "pcode.row.settle")
+        } else if expansionChanged || currentCall?.id != call.id {
+            cancelSettle()
         }
         self.onToggle = onToggle
         self.onInspect = onInspect
@@ -687,6 +602,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.lastIsExpanded = isExpanded
         // The same call going from running to settled: fade between the two looks.
         let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
+        let isSameCall = currentCall?.id == call.id
         self.currentCall = call
         if isExpanded {
             self.textToCopy = CommandCard.applies(to: call)
@@ -701,8 +617,18 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.agentCard = agentCard
         showsCopy = isExpanded && !textToCopy.isEmpty
         let running = Self.isEffectivelyRunning(call)
-        if settlesInPlace && !running {
-            Motion.crossfadeSettle(self)
+        // Only what changes: the text dims as its result comes in after it, and a dot turns into
+        // a chevron. A sub-agent's or an opened call's row trades most of what it shows.
+        let settles = settlesInPlace && !running
+        let settlesLine = settles && !isExpanded && !call.isDelegate
+        let runningTextWidth = settlesLine ? header.usedWidth(of: textView) : 0
+        if settlesLine {
+            textView.setWipeIn(from: nil)
+            for view in [textView, glyphView, elapsedLabel, metaLabel] {
+                Motion.crossfadeSettle(view, duration: Motion.callSettleDuration)
+            }
+        } else if settles {
+            Motion.crossfadeSettle(self, duration: Motion.callSettleDuration)
         }
 
         // A call held in its running look after it finished shows the time it took.
@@ -873,6 +799,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             header.styleDuration(
                 elapsedLabel,
                 color: running ? header.runningDurationColor(theme) : header.durationColor(theme))
+            if elapsedLabel.isHidden, isSameCall, window != nil { elapsedLabel.layer?.fadeInPart() }
             elapsedLabel.isHidden = false
         } else {
             elapsedLabel.isHidden = true
@@ -884,6 +811,11 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         var controlsX = header.controlsStartX(
             layout: layout, rowWidth: width - picturesWidth, controlsWidth: controlsWidth) + picturesWidth
         pictures.show(picturesWidth > 0 ? [call.picture] : [], beside: layout.hugRect)
+        if settlesLine {
+            let gained = header.usedWidth(of: textView) - runningTextWidth
+            if gained > 1 { textView.setWipeIn(from: runningTextWidth) }
+            if picturesWidth > 0 { pictures.layer?.fadeInPart(after: 0.08) }
+        }
         var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -1640,7 +1572,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     /// The heading has moved on: the row's own line comes up once the heading's has gone.
     private func takeOverLine() {
         guard window != nil, !Motion.appKitReduceMotion else { return }
-        for view in [textView, glyphView] {
+        for view in [textView, glyphView, pictures] {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1

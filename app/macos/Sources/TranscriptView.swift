@@ -1351,28 +1351,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let originBottomY: CGFloat
     }
 
-    private func captureRowBitmapLayer(for view: NSView) -> (layer: CALayer, drawnFrame: CGRect)? {
-        guard view.bounds.width > 1,
-              view.bounds.height > 1,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-        else { return nil }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        guard let cgImage = rep.cgImage else { return nil }
-        let rowLayer = CALayer()
-        rowLayer.contents = cgImage
-        rowLayer.contentsScale = window?.backingScaleFactor ?? 2.0
-        rowLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        // Start from where the row is drawn, including any shift still sliding it into place.
-        let drawnFrame = view.frame.offsetBy(dx: 0, dy: Self.inFlightShift(of: view))
-        rowLayer.bounds = CGRect(origin: .zero, size: drawnFrame.size)
-        rowLayer.cornerRadius = view.layer?.cornerRadius ?? 5
-        if let masked = view.layer?.maskedCorners {
-            rowLayer.maskedCorners = masked
-        }
-        rowLayer.masksToBounds = true
-        return (rowLayer, drawnFrame)
-    }
-
     private func captureFoldSnapshot(for itemID: String) -> FoldSnapshot? {
         captureFoldSnapshot(forRawItemIDs: [itemID])
     }
@@ -2075,11 +2053,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             markUnreadIfOverflowedWhilePaused()
         }
 
+        // A finished call names itself, a group the reader closed names the group.
+        let motion: Motion.Glide = foldSnapshot?.rawItemID == nil ? .fold : .liveFold
         if let motionStart {
             animateChange(
-                change, from: motionStart, foldSnapshot: foldSnapshot, expandedGroupID: animateExpandedGroupID)
+                change, from: motionStart, foldSnapshot: foldSnapshot, expandedGroupID: animateExpandedGroupID, motion)
         }
-        if let headingStart { glideLiveHeading(from: headingStart) }
+        if let headingStart { glideLiveHeading(from: headingStart, motion) }
+        followGlides(newRows: revealNewIDs)
     }
 
     // MARK: Working out a projection's change
@@ -2339,7 +2320,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         _ change: TranscriptChange,
         from start: MotionStart,
         foldSnapshot: FoldSnapshot?,
-        expandedGroupID: String?
+        expandedGroupID: String?,
+        _ motion: Motion.Glide
     ) {
         let originShift = (enclosingScrollView?.contentView.bounds.origin.y ?? 0) - start.clipOriginY
         let maxShift = max(400, enclosingScrollView?.contentView.bounds.height ?? 400)
@@ -2360,7 +2342,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 groupEndBottom: groupView.frame.maxY,
                 originShift: originShift,
                 tailShift: tailShift,
-                maxShift: maxShift)
+                maxShift: maxShift,
+                motion)
         }
         if !start.rowFrames.isEmpty {
             animateVerticalShifts(
@@ -2369,11 +2352,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 unchangedAbove: change.prefix,
                 unchangedFrom: change.newRows.upperBound,
                 tailShift: tailShift,
-                maxShift: maxShift)
+                maxShift: maxShift,
+                motion)
         }
         nestingGuideLayer.glide(
-            from: start.guides, shift: start.rowFrames.isEmpty ? nil : originShift, limit: maxShift,
-            duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
+            from: start.guides, shift: start.rowFrames.isEmpty ? nil : originShift, limit: maxShift, motion)
         if let expandedGroupID {
             animateExpandedGroupChildren(settledRows(inExpandedGroup: expandedGroupID))
         }
@@ -2466,10 +2449,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private static var collapseAnimationDuration: CFTimeInterval {
-        Motion.scaled(Motion.foldDuration)
-    }
-
     func clearActiveFoldGhostLayers() {
         for ghost in activeFoldGhostLayers {
             ghost.sublayers?.forEach { $0.removeAllAnimations() }
@@ -2477,13 +2456,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             ghost.removeFromSuperlayer()
         }
         activeFoldGhostLayers.removeAll(keepingCapacity: false)
-    }
-
-    /// The `transform.translation.y` a row is currently drawn at by an in-flight shift animation.
-    private static func inFlightShift(of view: NSView) -> CGFloat {
-        guard let value = view.layer?.presentation()?.value(forKeyPath: "transform.translation.y") as? NSNumber
-        else { return 0 }
-        return CGFloat(value.doubleValue)
     }
 
     /// Tuck retiring tool row(s) upward behind the group pill's bottom edge without squishing
@@ -2495,7 +2467,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         groupEndBottom: CGFloat,
         originShift: CGFloat,
         tailShift: CGFloat,
-        maxShift: CGFloat
+        maxShift: CGFloat,
+        _ motion: Motion.Glide
     ) {
         guard let hostLayer = layer else { return }
         let contentStartTop = snap.originTopY + originShift
@@ -2528,8 +2501,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
         activeFoldGhostLayers.append(clipLayer)
 
-        let duration = Self.collapseAnimationDuration
-        let timing = Motion.easeOutCubic
+        let (duration, timing) = (motion.duration, motion.timing)
 
         let clipBoundsAnim = CABasicAnimation(keyPath: "bounds.size.height")
         clipBoundsAnim.fromValue = collapseHeight
@@ -2552,7 +2524,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = Float(1.0)
         fade.toValue = Float(0.0)
-        fade.duration = duration * 0.85
+        fade.duration = motion.fadeDuration
         fade.timingFunction = timing
 
         CATransaction.begin()
@@ -2582,9 +2554,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         unchangedAbove: Int,
         unchangedFrom: Int,
         tailShift: CGFloat,
-        maxShift: CGFloat
+        maxShift: CGFloat,
+        _ motion: Motion.Glide
     ) {
-        let timing = Motion.easeOutCubic
         for (id, view) in mountedViews {
             let oldY: CGFloat
             if let known = previousRowFrames[id] {
@@ -2597,10 +2569,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 continue
             }
             let dy = oldY + originShift - view.frame.minY
-            view.layer?.glideRow(from: dy, limit: maxShift, duration: Self.collapseAnimationDuration, timing: timing)
+            view.layer?.glideRow(from: dy, limit: maxShift, motion)
             if let known = previousRowFrames[id] {
-                view.layer?.stepRow(
-                    from: known.minX - view.frame.minX, duration: Self.collapseAnimationDuration, timing: timing)
+                view.layer?.stepRow(from: known.minX - view.frame.minX, motion)
             }
         }
     }
@@ -2613,6 +2584,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
             upsertItem(item, reveal: false)
             return
+        }
+        // A row still waiting to come in, or on its way, goes on doing so under its new name.
+        let arrival = mountedViews[oldID]?.layer?.animation(forKey: CALayer.rowArrivalKey)
+        if !isReloadingHistory { reveals.rename(oldID, to: item.id) }
+        defer {
+            if let arrival { mountedViews[item.id]?.layer?.add(arrival, forKey: CALayer.rowArrivalKey) }
         }
         guard groupTools || demoteNotes || editFold != nil else {
             let shownSince = cardHolds.runningSince(oldID)
@@ -3843,12 +3820,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Move the heading from where it was to the row it stands on now, with the rows around it.
-    private func glideLiveHeading(from start: CGFloat) {
+    private func glideLiveHeading(from start: CGFloat, _ motion: Motion.Glide) {
         guard liveHeadingID != nil, let view = liveHeadingView else { return }
         let shift = start - (view.frame.minY - (enclosingScrollView?.contentView.bounds.minY ?? 0))
         view.layer?.glideRow(
-            from: shift, limit: max(400, enclosingScrollView?.contentView.bounds.height ?? 400),
-            duration: Self.collapseAnimationDuration, timing: Motion.easeOutCubic)
+            from: shift, limit: max(400, enclosingScrollView?.contentView.bounds.height ?? 400), motion)
     }
 
     private func positionFooterAndHeading() {

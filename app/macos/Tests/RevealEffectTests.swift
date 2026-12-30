@@ -141,7 +141,7 @@ struct RevealEffectTests {
     }
 
     @Test @MainActor func curtainDecorationsFadeOutBeforeTheRevealEnds() {
-        let row = ToolCardView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let row = NoteRowView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
         row.wantsLayer = true
         let layer = row.layer!
         func opacities(at progress: CGFloat) -> [Float] {

@@ -37,6 +37,10 @@ final class DiffCardView: NSView, TranscriptRowHosting {
     private var lastHovered: Bool = false
     /// The edit this row is previewing, so settling that same edit can fade in place.
     private var previewingCallID: String?
+    /// Words of the preview's line still fading out.
+    private(set) var leavingWords: [CALayer] = []
+    /// The character they start at, and where that was drawn; nil when the whole line goes.
+    private var leavingSplit: (index: Int, x: CGFloat)?
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     /// Re-runs the last `configure` (hovering changes the header text's room).
@@ -145,7 +149,86 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         return hugRect
     }
 
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        if lastIsExpanded {
+            setCurtainMask(progress, effect: effect, params: params)
+        } else {
+            setOneLineRevealProgress(progress)
+        }
+    }
+
+    /// The line as it is drawn now, for its words to leave from.
+    private struct DrawnLine {
+        /// How many characters it starts with that the new line does too, and where they end.
+        let sharedLength: Int
+        let sharedWidth: CGFloat
+        let image: CGImage
+        let frame: CGRect
+    }
+
+    private func drawnLine(before text: NSAttributedString) -> DrawnLine? {
+        guard window != nil, !Motion.appKitReduceMotion, headerText.bounds.width > 1, headerText.bounds.height > 1,
+              let old = headerText.textContentStorage.attributedString?.string,
+              let rep = headerText.bitmapImageRepForCachingDisplay(in: headerText.bounds)
+        else { return nil }
+        headerText.cacheDisplay(in: headerText.bounds, to: rep)
+        let shared = (old.commonPrefix(with: text.string) as NSString).length
+        return rep.cgImage.map {
+            DrawnLine(
+                sharedLength: shared, sharedWidth: headerText.firstLineX(ofCharacter: shared) ?? 0, image: $0,
+                frame: headerText.frame)
+        }
+    }
+
+    /// Take the line from `old` to the one now set: what both start with dims in place, and the
+    /// words after it go before the new ones come in. A path cut elsewhere than before has moved,
+    /// so then the whole line goes first.
+    private func leave(_ old: DrawnLine) {
+        let staysPut = headerText.firstLineX(ofCharacter: old.sharedLength)
+            .map { abs($0 - old.sharedWidth) < 1 } ?? false
+        let split = staysPut ? min(old.frame.width, ceil(old.sharedWidth)) : 0
+        leavingSplit = staysPut ? (old.sharedLength, old.sharedWidth) : nil
+        func ghost(from minX: CGFloat, to maxX: CGFloat, fading duration: CFTimeInterval) {
+            guard maxX > minX, let host = headerView.layer else { return }
+            let part = CALayer()
+            part.contents = old.image
+            part.contentsRect = CGRect(
+                x: minX / old.frame.width, y: 0, width: (maxX - minX) / old.frame.width, height: 1)
+            part.frame = CGRect(
+                x: old.frame.minX + minX, y: old.frame.minY, width: maxX - minX, height: old.frame.height)
+            part.opacity = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = Motion.scaled(duration)
+            fade.timingFunction = Motion.easeOut
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { [weak self] in
+                part.removeFromSuperlayer()
+                self?.leavingWords.removeAll { $0 === part }
+            }
+            host.addSublayer(part)
+            part.add(fade, forKey: "pcode.row.words")
+            CATransaction.commit()
+            leavingWords.append(part)
+        }
+        ghost(from: 0, to: split, fading: Motion.callSettleDuration)
+        ghost(from: split, to: old.frame.width, fading: Motion.wordsLeaveDuration)
+        headerText.setWipeIn(from: split, after: Motion.wordsLeaveDuration)
+    }
+
+    private func cancelSettle() {
+        Motion.cancelCrossfade(glyphView)
+        headerText.setWipeIn(from: nil)
+        elapsedLabel.layer?.removeAllAnimations()
+        leavingWords.forEach { $0.removeFromSuperlayer() }
+        leavingWords.removeAll()
+        leavingSplit = nil
+    }
+
     func resetForTranscriptReuse() {
+        cancelSettle()
         lastHovered = false
         lastIsExpanded = false
         lastCanExpand = false
@@ -326,7 +409,8 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         onToggleWidth: (() -> Void)? = nil
     ) -> CGFloat {
         let header = ToolRowHeader.self
-        let expansionChanged = lastPayload?.callID == payload.callID && lastIsExpanded != isExpanded
+        let isSameCall = lastPayload?.callID == payload.callID
+        let expansionChanged = isSameCall && lastIsExpanded != isExpanded
         scrollView.transcriptDocumentView = documentView
         patchToCopy = payload.patch
         self.onToggle = onToggle
@@ -345,9 +429,17 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         let padY: CGFloat = 8
         let headerHeight = Self.headerHeight
 
-        // The same edit going from preview to applied: fade between the two looks.
-        if !payload.isPreview, previewingCallID == payload.callID {
-            Motion.crossfadeSettle(self)
+        // The same edit going from preview to applied. Its line swaps only the words after the
+        // path; an open card fades between the two looks.
+        let settles = !payload.isPreview && previewingCallID == payload.callID
+        let settlesLine = settles && !isExpanded && !expansionChanged
+        if settles || expansionChanged { cancelSettle() }
+        let headerAttr = Self.headerText(for: payload, typography: typography, theme: theme)
+        let oldLine = settlesLine ? drawnLine(before: headerAttr) : nil
+        if settlesLine {
+            Motion.crossfadeSettle(glyphView, duration: Motion.callSettleDuration)
+        } else if settles {
+            Motion.crossfadeSettle(self, duration: Motion.callSettleDuration)
         }
         previewingCallID = payload.isPreview ? payload.callID : nil
 
@@ -362,7 +454,6 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             animated: expansionChanged)
 
         // One quiet line, like every other collapsed tool row: `edit path +2 −1  0.1s`.
-        let headerAttr = Self.headerText(for: payload, typography: typography, theme: theme)
         let elapsedText = payload.formattedElapsed
         let durationWidth = elapsedText.map(header.durationWidth)
         let showBody = canExpand && isExpanded
@@ -384,6 +475,13 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             width: maxTextWidth,
             height: headerTextHeight)
         let usedWidth = durationWidth == nil ? header.usedWidth(of: headerText) : maxTextWidth
+        if let oldLine {
+            leave(oldLine)
+        } else if !leavingWords.isEmpty, let split = leavingSplit,
+                  abs((headerText.firstLineX(ofCharacter: split.index) ?? 0) - split.x) >= 1 {
+            // Laid out again in less room: the words left behind no longer line up.
+            cancelSettle()
+        }
 
         let layout = header.layout(
             usedTextWidth: usedWidth,
@@ -391,11 +489,14 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             baseline: header.firstBaseline(of: headerText),
             headerHeight: headerHeight)
         hugRect = layout.hugRect
+        // The time can come after the edit itself, in an update of its own.
+        let clockArrives = isSameCall && !isExpanded && elapsedLabel.isHidden && window != nil
         elapsedLabel.isHidden = elapsedText == nil
         elapsedLabel.stringValue = elapsedText ?? ""
         if let frame = layout.durationFrame {
             header.styleDuration(elapsedLabel, color: header.durationColor(theme))
             elapsedLabel.frame = frame
+            if clockArrives { elapsedLabel.layer?.fadeInPart() }
         }
 
         headerTapButton.isHidden = !canExpand

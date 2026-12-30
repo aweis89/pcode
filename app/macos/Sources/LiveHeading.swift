@@ -319,34 +319,6 @@ struct LiveHeadingView: View {
     }
 }
 
-extension CALayer {
-    /// Slide a transcript row, or the heading over one, to its new place from `shift` points
-    /// away. Shifts of `limit` or more jump.
-    func glideRow(from shift: CGFloat, limit: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
-        guard abs(shift) > 1, abs(shift) < limit else {
-            // A row that now stays put must not keep sliding toward a stale target.
-            return removeAnimation(forKey: "pcode.row.shift")
-        }
-        let glide = CABasicAnimation(keyPath: "transform.translation.y")
-        glide.fromValue = shift
-        glide.toValue = 0
-        glide.duration = duration
-        glide.timingFunction = timing
-        add(glide, forKey: "pcode.row.shift")
-    }
-
-    /// Slide a row that stepped in or out as the live heading over it came or went.
-    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
-        guard abs(shift) == TranscriptItem.depthIndent else { return }
-        let step = CABasicAnimation(keyPath: "transform.translation.x")
-        step.fromValue = shift
-        step.toValue = 0
-        step.duration = duration
-        step.timingFunction = timing
-        add(step, forKey: "pcode.row.step")
-    }
-}
-
 /// The heading's host. Clicks and hovers go to the row it is drawn over.
 final class LiveHeadingHost: NSHostingView<AnyView> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

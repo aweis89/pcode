@@ -485,7 +485,7 @@ extension TranscriptDocumentView {
         let shift = start.promptTop - screenTop(ofRow: index)
         for item in items[...index] {
             mountedViews[item.id]?.layer?.glideRow(
-                from: shift, limit: .infinity, duration: glide, timing: Motion.editFoldTiming)
+                from: shift, limit: .infinity, .editFold)
         }
 
         let sight = enclosingScrollView?.contentView.bounds ?? .zero
@@ -500,7 +500,7 @@ extension TranscriptDocumentView {
             }
             CATransaction.commit()
             showGhost(group) {
-                group.glideRow(from: shift, limit: .infinity, duration: glide, timing: Motion.editFoldTiming)
+                group.glideRow(from: shift, limit: .infinity, .editFold)
             }
         }
 
@@ -509,14 +509,12 @@ extension TranscriptDocumentView {
             tuck(start.rows, into: CGPoint(x: chip.frame.midX, y: chip.frame.midY), origin: origin)
             if let old = start.chipFrame {
                 chip.layer?.glideRow(
-                    from: old.minY + origin - chip.frame.minY, limit: .infinity, duration: glide,
-                    timing: Motion.editFoldTiming)
+                    from: old.minY + origin - chip.frame.minY, limit: .infinity, .editFold)
             }
             chip.pop(after: glide * 0.5)
         } else if let source = start.chipFrame {
             chip?.layer?.glideRow(
-                from: source.minY + origin - (chip?.frame.minY ?? 0), limit: .infinity, duration: glide,
-                timing: Motion.editFoldTiming)
+                from: source.minY + origin - (chip?.frame.minY ?? 0), limit: .infinity, .editFold)
             let below = items[(index + 1)...].compactMap { $0.id == EditFold.rowID ? nil : mountedViews[$0.id] }
             untuck(
                 (below + [resultFooterView].compactMap { $0 }).filter { !$0.isHidden && $0.frame.intersects(pcodeClipViewportRect) },
@@ -597,29 +595,5 @@ extension TranscriptDocumentView {
         group.duration = Motion.scaled(Motion.editFoldDuration)
         group.timingFunction = Motion.editFoldTiming
         return group
-    }
-
-    // MARK: Expanded groups
-
-    func animateExpandedGroupChildren(_ childIDs: [String]) {
-        let timing = Motion.easeOutCubic
-        for (idx, childID) in childIDs.prefix(12).enumerated() {
-            guard let view = mountedViews[childID], let viewLayer = view.layer else { continue }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.0
-            fade.toValue = 1.0
-
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = -6.0
-            slide.toValue = 0.0
-
-            let group = CAAnimationGroup()
-            group.animations = [fade, slide]
-            group.duration = Motion.scaled(Motion.chevronDuration)
-            group.beginTime = CACurrentMediaTime() + Double(idx) * Motion.scaled(0.012)
-            group.timingFunction = timing
-            group.fillMode = .backwards
-            viewLayer.add(group, forKey: "pcode.group.childReveal")
-        }
     }
 }

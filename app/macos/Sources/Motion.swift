@@ -80,8 +80,23 @@ enum Motion {
     static let chevronDuration: CFTimeInterval = 0.18
     /// What is below a prompt being edited tucking into its chip, and spilling back out.
     static let editFoldDuration: CFTimeInterval = 0.52
-    /// A tool row trading its running look (spinner, accent) for its settled one, in place.
+    /// A finished call tucking into its heading by itself: the row fades first, and the rows below
+    /// close the gap once it is all but gone, so text never slides through text.
+    static let liveFoldDuration: CFTimeInterval = 0.30
+    static let liveFoldFadeDuration: CFTimeInterval = 0.10
+    /// A one-line row coming in: it rises a little as it fades in, readable before it stops.
+    static let rowArrivalDuration: CFTimeInterval = 0.24
+    static let rowArrivalFadeDuration: CFTimeInterval = 0.16
+    static let rowArrivalRise: CGFloat = 6
+    /// Text changing in place in a row that stays, such as a sub-agent's line.
     static let settleDuration: CFTimeInterval = 0.15
+    /// A call going from its running look to its settled one, and what it found wiping in after
+    /// its name meanwhile.
+    static let callSettleDuration: CFTimeInterval = 0.24
+    static let resultWipeDuration: CFTimeInterval = 0.32
+    static let resultWipeEdge: CGFloat = 48
+    /// Words at the end of a line going before others take their place.
+    static let wordsLeaveDuration: CFTimeInterval = 0.10
     /// Ambient breathing pulse for running/active indicators.
     static let pulseDuration: TimeInterval = 0.90
 
@@ -132,16 +147,44 @@ enum Motion {
         CATransaction.commit()
     }
 
-    /// Fade a row from what it shows now to what it is about to be configured as. Call before
-    /// changing the row; compositor-only, so layout and height are untouched.
-    static func crossfadeSettle(_ view: NSView) {
+    /// How rows, their guides and the heading over them move together when rows go.
+    struct Glide {
+        let duration: CFTimeInterval
+        let timing: CAMediaTimingFunction
+        /// How long the rows that go take to fade.
+        let fadeDuration: CFTimeInterval
+
+        /// The reader opened or closed something: it answers at once.
+        static var fold: Glide {
+            Glide(duration: scaled(foldDuration), timing: easeOutCubic, fadeDuration: scaled(foldDuration) * 0.85)
+        }
+
+        /// What is below a prompt being edited, going into its chip or coming back out.
+        static var editFold: Glide {
+            Glide(duration: scaled(editFoldDuration), timing: editFoldTiming, fadeDuration: scaled(editFoldDuration))
+        }
+
+        /// A finished call folding by itself. The slow start leaves its row time to fade.
+        static var liveFold: Glide {
+            Glide(
+                duration: scaled(liveFoldDuration), timing: CAMediaTimingFunction(controlPoints: 0.5, 0, 0.15, 1),
+                fadeDuration: scaled(liveFoldFadeDuration))
+        }
+    }
+
+    /// Fade a view from what it shows now to what it is about to be configured as. Call before
+    /// changing it; compositor-only, so layout and height are untouched.
+    static func crossfadeSettle(_ view: NSView, duration: CFTimeInterval = settleDuration) {
         guard view.window != nil, !appKitReduceMotion, let layer = view.layer else { return }
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = scaled(settleDuration)
+        fade.duration = scaled(duration)
         fade.timingFunction = easeOut
-        layer.add(fade, forKey: "pcode.row.settle")
+        layer.add(fade, forKey: kCATransition)
     }
+
+    /// Core Animation files every transition under this key, whatever key it was added with.
+    static func cancelCrossfade(_ view: NSView) { view.layer?.removeAnimation(forKey: kCATransition) }
 
     // MARK: - SwiftUI Semantic Animations
 
@@ -763,5 +806,56 @@ final class PeekRevealHostView: NSView {
         fallbackWork?.cancel()
         fallbackWork = nil
         callback()
+    }
+}
+
+extension NSView {
+    /// Uncover this view's text from `start` to its end with a soft edge, for a line that just
+    /// got longer. Nil shows it all at once.
+    func setWipeIn(from start: CGFloat?, after delay: CFTimeInterval = 0) {
+        guard let layer, let start, window != nil, !Motion.appKitReduceMotion, bounds.width > 1 else {
+            self.layer?.mask = nil
+            return
+        }
+        // The edge runs off the end, so there is room for it past the text.
+        let width = bounds.width + Motion.resultWipeEdge
+        let mask = CAGradientLayer()
+        mask.colors = [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)]
+        mask.startPoint = CGPoint(x: 0, y: 0.5)
+        mask.endPoint = CGPoint(x: 1, y: 0.5)
+        // Taller than the line, for what a glyph draws outside its box.
+        mask.frame = CGRect(x: 0, y: -bounds.height, width: width, height: bounds.height * 3)
+        mask.locations = [1, 1]
+        let wipe = CABasicAnimation(keyPath: "locations")
+        wipe.fromValue = [start / width, (start + 1) / width]
+        wipe.toValue = [bounds.width / width, 1]
+        wipe.duration = Motion.scaled(Motion.resultWipeDuration)
+        wipe.timingFunction = Motion.easeOut
+        if delay > 0 {
+            wipe.beginTime = CACurrentMediaTime() + Motion.scaled(delay)
+            wipe.fillMode = .backwards
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak layer] in
+            if layer?.mask === mask { layer?.mask = nil }
+        }
+        layer.mask = mask
+        mask.add(wipe, forKey: "pcode.row.wipe")
+        CATransaction.commit()
+    }
+}
+
+extension CALayer {
+    /// Fade in part of a row that stays: a clock once there is time to show, a call's picture.
+    func fadeInPart(after delay: CFTimeInterval = 0) {
+        guard !Motion.appKitReduceMotion else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.scaled(Motion.callSettleDuration)
+        fade.beginTime = convertTime(CACurrentMediaTime(), from: nil) + Motion.scaled(delay)
+        fade.fillMode = .backwards
+        fade.timingFunction = Motion.easeOut
+        add(fade, forKey: "pcode.row.part")
     }
 }

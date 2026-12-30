@@ -82,6 +82,24 @@ extension TranscriptRowHosting {
     }
 
     func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        setCurtainMask(progress, effect: effect, params: params)
+    }
+
+    /// The reveal of a one-line row. A wipe down a single line reads as the text popping in, so
+    /// it stays hidden until its turn comes, then rises and fades in whole.
+    func setOneLineRevealProgress(_ progress: CGFloat?) {
+        if let progress, progress <= 0 {
+            return setCurtainMask(0, effect: .feather, params: RevealEffectParams())
+        }
+        // A reader who closes a card part way through its reveal has seen its line already.
+        let wasHidden = layer?.mask?.name == CurtainEdge.hiddenMaskName
+        setCurtainMask(nil, effect: .feather, params: RevealEffectParams())
+        if wasHidden, window != nil {
+            layer?.playRowArrival(reduceMotion: Motion.appKitReduceMotion)
+        }
+    }
+
+    func setCurtainMask(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
         guard let layer else { return }
         guard let progress else {
             // Decorations only exist while the mask is set, so this stays one check per frame.
@@ -96,7 +114,7 @@ extension TranscriptRowHosting {
 
         let clamped = min(max(0, progress), 1)
         if clamped >= 1 {
-            setCurtainRevealProgress(nil)
+            setCurtainMask(nil, effect: effect, params: params)
             return
         }
 
@@ -111,6 +129,8 @@ extension TranscriptRowHosting {
             layer.mask = created
             maskLayer = created
         }
+
+        maskLayer.name = clamped > 0 ? nil : CurtainEdge.hiddenMaskName
 
         let h = max(1, bounds.height)
         let featherFrac = CurtainEdge.featherFraction(rowHeight: h)
@@ -136,6 +156,8 @@ extension TranscriptRowHosting {
 /// the row's layer, so the curtain mask fades them with the edge; both are removed when the
 /// reveal completes. Coordinates match the mask: y grows downward from the row's top.
 extension CurtainEdge {
+    /// A curtain's mask while nothing of its row shows yet.
+    static let hiddenMaskName = "pcode.curtain.hidden"
     static let blurName = "pcode.curtain.blur"
     static let tintName = "pcode.curtain.tint"
 
