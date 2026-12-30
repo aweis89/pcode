@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Pcode
@@ -455,5 +456,79 @@ struct AskedQuestionTests {
         // It says "Sent" for a moment rather than vanishing under the click.
         #expect(watcher.panelQuestions.map(\.id) == ["a"])
         #expect(watcher.draft(for: asked).phase == .sent)
+    }
+
+    @Test func expandedQuestionHidesComposerOnlyWhenEditorIsIdle() {
+        #expect(SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: false, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: true))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: false, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: true, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: true,
+            questionExpanded: true, keepsEditor: false))
+    }
+
+    @Test @MainActor func popoverShortcutRevealsComposerHiddenByQuestionAndRespectsKeys() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let peekID = UUID()
+        let mainID = UUID()
+        var folded = false
+        session.questionCover.setRevealer(id: mainID) {
+            folded = true
+            return true
+        }
+        // Retiring Peek must not wipe main pane's revealer.
+        session.questionCover.setRevealer(id: peekID) { true }
+        session.questionCover.setRevealer(id: peekID, nil)
+
+        // When a title-bar model pill is mounted, opening the model picker does not fold the question.
+        session.modelPillAnchors = 1
+        session.openModelPicker()
+        #expect(!folded)
+        session.dismissModelPopover()
+        session.modelPillAnchors = 0
+
+        // When no model pill is mounted, opening the model picker folds the question and defers.
+        session.openModelPicker()
+        #expect(folded)
+        #expect(session.pendingPopover == .model)
+        #expect(session.modelPopover == nil)
+    }
+
+    @Test @MainActor func focusRoutesToQuestionCatcherWhenEditorIsHidden() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = SessionPane(composer: session, directory: dir, sessionID: nil)
+        let id = UUID()
+        let catcher = NSView()
+        var focusedCatcher = false
+        session.questionCover.setFocus(id: id, view: catcher) {
+            focusedCatcher = true
+            return true
+        }
+        #expect(pane.ownsInput(catcher))
+        #expect(pane.ownsFocus(catcher))
+        session.focus()
+        #expect(focusedCatcher)
+        session.questionCover.setFocus(id: id, view: nil, focus: nil)
+        #expect(!pane.ownsInput(catcher))
     }
 }
