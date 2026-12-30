@@ -323,6 +323,7 @@ struct GUISandboxRecordingTests {
     @MainActor private static func recording(pid: pid_t = getpid()) throws -> (GUISandbox, GUISandboxSession, URL) {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: NoDisplay()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         session.admit(pid, name: "App", simulator: true)  // Never quit by the sandbox.

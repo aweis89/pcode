@@ -74,6 +74,7 @@ the model) and `code`:
 | `stale_ref` | a `@gN` ref isn't from the latest `tree`, or its element is gone |
 | `secure_field` | typing into an `AXSecureTextField` |
 | `paused` | the user is using the app, took it over, or used it since the agent last looked |
+| `locked` | the Mac is at its lock screen, where macOS drops posted input and captures nothing |
 | `no_display` | the virtual display could not be created |
 | `no_app` | nothing launched yet in this session |
 | `bad_args` | invalid or out-of-bounds arguments |

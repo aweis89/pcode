@@ -57,6 +57,7 @@ struct GUISandboxSweepTests {
     @MainActor private func running(_ apps: SlowApps) throws -> (GUISandbox, GUISandboxSession, pid_t) {
         let defaults = try #require(UserDefaults(suiteName: "sweep-\(UUID().uuidString)"))
         let sandbox = GUISandbox(display: VirtualDisplay(backend: SweepDisplay()), defaults: defaults)
+        sandbox.isLocked = { false }
         sandbox.runSweep = { await apps.run($0) }
         let session = sandbox.session("s", directory: "/tmp")
         let process = Process()

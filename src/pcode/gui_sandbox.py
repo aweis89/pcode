@@ -162,6 +162,10 @@ def format_gui_error(result: dict[str, Any]) -> str:
                 "Never type into password fields; ask the user to enter it themselves."
             ),
             "no_app": "Call `gui_launch` first.",
+            "locked": (
+                "Don't retry now: do what you can without the app, then ask the user to unlock "
+                "the Mac and end your turn."
+            ),
             "unanswered": (
                 "Ask the user to answer the GUI Sandbox prompt in Pcode.app, then retry."
             ),

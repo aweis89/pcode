@@ -515,6 +515,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func lateLaunchCleanupCannotReleaseReplacementPane() {
         let display = VirtualDisplay(backend: FakeBackend())
         let sandbox = GUISandbox(display: display)
+        sandbox.isLocked = { false }
         let old = sandbox.session("same", directory: "/tmp")
         display.acquire(old.holderKey)
         sandbox.endSession(old.id)
@@ -531,6 +532,7 @@ struct GUISandboxLifecycleTests {
         let display = VirtualDisplay(backend: FakeBackend(), linger: 600)
         defer { display.teardown() }
         let sandbox = GUISandbox(display: display, defaults: suite)
+        sandbox.isLocked = { false }
         let session = sandbox.session("s", directory: "/tmp")
         display.acquire(session.holderKey)
         session.admit(.max, name: "exited")
@@ -547,6 +549,7 @@ struct GUISandboxLifecycleTests {
 
     @Test @MainActor func aSessionsUseFollowsItsAppsAndWhoHasThem() {
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()))
+        sandbox.isLocked = { false }
         var seen: [GUISandboxUse?] = []
         let watch = sandbox.use(by: "s").sink { seen.append($0) }
         defer { watch.cancel() }
@@ -587,6 +590,18 @@ struct GUISandboxLifecycleTests {
         #expect(heard.suffix(2) == [.taken, .released])
     }
 
+    @Test @MainActor func aLockedMacIsSaidToBeLocked() async throws {
+        let sandbox = sandboxMissing(.accessibility)
+        sandbox.isGranted = { _ in true }
+        let session = try running(sandbox)
+        defer { sandbox.endSession("s") }
+        sandbox.isLocked = { true }
+        for action in ["launch", "tree", "screenshot", "type"] {
+            #expect(await sandbox.perform(action, params: [:], session: session)["code"] as? String == "locked", "\(action)")
+        }
+        #expect(await sandbox.perform("status", params: [:], session: session)["ok"] as? Bool == true)
+    }
+
     @Test @MainActor func whatTheUserDidMustBeLookedAtBeforeActing() async throws {
         let sandbox = sandboxMissing(.accessibility)
         sandbox.isGranted = { _ in true }
@@ -615,6 +630,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .off
         let session = sandbox.session("s", directory: "/tmp")
         let status = await sandbox.perform("status", params: [:], session: session)
@@ -627,6 +643,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func declinedActivationSticksForTheSession() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         var asked = 0
@@ -655,6 +672,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func allowingWithoutAskingNeverPromptsEvenAfterADecline() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         let session = sandbox.session("s", directory: "/tmp")
         var asked = 0
         session.requestActivation = { decide in asked += 1; decide(false) }
@@ -673,6 +691,7 @@ struct GUISandboxLifecycleTests {
     ) async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         let session = sandbox.session("s", directory: "/tmp")
         var settled: [Bool?] = []
         session.requestActivation = { [weak session] decide in
@@ -689,6 +708,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func concurrentActionsShareOnePromptAndADismissalIsNotADecline() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         var pending: [(Bool?) -> Void] = []
@@ -711,6 +731,7 @@ struct GUISandboxLifecycleTests {
     @MainActor private func sandboxMissing(_ missing: GUISandboxPermission) -> GUISandbox {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .allow
         sandbox.isGranted = { $0 != missing }
         sandbox.openSettings = { _ in }
@@ -859,6 +880,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func endingASessionReleasesWaitersOnItsPrompt() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         session.requestActivation = { _ in }  // Never answered.
@@ -878,6 +900,7 @@ struct GUISandboxLifecycleTests {
     @Test @MainActor func closeRefusesPIDsTheSessionDidNotLaunch() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.isLocked = { false }
         sandbox.access = .ask
         let session = sandbox.session("s", directory: "/tmp")
         let reply = await sandbox.perform("close", params: ["pid": NSNumber(value: getpid())], session: session)

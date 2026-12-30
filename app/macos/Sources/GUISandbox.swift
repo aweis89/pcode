@@ -143,6 +143,11 @@ final class GUISandbox: ObservableObject {
     var isGranted: (GUISandboxPermission) -> Bool = { $0.isGranted }
     var isLimitedToChosenApps: (GUISandboxPermission) -> Bool = { $0.isLimitedToChosenApps }
     var openSettings: (GUISandboxPermission) -> Void = { $0.openSettings() }
+    /// Behind the lock screen a launch still opens a window and a posted key reports no error,
+    /// but keys and clicks are dropped, a screenshot fails and an app's only element is itself.
+    var isLocked: () -> Bool = {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
     /// How long an action waits for the user to finish in System Settings.
     var grantTimeout: Duration = .seconds(180)
     var grantPoll: Duration = .milliseconds(500)
@@ -350,6 +355,9 @@ final class GUISandbox: ObservableObject {
             // Quitting an app under the user's hands would lose what they are doing in it.
             if let refusal = Self.inUse(session) { return refusal }
             return await closeSaving(params, session: session)
+        }
+        if isLocked() {
+            return Self.failure(.locked, "The Mac is locked, and macOS lets nothing see or use its apps until it is unlocked. Nothing was done.")
         }
         // The user is clicking or typing in the app: act once they stop, as the live browser does.
         for _ in 0..<200 where session.userDriving && !session.paused { try? await Task.sleep(for: .milliseconds(100)) }
@@ -724,6 +732,7 @@ final class GUISandbox: ObservableObject {
     enum Code: String {
         case disabled, declined, permission, paused, unanswered
         case notAllowed = "not_allowed", staleRef = "stale_ref", secureField = "secure_field"
+        case locked
         case noDisplay = "no_display", noApp = "no_app", badArgs = "bad_args", launchFailed = "launch_failed"
     }
 
