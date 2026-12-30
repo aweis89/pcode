@@ -136,6 +136,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
                 if dismissed { return nil }
             }
             guard let action = FontSizeShortcut.match(event) else { return event }
+            // Over the conversation, they size what the large view shows and not the text under it.
+            if MainActor.assumeIsolated({ WorkspacePreview.showsMedia(in: self.window) }) { return event }
             switch action {
             case .increase: self.increaseFontSize(self)
             case .decrease: self.decreaseFontSize(self)

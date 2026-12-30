@@ -3,10 +3,10 @@ import AVKit
 import ImageIO
 import SwiftUI
 
-/// A picture, clip, sound or document in an answer. Clicking plays what plays, right here, and
-/// opens anything else in the large view. The row sizes it before it is decoded, so the text
-/// below never moves. A reused row drops its buttons, so a late decode can never paint a
-/// different answer.
+/// A picture, clip, sound or document in an answer. Clicking opens it in the large view, where a
+/// clip starts playing; a sound, and a clip's own Play button, play right here. The row sizes it
+/// before it is decoded, so the text below never moves. A reused row drops its buttons, so a late
+/// decode can never paint a different answer.
 final class MarkdownImageButton: NSButton, NSDraggingSource {
     private static let decoder = DispatchQueue(label: "pcode.markdown-images", qos: .userInitiated)
     /// A page takes seconds to draw, and must not hold up the pictures around it.
@@ -47,11 +47,21 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     /// What a click does, for VoiceOver and tooltips.
     var clickName: String {
         let verb = switch kind {
+        case .video where player == nil: "Open"
         case .video, .audio: player.map { $0.rate == 0 } ?? true ? "Play" : "Pause"
         case .image, .vector: "Enlarge"
         case .pdf, .page, .other: "Open"
         }
         return "\(verb) \(file.lastPathComponent)"
+    }
+
+    /// For VoiceOver, the way of playing it that a click isn't: in the answer, or large.
+    var otherAction: (name: String, perform: () -> Void)? {
+        guard kind.plays else { return nil }
+        if kind == .video, player == nil {
+            return ("Play \(file.lastPathComponent) in answer", { [weak self] in self?.play() })
+        }
+        return ("Open large view of \(file.lastPathComponent)", { [weak self] in self?.openLarge() })
     }
 
     init(preview: MarkdownImage.Preview) {
@@ -325,7 +335,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     @objc private func open() {
         if isShowing {
             if let player { return player.rate == 0 ? player.resume() : player.pause() }
-            if kind.plays, play() { return }
+            if kind == .audio, play() { return }
             if openLarge() { return }
         }
         NSPasteboard.general.clearContents()
@@ -338,7 +348,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     }
 
     /// Play in the answer.
-    private func play() -> Bool {
+    @discardableResult func play() -> Bool {
         guard let player = MediaPlayer(file) else { return false }
         let view = AnswerPlayerView(frame: pictureFrame)
         // A sound has nothing to cover.
