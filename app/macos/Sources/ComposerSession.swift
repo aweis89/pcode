@@ -2299,7 +2299,7 @@ final class ComposerSession: ObservableObject {
         guard !isInputCovered else { return clearPendingFocus() }
         guard let textView, let window = textView.window else { return }
         // A remount may recover an abandoned keyboard, never take it from another control.
-        let restoring = textView.remountFocusWindow === window && window.firstResponder === window
+        let restoring = textView.remountFocusWindow == ObjectIdentifier(window) && window.firstResponder === window
             && !textView.isHiddenOrHasHiddenAncestor
         textView.remountFocusWindow = nil
         guard wantsFocus || restoring, canTakeFocus?() ?? true else { return }

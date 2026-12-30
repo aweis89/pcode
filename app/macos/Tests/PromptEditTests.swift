@@ -111,8 +111,23 @@ struct PromptEditTests {
         #expect(!cardFocused, "a digit typed next would answer the question")
         // The editor is mounted once the card has folded.
         content.addSubview(session.editor)
-        defer { session.editor.removeFromSuperview() }  // It can't outlast the window as its first responder.
         #expect(window.firstResponder === session.editor.textView)
+    }
+
+    @Test func aWindowCanBeFreedWhileItsEditorHasTheKeyboard() throws {
+        let session = makeSession()
+        defer { session.stop() }
+        weak var freed: NSWindow?
+        try autoreleasepool {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            try #require(window.contentView).addSubview(session.editor)
+            #expect(window.makeFirstResponder(session.editor.textView))
+            freed = window
+        }
+        #expect(freed == nil)
     }
 
     @Test func theEditedPromptIsMarkedUntilTheEditIsOver() throws {
