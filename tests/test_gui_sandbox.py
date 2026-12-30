@@ -219,7 +219,7 @@ def test_failed_reply_comes_back_as_an_error_string():
         ({"code": "no_app"}, "`gui_launch` first"),
         ({"code": "declined"}, "don't retry"),
         ({"code": "unanswered"}, "answer the GUI Sandbox prompt"),
-        ({"ok": False, "code": "locked", "error": "Locked."}, "ask the user to unlock"),
+        ({"code": "locked"}, "ask the user to unlock"),
     ],
 )
 def test_error_codes_get_actionable_hints(reply, needle):
