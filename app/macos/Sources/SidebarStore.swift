@@ -120,6 +120,9 @@ final class SidebarStore: ObservableObject {
         selectedPane().map { Unread.key(sessionID: $0.sessionID, paneID: $0.id) }
     }
 
+    /// What the Tidy Up sheet shows, while it is open.
+    @Published var tidyingUp: TidyUp?
+
     /// The sidebar lists only unread sessions, flat. Not kept across launches.
     @Published var unreadFilterOn = false {
         didSet { if unreadFilterOn != oldValue { unreadFilterSticky = nil } }

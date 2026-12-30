@@ -46,7 +46,8 @@ struct GeneralSettingsPane: View {
                     SettingLabel(
                         "Move to Done after",
                         detail: "How long a session goes without activity before To Do counts it as done. "
-                            + "Never keeps it there until you mark it.")
+                            + "Unread replies, questions and unfinished changes stay. Never keeps all of them "
+                            + "until you mark them.")
                 }
                 .settingsAnchor("general.doneAfter")
                 .onChange(of: doneAfterDays) { _, next in

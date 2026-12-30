@@ -60,6 +60,8 @@ enum SessionDone {
     /// others for longer than any of them.
     static let quietDayOptions = [0, 1, 3, 7, 14]
     static let defaultQuietDays = 0
+    /// How long Tidy Up waits, and auto-done once turned on without a number of days.
+    static let tidyDays = 3
 
     static func quietDays(_ saved: Int) -> Int {
         quietDayOptions.contains(saved) ? saved : defaultQuietDays
@@ -74,14 +76,15 @@ enum SessionDone {
     /// mark wins, even over a pin, until something new needs them; the automatic rules leave alone anything still in use.
     static func isDone(
         mark: DoneMark?, turns: Int, activity: SessionPane.Activity, runningCommands: Int = 0,
-        isPinned: Bool = false, needsAction: Bool = false,
+        isPinned: Bool = false, needsAction: Bool = false, isHeld: Bool = false,
         lastActivity: Date?, now: Date, quietDays: Int
     ) -> Bool {
         guard activity == .idle else { return false }
         let marked = mark.map { $0.done && turns <= $0.turns } ?? false
         if marked, let mark, !mark.automatic, !needsAction || mark.needsAction != false { return true }
         guard !isPinned, !needsAction, runningCommands == 0 else { return false }
-        return marked || !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
+        // Going quiet says nothing about one that may still need the user (`SidebarRowFacts.hold`).
+        return marked || !isHeld && !isRecent(mark: mark, lastActivity: lastActivity, now: now, quietDays: quietDays)
     }
 
     /// Used, marked or reopened within the quiet period, which never ends when it is 0 days.
@@ -92,12 +95,13 @@ enum SessionDone {
     }
 
     /// `marks` with one for every session that counts as done after `quietDays`, for when that
-    /// rule is turned off: what it had put away stays away.
+    /// rule is turned off: what it had put away stays away. It never took those `held`.
     static func keepingQuiet(
-        _ marks: [String: DoneMark], sessions: some Sequence<SessionInfo>, quietDays: Int, now: Date
+        _ marks: [String: DoneMark], sessions: some Sequence<SessionInfo>, held: Set<String> = [], quietDays: Int,
+        now: Date
     ) -> [String: DoneMark] {
         var marks = marks
-        for info in sessions {
+        for info in sessions where !held.contains(info.id) {
             let current = marks[info.id]
             if let current, current.done, info.turns <= current.turns { continue }
             guard !isRecent(mark: current, lastActivity: info.updatedDate, now: now, quietDays: quietDays)

@@ -340,6 +340,41 @@ struct SidebarStoreTests {
         #expect(window.attachedSheet == nil)
     }
 
+    @Test func tidyUpMarksWhatWasPickedAndTurnsAutoDoneOn() throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let workspace = fixture.workspace, history = workspace.resources.sessionHistory
+        let quietDays = history.doneAfterDays
+        let ids = (0..<3).map { "tidy-\($0)-\(UUID().uuidString.lowercased())" }
+        defer {
+            history.doneAfterDays = quietDays
+            for id in ids { workspace.resources.readState.forgetUnread(id) }
+            history.forgetDone(Set(ids))
+        }
+        history.doneAfterDays = 0
+        // Long unused: the sessions of the fixture's helper are.
+        history.allHistory.append(contentsOf: try ids.map {
+            try SessionSearchTests.info($0, name: "Quiet", workspace: fixture.one)
+        })
+        history.publish()
+        workspace.resources.readState.markUnread(ids[1])
+        func offered() -> TidyUp { fixture.list.tidyUp(fixture.list.todoRows) }
+        let tidyUp = offered()
+        let items = Dictionary(uniqueKeysWithValues: tidyUp.items.map { ($0.id, $0.hold) })
+        let keys = ids.map { Unread.key(sessionID: $0, paneID: nil) }
+        #expect(items[keys[0]] == .some(nil) && items[keys[1]] == "You haven't read the reply")
+        #expect(tidyUp.days == SessionDone.tidyDays)
+
+        workspace.finish(tidyUp, picked: [keys[0]], automatically: false)
+        #expect(history.doneMarks[ids[0]]?.done == true && history.doneMarks[ids[2]]?.done != true)
+        #expect(!offered().items.map(\.id).contains(keys[0]))
+        // From now on by itself, except what is held back.
+        workspace.finish(offered(), picked: [], automatically: true)
+        #expect(history.doneAfterDays == SessionDone.tidyDays)
+        #expect(fixture.list.doneAction(for: .recent(try #require(history.historyByID[ids[2]]))) == .reopen)
+        #expect(fixture.list.doneAction(for: .recent(try #require(history.historyByID[ids[1]]))) == .markDone)
+    }
+
     @Test func markAllDoneLeavesUnsentMessages() throws {
         let fixture = try Fixture(mode: .todo)
         defer { fixture.tearDown() }

@@ -124,6 +124,12 @@ final class Gateway {
     private var settledQuestions: [String: ContinuousClock.Instant] = [:]
     /// Dismiss requests currently in flight, so they are never pruned before the Mac replies.
     private var pendingDismissals: Set<String> = []
+    /// Whether it says which sessions went quiet, for Tidy Up.
+    private(set) var tidies = false
+    /// Quiet sessions are done by themselves after this many days, 0 for never.
+    private(set) var autoDoneDays = 0
+    /// How long Tidy Up waits otherwise, as on the Mac.
+    static let tidyDays = 3
     /// The view chosen on this device.
     var sidebarView: SidebarView {
         didSet { defaults.set(sidebarView.rawValue, forKey: Self.sidebarViewKey) }
@@ -362,6 +368,8 @@ final class Gateway {
         syncsRead = false
         syncsPins = false
         syncsDone = false
+        tidies = false
+        autoDoneDays = 0
         hasQuestions = false
         for draft in questionDrafts.values { draft.cancelAdvance() }
         questionDrafts = [:]
@@ -448,6 +456,27 @@ final class Gateway {
                 pendingDone.removeValue(forKey: session.id)
             }
             return reply.error
+        }
+    }
+
+    /// Why a quiet `session` may still need the user, or nil when nothing says so.
+    func hold(_ session: Session) -> String? {
+        if hasDraft(session.id) { return "Has an unsent message" }
+        return isUnread(session) ? "You haven\u{2019}t read the reply" : session.held
+    }
+
+    /// Have quiet sessions done by themselves, for the Mac and every device. Gives why it
+    /// failed, or nil.
+    @discardableResult
+    func setAutoDone(_ on: Bool) -> Task<String?, Never> {
+        let before = autoDoneDays
+        autoDoneDays = on ? max(before, Self.tidyDays) : 0
+        deliveries += 1
+        return Task {
+            defer { delivered() }
+            let error = await request(["type": "auto_done", "on": on]).error
+            if error != nil { autoDoneDays = before }
+            return error
         }
     }
 
@@ -1379,7 +1408,7 @@ final class Gateway {
     @discardableResult
     func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let tidy, let reports, let questions, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1393,6 +1422,7 @@ final class Gateway {
             syncsRead = readSync
             syncsPins = pinSync
             syncsDone = doneSync
+            tidies = tidy
             takesReports = reports
             hasQuestions = questions
             hasOfferedReports = false
@@ -1401,6 +1431,8 @@ final class Gateway {
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
+        case .autoDone(let days):
+            autoDoneDays = days
         case .sessions(let sessions):
             let watched = sessionOnScreen.map { (session: $0, wasUnread: hasUnread($0)) }
             self.sessions = sessions

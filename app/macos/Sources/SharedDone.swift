@@ -26,11 +26,14 @@ final class DoneShare {
         let sessions: [String: Mark]
         /// Sessions whose work needs the user now.
         let needingAction: [String]
+        /// Why the change of a session isn't finished (`SidebarRowFacts.openWork`).
+        let openWork: [String: String]
         let mobileApplied: Double
 
         enum CodingKeys: String, CodingKey {
             case updated, sessions
             case needingAction = "needing_action"
+            case openWork = "open_work"
             case afterDays = "after_days"
             case mobileApplied = "mobile_applied"
         }
@@ -44,6 +47,9 @@ final class DoneShare {
         let turns: Int
     }
 
+    /// A phone's choice about auto-done comes under this name, which no session has.
+    static let autoDone = "*"
+
     private static let appliedKey = "PCodeWorkspaceMobileDoneApplied"
 
     private let defaults: UserDefaults
@@ -52,6 +58,7 @@ final class DoneShare {
     private let watcher: MobileFileWatcher
     private var isSharing = false
     private var needingAction: Set<String> = []
+    private var openWork: [String: String] = [:]
     fileprivate var warnings: AnyCancellable?
     /// Highest `updated` of the phone choices already applied here.
     private(set) var applied: Double {
@@ -91,9 +98,11 @@ final class DoneShare {
         write(marks, afterDays: afterDays)
     }
 
-    func setNeedingAction(_ ids: Set<String>, marks: [String: DoneMark], afterDays: Int) {
-        guard ids != needingAction else { return }
-        needingAction = ids
+    func setWork(
+        needingAction ids: Set<String>, open: [String: String], marks: [String: DoneMark], afterDays: Int
+    ) {
+        guard ids != needingAction || open != openWork else { return }
+        (needingAction, openWork) = (ids, open)
         write(marks, afterDays: afterDays)
     }
 
@@ -107,6 +116,7 @@ final class DoneShare {
                     needsAction: $0.needsAction)
             },
             needingAction: needingAction.sorted(),
+            openWork: openWork,
             mobileApplied: applied)
         do {
             try FileManager.default.createDirectory(
@@ -134,14 +144,16 @@ extension Workspace {
         history.doneShare?.watch { [weak self] in self?.applyMobileDone() }
     }
 
-    /// Tell phones which sessions have work that needs the user: that keeps them out of Done.
+    /// Note, also for phones, which sessions have work that needs the user or isn't finished:
+    /// that keeps them out of Done.
     func shareWorkNeedingAction() {
         let history = resources.sessionHistory
-        guard let share = history.doneShare else { return }
         let facts = rowFacts
-        share.setNeedingAction(
-            Set(reviewItems.keys.filter(facts.workNeedsAction)), marks: history.doneMarks,
-            afterDays: history.doneAfterDays)
+        let open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.openWork(id).map { (id, $0) } })
+        history.openWork = Set(open.keys)
+        history.doneShare?.setWork(
+            needingAction: Set(reviewItems.keys.filter(facts.workNeedsAction)), open: open,
+            marks: history.doneMarks, afterDays: history.doneAfterDays)
     }
 
     /// Mark done, or put back in To Do, what phones chose (`mobile-done.json`).
@@ -155,6 +167,10 @@ extension Workspace {
         var decided: [String: Bool] = [:], needingAction: Set<String> = [], needsReload = false
         for choice in pending {
             let id = choice.session
+            if id == DoneShare.autoDone {
+                history.setAutoDone(choice.done)
+                continue
+            }
             let disk = SessionInfo.diskReadState(sessionID: id)
             let row = row(forSessionID: id)
             guard disk?.archived != true, disk != nil || row != nil else { continue }

@@ -262,6 +262,28 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(header.waitForExistence(timeout: 5))
     }
 
+    /// Needs a session in To Do that has been quiet for days, and another that is held back.
+    /// Leaves the first in Done, and auto-done on.
+    func testTidyingUp() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let tidy = app.buttons["tidy up"], finish = app.buttons["finish tidying"]
+        XCTAssertTrue(tidy.waitForExistence(timeout: 20))
+        attach("tidy up offered")
+        tidy.tap()
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        attach("tidy up sheet")
+        let automatic = app.switches["tidy automatically"]
+        if !automatic.isHittable { app.swipeUp() }
+        automatic.switches.firstMatch.tap()
+        attach("tidy up automatically")
+        finish.tap()
+        XCTAssertTrue(tidy.waitForNonExistence(timeout: 10))
+        attach("tidied up")
+        app.buttons["sidebar-more"].tap()
+        attach("auto done in the menu")
+    }
+
     /// Needs a first session with an answer in it, and a long one to be worth much: focus
     /// changes froze the app only under a conversation of several screens.
     func testForkingWhileTypingOpensTheFork() {

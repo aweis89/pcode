@@ -1380,6 +1380,7 @@ final class Workspace: ObservableObject {
         shareUnreadOnceKnown()
         sharePinnedOnceLoaded()
         resources.sessionHistory.keepQuietDone()
+        resources.sessionHistory.findQuestions()
         shareDoneOnceLoaded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
@@ -3793,6 +3794,7 @@ final class Workspace: ObservableObject {
             activityTracker: history.activityTracker,
             doneMarks: history.doneMarks,
             doneAfterDays: history.doneAfterDays,
+            asking: history.asking,
             dismissedWarnings: resources.readState.dismissedWarnings,
             savedForks: history.savedForks,
             starredIDs: history.starredSessionIDs)
@@ -4614,7 +4616,8 @@ extension Workspace {
         /// The session list observes this, and other views the whole workspace, so a store's
         /// change reaches them through here.
         init() {
-            readState.sessionRead = { [attention] id in
+            readState.sessionRead = { [attention, sessionHistory] id in
+                sessionHistory.noteRead(id)
                 attention.resolveAlerts(sessionID: id, kinds: ["failed", "completed"])
             }
             for change in [

@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pcode import session_changes
+from pcode.closing_question import session_ends_asking
 from pcode.host_protocol import HostEntry, list_hosts, list_stopped
 from pcode.notifications import (
     ATTENTION_KINDS,
@@ -43,6 +44,8 @@ FAILURE_SECONDS = 3 * 86400.0
 # Days without activity after which a session counts as done where Pcode.app never said
 # which are, so that a phone doesn't list years of them.
 QUIET_DAYS = 3
+# What a phone chose for auto-done is kept with its done marks, under a name no session has.
+AUTO_DONE = "*"
 # Cap saved phone choices so the shared files stay small.
 _PHONE_CHOICE_LIMIT = 1000
 
@@ -164,6 +167,11 @@ class _Unread:
         except OSError, ValueError, KeyError, TypeError:
             return cls(mobile=mobile)  # The app never ran here, or is older than this.
 
+    def read_at(self, session: str) -> float:
+        """When a phone last read it, 0 if none did."""
+        mark = self.mobile.get(session)
+        return mark.updated if mark is not None and not mark.value else 0.0
+
     def has(self, entry: HostEntry | None, session: str, turns: int | None = None) -> bool:
         """Whether `session` is unread, given its host and saved turn count. Unabsorbed phone
         changes override Pcode.app until the app writes `mobile_applied` past them, unless a
@@ -231,11 +239,23 @@ class _Done:
     after_days: int = QUIET_DAYS
     # Sessions whose work needs the user, such as a pull request with failed checks.
     needing_action: frozenset[str] = frozenset()
+    # Why the work of a session isn't finished, such as an open pull request.
+    open_work: dict[str, str] = field(default_factory=dict)
+    # When a phone turned auto-done off, until the app has it. What was done by then stays so,
+    # as in the app (`HistoryStore.keepQuietDone`).
+    turned_off: float | None = None
+
+    @property
+    def auto_days(self) -> int:
+        """After how many quiet days sessions are done by themselves now, 0 for never."""
+        return 0 if self.turned_off is not None else self.after_days
 
     @classmethod
     def load(cls) -> _Done:
         marks, after_days, applied = {}, QUIET_DAYS, 0.0
         needing_action: frozenset[str] = frozenset()
+        open_work: dict[str, str] = {}
+        turned_off = None
         try:
             saved = json.loads((session_root().parent / "app-done.json").read_text())
             marks = {
@@ -250,17 +270,33 @@ class _Done:
             }
             after_days = int(saved["after_days"])
             needing_action = frozenset(saved.get("needing_action") or ())
+            open_work = dict(saved.get("open_work") or {})
             applied = float(saved.get("mobile_applied") or 0.0)
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             pass  # The app never ran here, or is older than this.
         for session, choice in _phone_done.load().items():
-            if choice.updated > applied:
+            if choice.updated <= applied:
+                continue
+            if session != AUTO_DONE:
                 marks[session] = _DoneMark(choice.value, choice.turns, choice.updated)
-        return cls(marks, after_days, needing_action)
+            elif choice.value:
+                after_days = after_days or QUIET_DAYS
+            elif after_days:
+                turned_off = choice.updated
+        return cls(marks, after_days, needing_action, open_work, turned_off)
 
-    def has(self, session: str, turns: int, *, updated: float, failed: bool, in_use: bool) -> bool:
+    def is_quiet(self, session: str, used: float, days: int, now: float) -> bool:
+        """Whether it went `days` without use: a turn, a mark, or its reply being read."""
+        mark = self.marks.get(session)
+        return now - max(mark.at if mark else 0.0, used) > days * 86400
+
+    def has(
+        self, session: str, turns: int, *,
+        updated: float, used: float, failed: bool, in_use: bool, held: Callable[[], bool],
+    ) -> bool:  # fmt: skip
         """`SessionDone.isDone` in Pcode.app, for a session with no turn under way. `in_use` ones
-        (pinned, waiting on the user, with a command running) are done only by hand."""
+        (pinned, waiting on the user, with a command running) are done only by hand, and `held`
+        ones may still need the user, so going quiet doesn't make them done."""
         mark = self.marks.get(session)
         marked = mark is not None and mark.done and turns <= mark.turns
         # A turn that fails is not counted, so only the time tells that it came after the mark.
@@ -273,8 +309,12 @@ class _Done:
             return True
         if in_use or needs_action:
             return False
-        last = max(mark.at if mark else 0.0, updated)
-        return marked or (self.after_days > 0 and time.time() - last > self.after_days * 86400)
+        now = time.time() if self.turned_off is None else self.turned_off
+        return marked or (
+            self.after_days > 0
+            and self.is_quiet(session, used, self.after_days, now)
+            and not held()
+        )
 
 
 class SessionIndex:
@@ -286,6 +326,9 @@ class SessionIndex:
         self._prompts: dict[str, str] = {}
         self._branches: dict[str, tuple[int, str]] = {}
         self._attentions: dict[str, tuple[tuple[int, int, int], SessionNotification | None]] = {}
+        # Whether a session's last message asks the user something, by when it was last saved.
+        self._asking: dict[str, tuple[str, bool]] = {}
+        self.auto_days = 0
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
 
@@ -323,6 +366,7 @@ class SessionIndex:
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
             unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
+            self.auto_days = done.auto_days
             idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
             rows = [
@@ -332,6 +376,7 @@ class SessionIndex:
                     unread.has(host, host.session_id, info.turns if info is not None else None),
                     pinned.has(host.session_id),
                     done,
+                    unread.read_at(host.session_id),
                 )
                 for host in hosts
             ]
@@ -350,7 +395,7 @@ class SessionIndex:
                 is_pinned = pinned.has(info.id)
                 listed = number < SESSION_LIMIT or unseen or is_pinned
                 if listed or number < SESSION_LIMIT + TODO_LIMIT:
-                    row = self._row(None, info, unseen, is_pinned, done)
+                    row = self._row(None, info, unseen, is_pinned, done, unread.read_at(info.id))
                     if listed or row.get("done") is False:
                         rows.append(row)
         return sorted(rows, key=_place)
@@ -392,6 +437,18 @@ class SessionIndex:
             if done:
                 _phone_unread.record(False, turns)
         return any(found.session for found, _ in named)
+
+    def set_auto_done(self, on: bool) -> bool:
+        """Record that a phone turned auto-done on or off."""
+        _phone_done.record(on, {AUTO_DONE: 0})
+        return True
+
+    def _asks(self, info: SessionInfo) -> bool:
+        known = self._asking.get(info.id)
+        if known is None or known[0] != info.updated:
+            known = info.updated, session_ends_asking(session_root() / info.id)
+            self._asking[info.id] = known
+        return known[1]
 
     def question(self, identity: str) -> dict | None:
         """The open `ask_user` question waiting on `identity`, or None."""
@@ -478,6 +535,7 @@ class SessionIndex:
         unseen: bool,
         pinned: bool = False,
         done: _Done | None = None,
+        read_at: float = 0.0,
     ) -> dict:
         updated = host.updated if host else _timestamp(info.updated)
         status = info.status if info else "new"
@@ -527,13 +585,28 @@ class SessionIndex:
         # Left out while a turn runs or waits on the user, when it can't be decided, and for
         # a session not saved yet.
         if done and session and not working and not (host and host.waiting_for_user):
+            saved = _timestamp(info.updated) if info else host.updated
+            used, in_use = max(saved, read_at), pinned or group in (NEEDS, RUNNING)
             row["done"] = done.has(
                 session,
                 info.turns if info else host.turns,
-                updated=_timestamp(info.updated) if info else host.updated,
+                updated=saved,
+                used=used,
                 failed=failed,
-                in_use=pinned or group in (NEEDS, RUNNING),
+                in_use=in_use,
+                held=lambda: unseen or session in done.open_work or bool(info and self._asks(info)),
             )
+            days = done.auto_days or QUIET_DAYS
+            if (
+                not (row["done"] or in_use or failed)
+                and done.is_quiet(session, used, days, time.time())
+            ):  # fmt: skip
+                # For Tidy Up. The phone knows by itself what is unread.
+                row["quiet"] = True
+                if reason := done.open_work.get(session):
+                    row["held"] = reason
+                elif info and self._asks(info):
+                    row["held"] = "Ended with a question"
         if forked_from:
             row["forked_from"] = forked_from
         if group == RUNNING:

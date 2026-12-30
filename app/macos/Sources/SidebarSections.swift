@@ -269,6 +269,10 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                         SidebarHistoryButton(title: "Show more (\(count - visible.count) remaining)", action: more)
                             .quickJump(in: workspace, more: "Show more", reveal: more)
                     }
+                    if section.kind == .todo {
+                        let tidyUp = list.tidyUp(section.entries.map(\.row), now: now)
+                        if !tidyUp.free.isEmpty { TidyUpRow(tidyUp: tidyUp) { list.tidyingUp = tidyUp } }
+                    }
                     if section.kind.pagesHistory && pagesHistory {
                         if visible.count < count {
                             SidebarHistoryButton(

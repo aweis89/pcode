@@ -15,6 +15,7 @@ struct SidebarRowFacts {
     var activityTracker = SidebarActivityTracker()
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
+    var asking: Set<String> = []
     var dismissedWarnings: [String: String] = [:]
     var savedForks = SavedForks()
     var starredIDs: Set<String> = []
@@ -254,8 +255,25 @@ struct SidebarRowFacts {
         return SessionDone.isDone(
             mark: doneMarks[id], turns: historyByID[id]?.turns ?? row.sessionTurns ?? 0,
             activity: activity, runningCommands: runningCommands(for: row),
-            isPinned: isPinned, needsAction: workNeedsAction(id),
+            isPinned: isPinned, needsAction: workNeedsAction(id), isHeld: hold(for: row) != nil,
             lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
+    }
+
+    /// Why a quiet session may still need the user, which keeps it from being done by itself.
+    func hold(for row: SidebarRow) -> String? {
+        guard let id = row.sessionID else { return nil }
+        if isUnread(row) { return "You haven't read the reply" }
+        return openWork(id) ?? (asking.contains(id) ? "Ended with a question" : nil)
+    }
+
+    /// Why the session's change isn't finished, or nil. A pull request counts until it is merged
+    /// or closed, also where opening one is all the project asks for.
+    func openWork(_ id: String) -> String? {
+        guard let work = reviewItems[id]?.snapshot else { return nil }
+        if work.status.pendingVerification || workNeedsAction(id) {
+            return work.reason.isEmpty ? work.status.label : work.reason
+        }
+        return work.prState == "OPEN" ? "Pull request is open" : nil
     }
 
     /// Whether `row` counts as done once idle: marked, or unused for the quiet period.

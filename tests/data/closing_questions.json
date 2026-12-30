@@ -1,0 +1,12 @@
+[
+  {"text": "All done. Want me to open a pull request?", "asks": true},
+  {"text": "Two ways to go.\n\n**Which one do you prefer?**", "asks": true},
+  {"text": "Which queue should I use?\n\n1. Redis\n2. Postgres", "asks": true},
+  {"text": "Should I merge it? CI is green either way.", "asks": true},
+  {"text": "Why was it slow? The index was missing.\n\nI added it and the tests pass.", "asks": false},
+  {"text": "Open `/items?` to see it.", "asks": false},
+  {"text": "See https://example.com/?page=2 for the rest.", "asks": false},
+  {"text": "Fixed:\n\n```swift\nlet name: String? = nil\n```", "asks": false},
+  {"text": "Changed:\n\n- the index\n- the query", "asks": false},
+  {"text": "", "asks": false}
+]
