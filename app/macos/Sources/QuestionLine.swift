@@ -169,8 +169,9 @@ struct SessionQuestionCard: View {
     let dismiss: () -> Void
     /// True while this card is hiding the composer editor below it.
     var hidesEditor = false
-    /// Reports `(event.id, isExpanded)` so rapid question replacements never race `onDisappear`.
-    var onExpandedChange: (String, Bool) -> Void = { _, _ in }
+    /// True when the editor already holds a draft/edit/quote/popover so a newly arriving
+    /// question should fold instead of taking the editor away.
+    var keepsEditor = false
     @ObservedObject var draft: QuestionDraft
     @ObservedObject var watcher: NotificationWatcher
     @ObservedObject private var hotkeys = GlobalHotkeys.shared
@@ -178,6 +179,7 @@ struct SessionQuestionCard: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.colorScheme) private var colorScheme
     @State private var keys = QuestionKeyCatcher.Handle()
+    @State private var focusRegistrationID = UUID()
     @State private var held = false
     @State private var typing = false
 
@@ -222,37 +224,42 @@ struct SessionQuestionCard: View {
         .onChange(of: viewed, initial: true) { _, viewed in
             if viewed {
                 QuestionShortcut.shared.claim(event.id, toggle: toggle)
+                if hidesEditor, !draft.folded {
+                    claimAbandonedKeyboard { keys.focus() }
+                }
             } else {
                 QuestionShortcut.shared.release(event.id)
             }
         }
-        .onChange(of: !draft.folded, initial: true) { _, expanded in
-            onExpandedChange(event.id, expanded)
-            if expanded, viewed, hidesEditor {
+        .onChange(of: hidesEditor, initial: true) { _, hidden in
+            syncQuestionFocusRegistration(hidden: hidden)
+            if hidden, !draft.folded {
                 claimAbandonedKeyboard { keys.focus() }
             }
         }
-        .onChange(of: hidesEditor) { _, hidden in
-            if hidden, !draft.folded, viewed {
+        .onChange(of: !draft.folded, initial: true) { _, expanded in
+            if expanded, keepsEditor {
+                draft.folded = true
+                return
+            }
+            syncQuestionFocusRegistration(hidden: hidesEditor && expanded)
+            if expanded, hidesEditor {
                 claimAbandonedKeyboard { keys.focus() }
             }
         }
         .onDisappear {
-            onExpandedChange(event.id, false)
+            composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
             QuestionShortcut.shared.release(event.id)
-            // Answered, or gone some other way: the next thing typed is a message.
-            if held || typing {
-                composer.focus()
-            } else {
-                let window = keys.view?.window ?? composer.textView?.window
-                whenNothingHasTheKeyboard(in: window) { composer.focus() }
-            }
+            // Answered or dismissed in this pane: once the hidden editor remounts in the same
+            // window and nothing else took focus, hand the keyboard back to it.
+            let window = keys.view?.window ?? keys.lastWindow ?? composer.textView?.window
+            whenNothingHasTheKeyboard(in: window, requireComposerWindow: true) { composer.focus() }
         }
         .onChange(of: draft.step) {
             // The field that was typed in went with its question.
             typing = false
-            let window = keys.view?.window ?? composer.textView?.window
-            whenNothingHasTheKeyboard(in: window) { keys.focus() }
+            let window = keys.view?.window ?? keys.lastWindow ?? composer.textView?.window
+            whenNothingHasTheKeyboard(in: window, requireComposerWindow: false) { keys.focus() }
         }
     }
 
@@ -300,7 +307,9 @@ struct SessionQuestionCard: View {
                 .accessibilityHint("Folds to one line and shows the editor")
             }
             Button {
-                if held || typing { composer.focus() }
+                let hadKeyboard = held || typing
+                composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
+                if hadKeyboard { composer.focus() }
                 dismiss()
             } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
@@ -343,16 +352,28 @@ struct SessionQuestionCard: View {
 
     private func fold() {
         let hadKeyboard = held || typing || hidesEditor
+        composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
         draft.folded = true
         typing = false
         if hadKeyboard { composer.focus() }
+    }
+
+    private func syncQuestionFocusRegistration(hidden: Bool) {
+        guard hidden, !draft.folded else {
+            composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
+            return
+        }
+        composer.questionCover.setFocus(id: focusRegistrationID, view: keys.view) { [keys] in
+            guard let view = keys.view, let window = view.window else { return false }
+            return window.makeFirstResponder(view)
+        }
     }
 
     /// Take the keyboard after the hidden editor drops it, without stealing from another control.
     private func claimAbandonedKeyboard(_ focus: @escaping @MainActor () -> Void) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                guard let window = keys.view?.window, window.isKeyWindow else { return }
+                guard let window = keys.view?.window ?? keys.lastWindow, window.isKeyWindow else { return }
                 if window.firstResponder === window || window.firstResponder === composer.textView {
                     focus()
                 }
@@ -361,10 +382,16 @@ struct SessionQuestionCard: View {
     }
 
     /// AppKit gives the keyboard to the window itself once the view that had it is gone.
-    private func whenNothingHasTheKeyboard(in window: NSWindow?, _ focus: @escaping @MainActor () -> Void) {
+    private func whenNothingHasTheKeyboard(
+        in window: NSWindow?,
+        requireComposerWindow: Bool,
+        _ focus: @escaping @MainActor () -> Void
+    ) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let window, window.firstResponder === window { focus() }
+                guard let window, window.firstResponder === window else { return }
+                if requireComposerWindow, composer.textView?.window !== window { return }
+                focus()
             }
         }
     }
@@ -386,6 +413,7 @@ struct QuestionKeyCatcher: NSViewRepresentable {
     @MainActor @Observable
     final class Handle {
         @ObservationIgnored fileprivate weak var view: Catcher?
+        @ObservationIgnored fileprivate weak var lastWindow: NSWindow?
         /// Bumped to move the cursor to the card's own text field.
         var typeRequests = 0
 
@@ -395,10 +423,16 @@ struct QuestionKeyCatcher: NSViewRepresentable {
     final class Catcher: NSView {
         var focusChanged: (Bool) -> Void = { _ in }
         var key: (NSEvent) -> Bool = { _ in false }
+        var windowChanged: (NSWindow?) -> Void = { _ in }
 
         override var acceptsFirstResponder: Bool { true }
         /// Only the shortcut and a click on the card put the keyboard here.
         override var canBecomeKeyView: Bool { false }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { windowChanged(window) }
+        }
 
         override func becomeFirstResponder() -> Bool {
             focusChanged(true)
@@ -422,11 +456,14 @@ struct QuestionKeyCatcher: NSViewRepresentable {
     func makeNSView(context: Context) -> Catcher {
         let view = Catcher()
         handle.view = view
+        view.windowChanged = { [handle] window in handle.lastWindow = window }
         return view
     }
 
     func updateNSView(_ view: Catcher, context: Context) {
         view.key = key
         view.focusChanged = { focused = $0 }
+        view.windowChanged = { [handle] window in handle.lastWindow = window }
+        if let window = view.window { handle.lastWindow = window }
     }
 }

@@ -576,6 +576,88 @@ private struct QuestionOptionRow: View {
     }
 }
 
+/// Keyed registry on `ComposerSession` tracking active unfolded question cards so overlapping
+/// Peek and column views never clobber each other's focus routing or popover revealers.
+final class QuestionCoverRegistry {
+    private struct WeakView { weak var view: NSView? }
+    private var revealers: [UUID: () -> Bool] = [:]
+    private var focusHandlers: [UUID: () -> Bool] = [:]
+    private var keyViews: [UUID: WeakView] = [:]
+
+    func setRevealer(id: UUID, _ reveal: (() -> Bool)?) {
+        if let reveal { revealers[id] = reveal } else { revealers.removeValue(forKey: id) }
+    }
+
+    func setFocus(id: UUID, view: NSView?, focus: (() -> Bool)?) {
+        if let focus {
+            focusHandlers[id] = focus
+            keyViews[id] = WeakView(view: view)
+        } else {
+            focusHandlers.removeValue(forKey: id)
+            keyViews.removeValue(forKey: id)
+        }
+    }
+
+    func focusIfActive() -> Bool {
+        focusHandlers.values.contains { $0() }
+    }
+
+    func revealIfHidden() -> Bool {
+        revealers.values.contains { $0() }
+    }
+
+    func owns(_ view: NSView) -> Bool {
+        keyViews.values.contains { box in
+            guard let target = box.view else { return false }
+            return view === target || view.isDescendant(of: target)
+        }
+    }
+}
+
+/// Observes only `attentionStore`, `pane.sessionID`, and the active `QuestionDraft.folded`
+/// around the lower composer tray (never the transcript above it), so the editor hides on
+/// frame 1 with zero flash or transcript bounce.
+struct SessionQuestionScope<Content: View>: View {
+    let workspace: Workspace?
+    let pane: SessionPane
+    let interactive: Bool
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        if interactive, let workspace {
+            ActiveObserver(workspace: workspace, pane: pane, content: content)
+        } else {
+            content(false)
+        }
+    }
+
+    private struct ActiveObserver: View {
+        @ObservedObject private var attentionStore: SessionAttentionStore
+        @ObservedObject var pane: SessionPane
+        let content: (Bool) -> Content
+
+        init(workspace: Workspace, pane: SessionPane, content: @escaping (Bool) -> Content) {
+            attentionStore = workspace.resources.attention
+            self.pane = pane
+            self.content = content
+        }
+
+        var body: some View {
+            if let id = pane.sessionID, let event = attentionStore.event(for: id), event.kind == "question" {
+                DraftObserver(draft: attentionStore.notificationWatcher.draft(for: event), content: content)
+            } else {
+                content(false)
+            }
+        }
+    }
+
+    private struct DraftObserver: View {
+        @ObservedObject var draft: QuestionDraft
+        let content: (Bool) -> Content
+        var body: some View { content(!draft.folded) }
+    }
+}
+
 /// The question a session is waiting on, right above its composer (and replacing the editor
 /// while unfolded so the transcript and options have more room).
 struct SessionQuestionHost: View {
@@ -584,7 +666,7 @@ struct SessionQuestionHost: View {
     let maxHeight: CGFloat
     let verticalPadding: CGFloat
     let hidesEditor: Bool
-    let onExpandedChange: (String, Bool) -> Void
+    let keepsEditor: Bool
 
     init(
         workspace: Workspace,
@@ -592,14 +674,14 @@ struct SessionQuestionHost: View {
         maxHeight: CGFloat,
         verticalPadding: CGFloat = 0,
         hidesEditor: Bool = false,
-        onExpandedChange: @escaping (String, Bool) -> Void = { _, _ in }
+        keepsEditor: Bool = false
     ) {
         attentionStore = workspace.resources.attention
         self.pane = pane
         self.maxHeight = maxHeight
         self.verticalPadding = verticalPadding
         self.hidesEditor = hidesEditor
-        self.onExpandedChange = onExpandedChange
+        self.keepsEditor = keepsEditor
     }
 
     /// Whether an expanded question should hide the composer editor to make room.
@@ -614,12 +696,16 @@ struct SessionQuestionHost: View {
     }
 
     /// Fold any open question in `pane` so the composer editor comes back cleanly.
-    @MainActor
-    static func foldActiveQuestion(in workspace: Workspace?, pane: SessionPane) {
+    /// Returns true only when an active unfolded question was folded.
+    @MainActor @discardableResult
+    static func foldActiveQuestion(in workspace: Workspace?, pane: SessionPane) -> Bool {
         guard let workspace, let id = pane.sessionID,
               let event = workspace.resources.attention.event(for: id),
-              event.kind == "question" else { return }
-        workspace.resources.attention.notificationWatcher.draft(for: event).folded = true
+              event.kind == "question" else { return false }
+        let draft = workspace.resources.attention.notificationWatcher.draft(for: event)
+        guard !draft.folded else { return false }
+        draft.folded = true
+        return true
     }
 
     var body: some View {
@@ -629,7 +715,7 @@ struct SessionQuestionHost: View {
                 event: event, maxHeight: maxHeight, composer: pane.composer,
                 dismiss: { attentionStore.dismiss(event.sessionID) },
                 hidesEditor: hidesEditor,
-                onExpandedChange: onExpandedChange,
+                keepsEditor: keepsEditor,
                 draft: watcher.draft(for: event), watcher: watcher)
                 .id(event.id).padding(.vertical, verticalPadding)
         }
