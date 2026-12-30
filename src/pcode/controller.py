@@ -81,7 +81,14 @@ from pcode.preferences import (
 from pcode.prompt_source import normalize_source, source_kind
 from pcode.queue_holds import Hold, HoldKind, QueueHolds
 from pcode.rpc import transportable
-from pcode.running_turn import RESENT_MODES, RunningTurn, Stop, Turns, interrupted_turn
+from pcode.running_turn import (
+    RESENT_MODES,
+    RunningTurn,
+    Stop,
+    Turns,
+    cancelled_turn,
+    interrupted_turn,
+)
 from pcode.runtime import CommandOutput, JobFinished, RunStatus, TextDelta, ToolSummary
 from pcode.session_effort import SessionEffort
 from pcode.session_model import SessionModel
@@ -629,6 +636,7 @@ class SessionController:
         self.queue = MessageQueue(activity, self.holds)
         self.turns = Turns()
         # After a stop, a job that finishes starts no turn until the user's next message.
+        # `cancelled_turn` says so too, once the turn is journaled, and outlives this process.
         self.job_wakes_held = False
         # For `_check_stalled_queue`: the running `consume`, and since when
         # messages have waited with nothing working.
@@ -1639,8 +1647,10 @@ class SessionController:
         because nothing else is going to deliver it.
         """
         registry = getattr(self.runtime, "jobs", None)
+        if registry is None or not self.model:
+            return None
         # Held ones stay unannounced, so the next turn's first request tells the model.
-        if registry is None or not self.model or self.job_wakes_held:
+        if self.job_wakes_held or cancelled_turn(self.runtime):
             return None
         wakeable = [
             job
@@ -1764,7 +1774,6 @@ class SessionController:
         # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
         self.turns.ask_to_stop(Stop.CTRL_C)
         self.turns.to_continue = False  # A turn stopped for a move stays stopped.
-        self.job_wakes_held = True
         self.clear_queue()
         APP_CONTROL.settle()
         self.mcp_servers.drop_waiting_defaults()
@@ -1776,6 +1785,11 @@ class SessionController:
         active = self.foreground_tasks()
         # A turn yet to start has no task: `_run_message` looks before it does.
         starting = self.turns.starting
+        # Aimed at the model, or at nothing: its turn may have ended just before.
+        # One aimed at a `!command` or a compaction says nothing about its jobs.
+        turn = self.turns.current
+        if turn.message.mode != "shell" if turn is not None else not active:
+            self.job_wakes_held = True
         # A sign-in waiting beside a turn is not what Ctrl+C aims at: it
         # carries on, and goes with the next Ctrl+C once nothing else runs.
         if not (active or starting):

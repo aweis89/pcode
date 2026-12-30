@@ -149,15 +149,25 @@ class Turns:
         await self._compacted.wait()
 
 
+def _last_turn_status(runtime) -> str:
+    """How the conversation's last turn ended; "" when its last node is no turn."""
+    tree = getattr(runtime, "tree", None)
+    nodes = getattr(tree, "nodes", None)
+    if not isinstance(nodes, dict) or not tree.active:
+        return ""
+    node = nodes.get(tree.active)
+    return node.status if node is not None and node.kind == "turn" else ""
+
+
 def interrupted_turn(runtime, *, failed: bool = False) -> bool:
     """Whether the conversation's last turn stopped short of completing (cancelled, or cut off).
 
     `failed` counts one that failed too.
     """
-    tree = getattr(runtime, "tree", None)
-    nodes = getattr(tree, "nodes", None)
-    if not isinstance(nodes, dict) or not tree.active:
-        return False
-    node = nodes.get(tree.active)
     statuses = ("cancelled", "interrupted", *(["failed"] if failed else []))
-    return node is not None and node.kind == "turn" and node.status in statuses
+    return _last_turn_status(runtime) in statuses
+
+
+def cancelled_turn(runtime) -> bool:
+    """Whether the conversation's last turn was stopped, here or in an earlier process."""
+    return _last_turn_status(runtime) == "cancelled"

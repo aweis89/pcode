@@ -1863,7 +1863,7 @@ async def test_a_job_finishing_after_a_stop_waits_for_the_next_message(tmp_path)
         await stage.rest()
         assert stage.said == ["first"]
         # A `!command` is not a word to the model, so it stays stopped.
-        stage.send("true", "shell")
+        stage.send(shell("pass"), "shell")
         await stage.rest()
         await poll_jobs(stage.controller)
         await stage.rest()
@@ -1875,6 +1875,34 @@ async def test_a_job_finishing_after_a_stop_waits_for_the_next_message(tmp_path)
         await stage.rest()
         assert stage.said[:2] == ["first", "second"]
         assert len(stage.said) == 3 and "[j1]" in stage.said[2]
+
+
+@pytest.mark.parametrize("status, woken", [("cancelled", False), ("completed", True)])
+@scenario
+async def test_a_turn_stopped_in_an_earlier_process_still_holds_job_wake_ups(
+    tmp_path, status, woken
+):
+    async with staged() as stage:
+        # As a restarted host finds the conversation, with the job taken back.
+        node = SimpleNamespace(kind="turn", status=status)
+        stage.model.tree = SimpleNamespace(active="t1", nodes={"t1": node})
+        await finished_job(stage, tmp_path)
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert bool(stage.said) is woken
+
+
+@scenario
+async def test_stopping_a_shell_command_leaves_job_wake_ups_on(tmp_path):
+    async with staged() as stage:
+        stage.send(shell("import time; print('up', flush=True); time.sleep(600)"), "shell")
+        await stage.until(lambda: stage.view.shown("turn_event"), "printed")
+        stage.ctrl_c()
+        await stage.rest()
+        job = await finished_job(stage, tmp_path)
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert len(stage.said) == 1 and job in stage.said[0]
 
 
 @scenario
