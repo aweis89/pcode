@@ -246,6 +246,8 @@ private struct FoldedQuestionButton: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
+            // Pressed, it goes from under the pointer without a hover ending.
+            .onDisappear { hovering = false }
             .help("Open the question: \(question)")
             .accessibilityLabel("Open the question")
             .accessibilityValue(question)
