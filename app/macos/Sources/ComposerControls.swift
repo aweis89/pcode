@@ -378,29 +378,32 @@ struct AdaptiveActionRowLayout: Layout {
 /// tall as it is.
 struct ApprovalCard: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.colorScheme) private var colorScheme
     let approval: PendingApproval
     let choose: (PendingApproval.Choice) -> Void
 
     @State private var codeOverflows = false
 
     private var foreground: Color { surfaceColors.foreground }
+    private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+    private var codeShape: RoundedRectangle { RoundedRectangle(cornerRadius: 10, style: .continuous) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.orange)
-                .frame(width: 18)
-                .padding(.top, 2)
+            Circle()
+                .fill(Color.pcodeAttention)
+                .frame(width: 7, height: 7)
+                .padding(.top, 6)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 9) {
                 header
 
                 if !approval.message.isEmpty {
                     FittedScroll(maxHeight: 120) {
                         Text(verbatim: approval.message)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
+                            .lineSpacing(1.5)
                             .foregroundStyle(foreground.opacity(0.78))
                     }
                 }
@@ -411,34 +414,33 @@ struct ApprovalCard: View {
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(foreground.opacity(0.92))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(0.06)))
+                        codeShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035)))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                        codeShape.strokeBorder(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.20 : 0.16), lineWidth: 1))
                     // Anything past the fold runs too: say so, so padding can't hide it.
                     if codeOverflows {
                         Label("Scroll to read the whole command before allowing it.", systemImage: "arrow.down.circle")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.pcodeAttention)
                     }
                 }
 
                 footer
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            cardShape
                 .fill(surfaceColors.background)
-                .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
+                .overlay(cardShape.fill(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.075 : 0.04)))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 12, x: 0, y: 3))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+            cardShape
+                .strokeBorder(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(approval.title)
     }
@@ -447,12 +449,12 @@ struct ApprovalCard: View {
         AdaptiveActionRowLayout(horizontalSpacing: 12, verticalSpacing: 8, minLeadingWidth: 160) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(approval.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(foreground.opacity(0.95))
                     .fixedSize(horizontal: false, vertical: true)
                 if let server = approval.mcpServer {
                     Text(verbatim: "From \(server)")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(foreground.opacity(0.6))
                         .lineLimit(2)
                         .truncationMode(.middle)
@@ -460,21 +462,15 @@ struct ApprovalCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            ChipFlowLayout(spacing: 8) {
+            ChipFlowLayout(spacing: 6) {
                 if approval.mcpServer != nil {
-                    Button("Cancel") { choose(.cancel) }
-                        .buttonStyle(.bordered)
-                        .fixedSize()
+                    NoticeActionButton(title: "Cancel") { choose(.cancel) }
                 }
-                Button(approval.denyLabel) { choose(.decline) }
-                    .buttonStyle(.bordered)
-                    .fixedSize()
-                Button(approval.allowLabel) { choose(.accept) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .fixedSize()
+                NoticeActionButton(title: approval.denyLabel) { choose(.decline) }
+                NoticeActionButton(title: approval.allowLabel, prominent: true, tint: .pcodeAttention) {
+                    choose(.accept)
+                }
             }
-            .controlSize(.small)
         }
     }
 

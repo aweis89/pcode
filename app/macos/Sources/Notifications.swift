@@ -141,11 +141,19 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         }
     }
 
+    /// Warm ochre that stays legible on light paper canvases (unlike system `.yellow`)
+    /// while remaining distinct from orange attention and red error marks.
+    private static let incompleteColor = Color(nsColor: NSColor(name: "pcode.incomplete") { appearance in
+        appearance.isDark
+            ? NSColor(srgbRed: 0.89, green: 0.72, blue: 0.26, alpha: 1)
+            : NSColor(srgbRed: 0.58, green: 0.40, blue: 0.00, alpha: 1)
+    })
+
     static func tintColor(forKind kind: String) -> Color {
         switch kind {
         case "question", handover: return .pcodeAttention
         case "blocked": return .pcodeError
-        case "incomplete": return .yellow
+        case "incomplete": return incompleteColor
         case "info": return .accentColor
         case "failed": return .pcodeError
         case "completed": return .pcodeSuccess
@@ -962,26 +970,38 @@ struct SessionAttentionBanner: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: attention.symbolName)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(attention.tintColor)
-                    .padding(.top, 1)
+        let headline = attention.question.isEmpty ? attention.message : attention.question
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 9) {
+                Circle()
+                    .fill(attention.tintColor)
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 5.5)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(attention.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(attention.tintColor)
-                        Text(attention.question.isEmpty ? attention.message : attention.question)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    let status = Text(verbatim: attention.label)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(attention.tintColor)
+                    Group {
+                        if !headline.isEmpty {
+                            let dot = Text(" · ")
+                                .foregroundStyle(Color.secondary.opacity(0.6))
+                            let body = Text(verbatim: headline)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                            Text("\(status)\(dot)\(body)")
+                        } else {
+                            status
+                        }
                     }
+                    .font(.system(size: 13))
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
                     if !attention.question.isEmpty && attention.question != attention.message {
                         Text(attention.message)
                             .font(.system(size: 12))
+                            .lineSpacing(1.5)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -997,25 +1017,31 @@ struct SessionAttentionBanner: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss attention flag")
+                .accessibilityLabel("Dismiss attention flag")
             }
 
             if !attention.options.isEmpty {
                 OptionChipWrap(
                     options: attention.options,
                     tint: attention.tintColor,
+                    isDark: isDark,
                     onSelect: onSelectOption
                 )
-                .padding(.leading, 20)
+                .padding(.leading, 16)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(attention.tintColor.opacity(isDark ? 0.12 : 0.09))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(
+            surfaceColors.background
+                .overlay(attention.tintColor.opacity(isDark ? 0.085 : 0.05))
+        )
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(attention.tintColor.opacity(0.28))
+                .fill(attention.tintColor.opacity(isDark ? 0.24 : 0.18))
                 .frame(height: 1)
         }
+        .environment(\.colorScheme, isDark ? .dark : .light)
     }
 }
 
@@ -1076,34 +1102,66 @@ struct ChipFlowLayout: Layout {
 private struct OptionChipWrap: View {
     let options: [String]
     let tint: Color
+    let isDark: Bool
     let onSelect: (String) -> Void
 
     var body: some View {
         ChipFlowLayout(spacing: 6) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                Button {
+                ActionOptionChip(label: option, tint: tint, isDark: isDark) {
                     onSelect(option)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(option)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 10))
-                            .opacity(0.75)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(tint.opacity(0.16), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(tint.opacity(0.35), lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-                .help("Reply with \"\(option)\"")
             }
         }
+    }
+}
+
+/// Shared 8pt rounded option chip used by notification cards and session attention banners,
+/// with pressed feedback and disabled-state gating.
+struct ActionOptionChip: View {
+    let label: String
+    let tint: Color
+    let isDark: Bool
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .buttonStyle(ActionOptionChipStyle(tint: tint, isDark: isDark, hovering: hovering && isEnabled))
+        .help("Reply with “\(label)”")
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct ActionOptionChipStyle: ButtonStyle {
+    let tint: Color
+    let isDark: Bool
+    let hovering: Bool
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = hovering || configuration.isPressed
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                tint.opacity(active ? (isDark ? 0.24 : 0.16) : (isDark ? 0.14 : 0.09)),
+                in: shape
+            )
+            .overlay(
+                shape.strokeBorder(
+                    tint.opacity(active ? (isDark ? 0.42 : 0.34) : (isDark ? 0.26 : 0.20)),
+                    lineWidth: 1
+                )
+            )
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .contentShape(shape)
     }
 }
