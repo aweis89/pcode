@@ -330,7 +330,9 @@ final class WorkWatch: ObservableObject {
         }
     }
 
-    /// The session's changes: `edits` are what its edit tools reported.
+    /// The session's changes: `edits` are what its edit tools reported. `isRunning` is the
+    /// changes store's, which lasts until the turn's final record is in: without that, a file
+    /// edited last would drop out of the count and come back.
     func files(edits: [FileDiff], in directory: String, isRunning: Bool) -> [FileDiff] {
         recorded?.files(with: edits, in: directory, isRunning: isRunning) ?? edits
     }
@@ -636,7 +638,7 @@ struct WorkWatcher: View {
         let item = pane.sessionID.flatMap { resources.reviewItems[$0] }
         let review = item?.snapshot
         let changes = watch.files(
-            edits: changesStore.sessionFiles, in: pane.workDirectory, isRunning: pane.isTurnInFlight)
+            edits: changesStore.sessionFiles, in: pane.workDirectory, isRunning: changesStore.isTurnRunning)
         let mergeCheck = mergeCheck(review: review, changes: changes)
         let recordCheck = WorkWatch.RecordCheck(sessionID: pane.sessionID, isRunning: pane.isTurnInFlight)
         let prCheck = WorkWatch.PRCheck(pane: pane, workspace: workspace)

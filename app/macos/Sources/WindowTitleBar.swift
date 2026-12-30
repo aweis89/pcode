@@ -1212,7 +1212,8 @@ private struct ActiveSessionTitleContent: View {
             ) {
                 leadingCluster
                     .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
-                    .clipped()
+                    // Room for an `OutputCounter` to lift and glow.
+                    .clipShape(Rectangle().inset(by: -7))
                 Group {
                     // In a split, the row above each session names it, with its status.
                     if workspace.namesPanes {

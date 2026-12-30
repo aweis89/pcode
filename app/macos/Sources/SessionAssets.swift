@@ -120,8 +120,6 @@ struct SessionAssetsButton: View {
             if count > 0 { button(count) }
         }
         .background { OutputRiseWatcher(pane: pane, total: count, isLit: $isLit) }
-        // Another session's total is not a rise of this one's.
-        .id(pane.id)
     }
 
     private func button(_ count: Int) -> some View {

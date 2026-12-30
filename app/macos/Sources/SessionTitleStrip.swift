@@ -235,6 +235,8 @@ struct SessionColumnTitle: View {
                 changes
                 SessionAssetsButton(workspace: workspace, pane: pane)
             }
+            // The column can change session, whose totals are not a rise of the last one's.
+            .id(pane.id)
             .layoutPriority(1)
         }
         .padding(.horizontal, 8)

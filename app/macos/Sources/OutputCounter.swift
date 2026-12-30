@@ -46,39 +46,51 @@ struct OutputCounter: View {
     }
 }
 
-/// Which rises of a total are news. Opening a session loads its totals, and reconnecting to one
-/// empties and refills them; neither is.
+/// Which rises of a total are news. Opening a session loads its totals, reconnecting to one
+/// empties and refills them, and a turn starting or ending can recount them; none of those are.
 struct OutputRises {
     /// How long a session's totals may take to load once it is on screen.
     static let loading: TimeInterval = 3
+    /// A total that moves this soon into a turn was recounted, not worked on.
+    static let starting: TimeInterval = 1
     /// Totals can still catch up this long after a turn ends.
     static let settling: TimeInterval = 5
     /// Empty for less than this is a reload, for longer a new conversation.
     static let reloading: TimeInterval = 3
 
     private let openedAt: Date
-    private var total: Int
+    /// The most there has been: a total that dips and comes back brings nothing new.
+    private var highest: Int
+    private var isWorking: Bool
+    private var turnChangedAt: Date?
     private var emptiedAt: Date?
-    private var workedAt: Date?
 
-    init(total: Int, now: Date = Date()) {
+    init(total: Int, isWorking: Bool, now: Date = Date()) {
         openedAt = now
-        self.total = total
+        highest = total
+        self.isWorking = isWorking
     }
 
-    mutating func stoppedWorking(now: Date = Date()) { workedAt = now }
+    mutating func setWorking(_ isWorking: Bool, now: Date = Date()) {
+        self.isWorking = isWorking
+        turnChangedAt = now
+    }
 
     /// Take the new total, and say whether it is worth a look.
-    mutating func isNews(_ next: Int, isWorking: Bool, now: Date = Date()) -> Bool {
-        guard next > 0 else {
+    mutating func isNews(_ total: Int, now: Date = Date()) -> Bool {
+        guard total > 0 else {
             if emptiedAt == nil { emptiedAt = now }
             return false
         }
-        if let emptiedAt, now.timeIntervalSince(emptiedAt) >= Self.reloading { total = 0 }
+        if let emptiedAt, now.timeIntervalSince(emptiedAt) >= Self.reloading { highest = 0 }
         emptiedAt = nil
-        defer { total = next }
-        guard next > total, now.timeIntervalSince(openedAt) >= Self.loading else { return false }
-        return isWorking || workedAt.map { now.timeIntervalSince($0) < Self.settling } ?? false
+        guard total > highest else { return false }
+        highest = total
+        guard now.timeIntervalSince(openedAt) >= Self.loading else { return false }
+        let sinceTurnChanged = turnChangedAt.map { now.timeIntervalSince($0) }
+        return isWorking
+            ? sinceTurnChanged.map { $0 >= Self.starting } ?? true
+            : sinceTurnChanged.map { $0 < Self.settling } ?? false
     }
 }
 
@@ -98,17 +110,15 @@ struct OutputRiseWatcher: View {
         self.pane = pane
         self.total = total
         _isLit = isLit
-        _rises = State(initialValue: OutputRises(total: total))
+        _rises = State(initialValue: OutputRises(total: total, isWorking: pane.isTurnInFlight))
     }
 
     var body: some View {
         Color.clear
             .accessibilityHidden(true)
-            .onChange(of: pane.isTurnInFlight) { _, isWorking in
-                if !isWorking { rises.stoppedWorking() }
-            }
+            .onChange(of: pane.isTurnInFlight) { _, isWorking in rises.setWorking(isWorking) }
             .onChange(of: total) { _, total in
-                if rises.isNews(total, isWorking: pane.isTurnInFlight) { arrivals += 1 }
+                if rises.isNews(total) { arrivals += 1 }
             }
             // Each arrival restarts the wait, so a burst is one longer glow.
             .task(id: arrivals) {

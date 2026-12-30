@@ -5,41 +5,51 @@ import Testing
 
 /// When a total in the title bar lights up (`OutputCounter.swift`).
 struct OutputCounterTests {
-    private struct Step {
-        let at: TimeInterval
-        let total: Int
-        var isWorking = true
+    private enum Event {
+        case total(Int)
+        case working(Bool)
     }
 
-    /// Whether each step lit the total.
-    private func news(from total: Int, stoppedAt: TimeInterval? = nil, _ steps: [Step]) -> [Bool] {
+    /// Whether each new total lit up, in a session opened at 0 seconds.
+    private func news(from total: Int, isWorking: Bool = true, _ events: [(at: TimeInterval, Event)]) -> [Bool] {
         let start = Date(timeIntervalSinceReferenceDate: 0)
-        var rises = OutputRises(total: total, now: start)
-        if let stoppedAt { rises.stoppedWorking(now: start.addingTimeInterval(stoppedAt)) }
-        return steps.map { rises.isNews($0.total, isWorking: $0.isWorking, now: start.addingTimeInterval($0.at)) }
+        var rises = OutputRises(total: total, isWorking: isWorking, now: start)
+        return events.compactMap { at, event in
+            let now = start.addingTimeInterval(at)
+            switch event {
+            case .total(let total): return rises.isNews(total, now: now)
+            case .working(let isWorking):
+                rises.setWorking(isWorking, now: now)
+                return nil
+            }
+        }
     }
 
     @Test func workThatRaisesTheTotalIsNews() {
-        let steps = [
-            Step(at: 10, total: 1), Step(at: 10.2, total: 3), Step(at: 11, total: 2), Step(at: 12, total: 3),
-        ]
-        #expect(news(from: 0, steps) == [true, true, false, true])
+        #expect(news(from: 0, [(10, .total(1)), (10.2, .total(3))]) == [true, true])
+    }
+
+    @Test func aTotalThatDipsAndComesBackIsNot() {
+        #expect(news(from: 0, [(10, .total(3)), (11, .total(2)), (12, .total(3)), (13, .total(4))])
+            == [true, false, false, true])
     }
 
     @Test func openingASessionIsNot() {
-        #expect(news(from: 0, [Step(at: 20, total: 9, isWorking: false)]) == [false])
-        #expect(news(from: 0, [Step(at: 1, total: 9), Step(at: 5, total: 10)]) == [false, true])
+        #expect(news(from: 0, isWorking: false, [(20, .total(9))]) == [false])
+        #expect(news(from: 0, [(1, .total(9)), (5, .total(10))]) == [false, true])
+    }
+
+    @Test func aRecountAsATurnStartsIsNot() {
+        #expect(news(from: 3, isWorking: false, [(20, .working(true)), (20.1, .total(4)), (30, .total(5))])
+            == [false, true])
     }
 
     @Test func aTotalThatCatchesUpAfterTheTurnIs() {
-        let steps = [Step(at: 62, total: 3, isWorking: false), Step(at: 70, total: 4, isWorking: false)]
-        #expect(news(from: 2, stoppedAt: 60, steps) == [true, false])
+        #expect(news(from: 2, [(60, .working(false)), (62, .total(3)), (70, .total(4))]) == [true, false])
     }
 
     @Test func reconnectingIsNotButANewConversationIs() {
-        let steps = [
-            Step(at: 30, total: 0), Step(at: 30.5, total: 9), Step(at: 40, total: 0), Step(at: 50, total: 1),
-        ]
-        #expect(news(from: 9, steps) == [false, false, false, true])
+        #expect(news(from: 9, [(30, .total(0)), (30.5, .total(9)), (40, .total(0)), (50, .total(1))])
+            == [false, false, false, true])
     }
 }
