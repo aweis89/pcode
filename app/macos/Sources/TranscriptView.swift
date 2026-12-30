@@ -1368,28 +1368,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let originBottomY: CGFloat
     }
 
-    private func captureRowBitmapLayer(for view: NSView) -> (layer: CALayer, drawnFrame: CGRect)? {
-        guard view.bounds.width > 1,
-              view.bounds.height > 1,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-        else { return nil }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        guard let cgImage = rep.cgImage else { return nil }
-        let rowLayer = CALayer()
-        rowLayer.contents = cgImage
-        rowLayer.contentsScale = window?.backingScaleFactor ?? 2.0
-        rowLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        // Start from where the row is drawn, including any shift still sliding it into place.
-        let drawnFrame = view.frame.offsetBy(dx: 0, dy: Self.inFlightShift(of: view))
-        rowLayer.bounds = CGRect(origin: .zero, size: drawnFrame.size)
-        rowLayer.cornerRadius = view.layer?.cornerRadius ?? 5
-        if let masked = view.layer?.maskedCorners {
-            rowLayer.maskedCorners = masked
-        }
-        rowLayer.masksToBounds = true
-        return (rowLayer, drawnFrame)
-    }
-
     private func captureFoldSnapshot(for itemID: String) -> FoldSnapshot? {
         captureFoldSnapshot(forRawItemIDs: [itemID])
     }
@@ -2490,13 +2468,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         activeFoldGhostLayers.removeAll(keepingCapacity: false)
     }
 
-    /// The `transform.translation.y` a row is currently drawn at by an in-flight shift animation.
-    private static func inFlightShift(of view: NSView) -> CGFloat {
-        guard let value = view.layer?.presentation()?.value(forKeyPath: "transform.translation.y") as? NSNumber
-        else { return 0 }
-        return CGFloat(value.doubleValue)
-    }
-
     /// Tuck retiring tool row(s) upward behind the group pill's bottom edge without squishing
     /// or floating over the pill. Runs on the exact same duration and curve as
     /// `animateVerticalShifts` so rows below stay glued to the retracting bottom edge.
@@ -2578,17 +2549,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         contentLayer.add(slideUp, forKey: "pcode.tool.fold.slide")
         contentLayer.add(fade, forKey: "pcode.tool.fold.fade")
         CATransaction.commit()
-    }
-
-    /// A call can start while the rows above it are still closing a gap. It joins their slide,
-    /// or the one above would be drawn over it until it was over.
-    private func followGlides(newRows: Set<String>) {
-        for id in newRows {
-            guard let index = itemIndexByID[id], index > 0, let row = mountedViews[id]?.layer,
-                  let above = mountedViews[items[index - 1].id]?.layer
-            else { continue }
-            row.followGlide(of: above)
-        }
     }
 
     /// Slide each mounted row from where it was drawn on screen to its new frame.
