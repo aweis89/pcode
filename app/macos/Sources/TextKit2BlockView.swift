@@ -602,6 +602,15 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return baseline
     }
 
+    /// Where character `index` is drawn on the first line, which may be cut in the middle: past a
+    /// cut that is well before its natural place.
+    func firstLineX(ofCharacter index: Int) -> CGFloat? {
+        guard let fragment = textLayoutManager.textLayoutFragment(for: textLayoutManager.documentRange.location),
+              let line = fragment.textLineFragments.first, index <= NSMaxRange(line.characterRange)
+        else { return nil }
+        return fragment.layoutFragmentFrame.minX + line.typographicBounds.minX + line.locationForCharacter(at: index).x
+    }
+
     /// Frames of the first `limit` laid-out lines in this view's flipped coordinates, and
     /// whether any line follows them.
     func lineFrames(limit: Int) -> (frames: [CGRect], hasMore: Bool) {

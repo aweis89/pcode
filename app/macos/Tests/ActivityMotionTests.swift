@@ -158,34 +158,58 @@ import Testing
         #expect(card.layer?.animation(forKey: CALayer.rowArrivalKey) == nil)
     }
 
+    private static func configure(
+        _ card: DiffCardView, path: String = "a.swift", isPreview: Bool, elapsed: Double? = nil
+    ) {
+        let payload = DiffPayload(
+            callID: "e", path: path, operation: "edit", patch: "+let a = 1", added: isPreview ? 0 : 1,
+            removed: 0, isPreview: isPreview, truncated: false, depth: 0, toolName: "edit_file",
+            elapsedSeconds: elapsed)
+        _ = card.configure(
+            payload: payload, isExpanded: false, attributedPatch: NSAttributedString(), width: 600,
+            naturalWidth: 600, typography: Typography.shared.snapshot, theme: theme, documentView: nil,
+            selectedRange: nil, onToggle: {})
+    }
+
     /// `(preview)` goes before `+1 −1` takes its place, and nothing of it is left behind.
     @Test func anAppliedEditSwapsOnlyTheWordsAfterItsPath() {
         guard Self.motionAllowed else { return }
         let card = DiffCardView(frame: CGRect(x: 0, y: 0, width: 600, height: 24))
         let window = Self.window(card)
         defer { window.contentView = nil }
-        func configure(isPreview: Bool) {
-            let payload = DiffPayload(
-                callID: "e", path: "a.swift", operation: "edit", patch: "+let a = 1", added: isPreview ? 0 : 1,
-                removed: 0, isPreview: isPreview, truncated: false, depth: 0, toolName: "edit_file")
-            _ = card.configure(
-                payload: payload, isExpanded: false, attributedPatch: NSAttributedString(), width: 600,
-                naturalWidth: 600, typography: Typography.shared.snapshot, theme: Self.theme, documentView: nil,
-                selectedRange: nil, onToggle: {})
-        }
-        configure(isPreview: true)
+        Self.configure(card, isPreview: true)
         #expect(card.leavingWords.isEmpty)
-        configure(isPreview: false)
+        Self.configure(card, isPreview: false)
         #expect(card.layer?.animation(forKey: kCATransition) == nil)
         #expect(card.leavingWords.count == 2)
         #expect(card.headerText.layer?.mask != nil)
         // They part right after the path, not where the counts end.
         let split = (card.leavingWords.first?.frame.maxX ?? 0) - card.headerText.frame.minX
-        let counts = ToolRowHeader.usedWidth(of: card.headerText)
-        #expect(split > 0 && split < counts - 8)
+        #expect(split > 0 && split < ToolRowHeader.usedWidth(of: card.headerText) - 8)
+
+        // The call's time comes in an update of its own: it fades in, and the words go on leaving.
+        Self.configure(card, isPreview: false, elapsed: 0.2)
+        #expect(card.elapsedLabel.layer?.animation(forKey: "pcode.row.part") != nil)
+        #expect(card.leavingWords.count == 2)
+
         card.resetForTranscriptReuse()
         #expect(card.leavingWords.isEmpty)
         #expect(card.headerText.layer?.mask == nil)
+    }
+
+    /// A path too long for the row is cut in the middle, elsewhere for each ending, so none of
+    /// the old line stays under the new one.
+    @Test func anAppliedEditWithACutPathSwapsItsWholeLine() throws {
+        guard Self.motionAllowed else { return }
+        let card = DiffCardView(frame: CGRect(x: 0, y: 0, width: 600, height: 24))
+        let window = Self.window(card)
+        defer { window.contentView = nil }
+        let path = "Sources/" + String(repeating: "deeply/nested/folder/", count: 8) + "a.swift"
+        Self.configure(card, path: path, isPreview: true)
+        Self.configure(card, path: path, isPreview: false)
+        #expect(card.leavingWords.count == 1)
+        let fade = try #require(card.leavingWords.first?.animation(forKey: "pcode.row.words"))
+        #expect(abs(fade.duration - Motion.scaled(Motion.wordsLeaveDuration)) < 0.001)
     }
 
     @Test func aRenamedRowKeepsItsTurn() {
