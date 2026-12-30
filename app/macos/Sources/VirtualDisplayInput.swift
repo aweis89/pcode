@@ -54,7 +54,19 @@ enum GUIInput {
     }
 
     /// One of the user's own key events: repeats, modifiers and layout included.
-    static func forward(_ event: NSEvent, to pid: pid_t) { post(event.cgEvent?.copy(), to: pid) }
+    static func forward(_ event: NSEvent, to pid: pid_t) {
+        post(event.cgEvent?.copy(), to: pid)
+        if event.type == .keyDown, event.modifierFlags.contains(.command) { letGo(of: event.keyCode, pid: pid) }
+    }
+
+    /// AppKit keeps the release of a key from an app while ⌘ is down. A Catalyst app then takes
+    /// the key as still held, and drops the next press of it: after ⌘A, the first 20 characters
+    /// of typed text, since those are sent as key 0, which is A.
+    private static func letGo(of key: CGKeyCode, pid: pid_t) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+        event?.flags = []
+        post(event, to: pid)
+    }
 
     static func drag(from start: CGPoint, to end: CGPoint, pid: pid_t, button: Button = .left, steps: Int = 12) {
         let types = button.events
@@ -108,6 +120,7 @@ enum GUIInput {
             event?.flags = flags
             post(event, to: pid)
         }
+        if flags.contains(.maskCommand) { letGo(of: key, pid: pid) }
     }
 
     /// Without modifiers unless given some: a new event starts with whatever the user is holding

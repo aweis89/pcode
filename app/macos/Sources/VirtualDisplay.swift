@@ -353,6 +353,8 @@ enum VirtualDisplayProvider {
 
 /// The real backend, on the private `CGVirtualDisplay` API.
 final class CGVirtualDisplayBackend: VirtualDisplayBackend {
+    private var fence: VirtualDisplayFence?
+
     /// Whether this macOS ships the private classes. Checked before every use, so a
     /// release that drops them fails over cleanly rather than crashing.
     static var isSupported: Bool {
@@ -401,6 +403,7 @@ final class CGVirtualDisplayBackend: VirtualDisplayBackend {
         if CGCompleteDisplayConfiguration(config, .forSession) != .success {
             CGCancelDisplayConfiguration(config)
         }
+        fence = MainActor.assumeIsolated { VirtualDisplayFence(around: id) }
     }
 
     private func activeDisplays() -> [CGDirectDisplayID] {

@@ -78,6 +78,25 @@ enum GUIGuards {
         guard !named.frame.isNull, !focused.frame.isNull else { return false }
         return !VirtualDisplayGeometry.overlaps(focused.frame, named.frame)
     }
+
+    /// Whether the keyboard is known to be in the field the agent named.
+    @MainActor
+    static func isIn(_ focused: GUIAXNode?, named: GUIAXNode) -> Bool {
+        named.isFocused || focused.map { $0.takesText && !isElsewhere($0, named: named) } == true
+    }
+
+    /// Whether a field that reads `value` holds the `typed` text. Fields tidy up what is typed:
+    /// curly quotes, a capital, a dash.
+    static func holds(_ value: String, typed: String) -> Bool {
+        func plain(_ text: String) -> String {
+            var text = text.lowercased()
+            for (fancy, simple) in [("’", "'"), ("‘", "'"), ("“", "\""), ("”", "\""), ("—", "--"), ("…", "...")] {
+                text = text.replacingOccurrences(of: fancy, with: simple)
+            }
+            return text.filter { !$0.isWhitespace }
+        }
+        return plain(value).contains(plain(typed))
+    }
 }
 
 struct GUIRefusal: Error {
@@ -91,6 +110,51 @@ struct GUIRefusal: Error {
     @MainActor var reply: [String: Any] { GUISandbox.failure(code, message) }
 }
 
+/// Lends a clipboard to a paste, and gives it back with what was on it.
+@MainActor
+final class GUIClipboard {
+    /// What clipboard managers look for, to leave something out of their history (nspasteboard.org).
+    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    private let pasteboard: NSPasteboard
+    private let items: [NSPasteboardItem]
+    private var change = 0
+    private var quitting: NSObjectProtocol?
+
+    /// Nil when what is on the clipboard can't be read, and so couldn't be given back.
+    init?(_ pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+        var items: [NSPasteboardItem] = []
+        for item in pasteboard.pasteboardItems ?? [] {
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            if copy.types.isEmpty, !item.types.isEmpty { return nil }
+            items.append(copy)
+        }
+        self.items = items
+        change = pasteboard.changeCount
+    }
+
+    func lend(_ files: [NSURL]) -> Bool {
+        pasteboard.clearContents()
+        let wrote = pasteboard.writeObjects(files)
+        pasteboard.setData(Data(), forType: Self.transient)
+        change = pasteboard.changeCount
+        quitting = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.giveBack() } }
+        return wrote
+    }
+
+    /// Unless the user has copied something since: that is theirs already.
+    func giveBack() {
+        if let quitting { NotificationCenter.default.removeObserver(quitting) }
+        quitting = nil
+        guard pasteboard.changeCount == change else { return }
+        pasteboard.clearContents()
+        if !items.isEmpty { pasteboard.writeObjects(items) }
+    }
+}
+
 /// One action against one session's apps on the virtual display.
 @MainActor
 struct GUIActionTarget {
@@ -102,6 +166,14 @@ struct GUIActionTarget {
     let posts: Bool
 
     private var allows: (pid_t) -> Bool { { session.allows($0) } }
+
+    /// Whether the agent may still act after a wait: the user hasn't used the app meanwhile.
+    private func isOurs(_ pid: pid_t) -> Bool {
+        !session.paused && !session.userDriving && !session.needsLook && session.allows(pid)
+    }
+
+    /// For an action that hasn't done anything yet: the host says that nothing was done.
+    private static var usersNow: [String: Any] { GUISandbox.failure(.paused, "The user is using the app.") }
 
     /// Show an action on the recording, at a global point.
     private func mark(_ point: CGPoint, _ make: (CGPoint) -> GUIRecordingMark) {
@@ -173,7 +245,78 @@ struct GUIActionTarget {
         return ["ok": true, "message": "Pressed \(what)."]
     }
 
-    func click(_ params: [String: Any]) -> [String: Any] {
+    /// The element, once it is known to be one this session may act on.
+    private func element(for ref: String) -> Result<AXElement, GUIRefusal> {
+        switch GUIGuards.node(for: ref, refs: session.refs, allows: allows) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let node):
+            guard let element = node as? AXElement else { return .failure(.init(.staleRef, "\(ref) is gone from the app.")) }
+            if let hub = hub(node.pid), !hub.owns(element) { return .failure(hub.refusal) }
+            return .success(element)
+        }
+    }
+
+    /// Run one of the app's own actions on an element, as `tree` lists them.
+    func perform(_ params: [String: Any]) -> [String: Any] {
+        guard let ref = params["ref"] as? String, let name = params["name"] as? String else {
+            return GUISandbox.failure(.badArgs, "Give the ref and the action's name.")
+        }
+        let element: AXElement
+        switch self.element(for: ref) {
+        case .failure(let refusal): return refusal.reply
+        case .success(let value): element = value
+        }
+        let actions = element.actions
+        guard let action = AXElement.action(named: name, in: actions) else {
+            let own = actions.compactMap(AXElement.ownName)
+            return GUISandbox.failure(.badArgs, "\(ref) has no action \"\(name)\"; " + (own.isEmpty ? "it has none of its own." : "it has: \(own.joined(separator: ", "))."))
+        }
+        let frame = element.frame  // The action can make it go away.
+        guard element.perform(action) else { return GUISandbox.failure(.badArgs, "\(ref) didn't take the action \"\(name)\".") }
+        if !frame.isNull { mark(CGPoint(x: frame.midX, y: frame.midY)) { .click($0) } }
+        session.lastPID = element.pid
+        return ["ok": true, "message": "Did \"\(AXElement.ownName(action) ?? name)\" on \(ref)."]
+    }
+
+    /// Open the context menu at `point`. Some apps (Messages) ignore a posted right click while in
+    /// the background but open the menu when asked through Accessibility; others only know the click.
+    private func openMenu(at point: CGPoint, pid: pid_t, of element: AXElement?, what: String) async -> [String: Any] {
+        let before = Set(GUIWindow.onScreen(of: pid).map(\.id))
+        func opened() async -> Bool {
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if GUIWindow.onScreen(of: pid).contains(where: { !before.contains($0.id) }) { return true }
+            }
+            return false
+        }
+        func ask() -> Bool {
+            if let element, element.actions.contains(kAXShowMenuAction as String) { return element.perform(kAXShowMenuAction as String) }
+            return AXElement.showMenu(at: point, pid: pid)
+        }
+        func click() -> Bool {
+            if posts { GUIInput.click(at: point, pid: pid, button: .right) }
+            return posts
+        }
+        // A web page can draw its own menu, with no window to tell by, so it is asked once only.
+        // Else a ref names what the menu is for, and at a point that is for the app to say.
+        let isWeb = (element ?? AXElement.hit(at: point, pid: pid))?.isInWebPage == true
+        let ways = isWeb ? [posts ? click : ask] : element != nil ? [ask, click] : [click, ask]
+        mark(point) { .click($0) }
+        session.lastPID = pid
+        var tried = false
+        for way in ways {
+            guard isOurs(pid) else {
+                return tried ? ["ok": true, "message": "Right-clicked \(what), and then the user began to use the app. Look again before you act."] : Self.usersNow
+            }
+            guard way() else { continue }
+            tried = true
+            if await opened() { return ["ok": true, "message": "Right-clicked \(what), and a menu opened: gui_tree lists it."] }
+        }
+        guard tried else { return GUISandbox.inputFailure() }
+        return ["ok": true, "message": "Right-clicked \(what), but no menu window opened. Look with gui_screenshot, since the app may draw its own. If gui_tree lists actions for the element, use gui_click with its ref and action."]
+    }
+
+    func click(_ params: [String: Any]) async -> [String: Any] {
         let button = GUIInput.Button(rawValue: (params["button"] as? String) ?? "left") ?? .left
         let clicks = max(1, min((params["clicks"] as? NSNumber)?.intValue ?? 1, 3))
         let point: CGPoint, pid: pid_t
@@ -192,23 +335,26 @@ struct GUIActionTarget {
             }
             // A plain click on a pressable element: press it through AX, which works
             // even when the app isn't frontmost.
-            let pressedFrame = node.frame  // Pressing it can make it go away.
+            let frame = node.frame  // Pressing it can make it go away.
             if button == .left, clicks == 1, let element = node as? AXElement,
                element.actions.contains(kAXPressAction as String), element.perform(kAXPressAction as String) {
-                if !pressedFrame.isNull { mark(CGPoint(x: pressedFrame.midX, y: pressedFrame.midY)) { .click($0) } }
+                if !frame.isNull { mark(CGPoint(x: frame.midX, y: frame.midY)) { .click($0) } }
                 session.lastPID = node.pid
                 return ["ok": true, "message": "Pressed \(ref)."]
             }
-            if !posts {
+            if !posts, button != .right {
                 guard button == .left, clicks == 1, node.takesText, (node as? AXElement)?.focus() == true else {
                     return GUISandbox.inputFailure()
                 }
                 session.lastPID = node.pid
                 return ["ok": true, "message": "Focused \(ref)."]
             }
-            let frame = node.frame
             guard !frame.isNull, VirtualDisplayGeometry.overlaps(frame, bounds) else {
                 return GUISandbox.failure(.staleRef, "\(ref) isn't on the GUI Sandbox display.")
+            }
+            if button == .right, clicks == 1 {
+                let point = VirtualDisplayGeometry.clamp(CGPoint(x: frame.midX, y: frame.midY), to: bounds.intersection(frame))
+                return await openMenu(at: point, pid: node.pid, of: node as? AXElement, what: ref)
             }
             point = VirtualDisplayGeometry.clamp(CGPoint(x: frame.midX, y: frame.midY), to: bounds.intersection(frame))
             pid = node.pid
@@ -226,6 +372,9 @@ struct GUIActionTarget {
             guard hub.window != nil else { return hub.refusal.reply }
             guard button == .left, clicks == 1, hub.press(at: point) else { return DeviceHubWindow.noControl.reply }
             return pressed(hub, at: point, "the control at (\(params["x"] ?? "?"), \(params["y"] ?? "?"))")
+        }
+        if button == .right, clicks == 1 {
+            return await openMenu(at: point, pid: pid, of: nil, what: "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))")
         }
         var did = "Clicked"
         if posts {
@@ -265,6 +414,60 @@ struct GUIActionTarget {
         return ["ok": true, "message": "Filled in \(text.count) character(s)\(!submit ? "" : sent ? " and pressed Return" : ", but couldn't press Return; press the button that submits it").\(sent ? "" : " Some SwiftUI fields show text set this way without telling their app: if the button that needs it stays disabled, press the field, gui_type all but the last character and gui_press that one.")"]
     }
 
+    /// What has the keyboard in `pid`. An app busy with the last key can take a moment to say.
+    private func focusedElement(of pid: pid_t) async -> AXElement? {
+        for _ in 0..<4 {
+            if let focused = AXElement.application(pid).focusedElement { return focused }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return AXElement.application(pid).focusedElement
+    }
+
+    /// Give `field` the keyboard; what has it in the end. Catalyst apps (Messages) accept being
+    /// asked for focus and do nothing, so the field is pressed if it doesn't get it.
+    private func focus(_ field: AXElement) async -> Result<AXElement?, GUIRefusal> {
+        field.focus()
+        var focused = await focusedElement(of: field.pid)
+        guard posts else { return .success(focused) }
+        for attempt in 0..<10 where !GUIGuards.isIn(focused, named: field) {
+            // Only a text field: pressing anything else does what it is for.
+            if attempt == 4, field.takesText {
+                let frame = field.frame
+                if field.actions.contains(kAXPressAction as String) {
+                    _ = field.perform(kAXPressAction as String)
+                } else if !frame.isNull, VirtualDisplayGeometry.overlaps(frame, bounds) {
+                    let point = VirtualDisplayGeometry.clamp(CGPoint(x: frame.midX, y: frame.midY), to: bounds.intersection(frame))
+                    GUIInput.click(at: point, pid: field.pid)
+                }
+            }
+            // A web page moves its focus a moment after it is asked to.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard isOurs(field.pid) else { return .failure(.init(.paused, "The user is using the app.")) }
+            focused = AXElement.application(field.pid).focusedElement
+        }
+        if GUIGuards.isElsewhere(focused, named: field) {
+            return .failure(.init(.badArgs, "Another text field kept the keyboard, so nothing was typed. Click the field first, then type without a ref."))
+        }
+        return .success(focused)
+    }
+
+    /// Whether `field` shows `text` once the app has caught up; nil when it doesn't say what it
+    /// holds, or holds too much to go through.
+    private func shows(_ text: String, in field: AXElement) async -> Bool? {
+        let deadline = Date(timeIntervalSinceNow: 1.2)
+        var says = false
+        repeat {
+            // An empty field in a Catalyst app gives none, so one may still come.
+            if let value = field.readableValue {
+                guard value.utf16.count < 200_000 else { return nil }
+                if GUIGuards.holds(value, typed: text) { return true }
+                says = true
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        } while Date() < deadline
+        return says ? false : nil
+    }
+
     func type(_ params: [String: Any]) async -> [String: Any] {
         guard let text = params["text"] as? String else {
             return GUISandbox.failure(.badArgs, "Give the text to type.")
@@ -282,7 +485,6 @@ struct GUIActionTarget {
                 guard let element = node as? AXElement else { return hub.refusal.reply }
                 return await type(text, into: element, submit: params["submit"] as? Bool == true, hub: hub)
             }
-            (node as? AXElement)?.focus()
             named = node as? AXElement
             if node.isSingleLineField { replacing = node as? AXElement }
             pid = node.pid
@@ -297,19 +499,18 @@ struct GUIActionTarget {
         }
         if let hub = hub(pid) { return await type(text, into: nil, submit: params["submit"] as? Bool == true, hub: hub) }
         // Whatever has focus now (a ref's focus can move elsewhere) must not be secure.
-        var focused = AXElement.application(pid).focusedElement
-        // A web page moves its focus a moment after it is asked to.
-        for _ in 0..<5 {
-            guard posts, let named, GUIGuards.isElsewhere(focused, named: named) else { break }
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !session.paused, session.allows(pid) else { return GUISandbox.failure(.paused, "The user has taken the app over.") }
-            focused = AXElement.application(pid).focusedElement
+        let focused: AXElement?
+        if let named {
+            switch await focus(named) {
+            case .failure(let refusal): return refusal.reply
+            case .success(let value): focused = value
+            }
+        } else {
+            focused = await focusedElement(of: pid)
         }
+        guard isOurs(pid) else { return Self.usersNow }
         if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
-        }
-        if posts, let named, GUIGuards.isElsewhere(focused, named: named) {
-            return GUISandbox.failure(.badArgs, "Another text field kept the keyboard, so nothing was typed. Click the field first, then type without a ref.")
         }
         let submit = params["submit"] as? Bool == true
         if !posts {
@@ -334,15 +535,92 @@ struct GUIActionTarget {
             if text.isEmpty, let delete = GUIInput.keyCode("delete") { GUIInput.press(delete, pid: pid) }
         }
         GUIInput.type(text, pid: pid)
-        session.recorder?.mark(.typed(text, submit: submit))
-        if submit, let code = GUIInput.keyCode("return") {
-            GUIInput.press(code, pid: pid)
-        }
         session.lastPID = pid
-        return ["ok": true, "message": "Typed \(text.count) character(s)\(submit ? " and pressed Return" : "")."]
+        let field = named ?? focused.flatMap { $0.takesText ? $0 : nil }
+        let shown = if let field, !text.isEmpty { await shows(text, in: field) } else { Bool?.none }
+        guard isOurs(pid) else {
+            // Not a refusal: told that nothing was done, the agent would type it again.
+            session.recorder?.mark(.typed(text, submit: false))
+            return ["ok": true, "message": "Typed \(text.count) character(s), and then the user began to use the app\(submit ? ", so Return was not pressed" : ""). Look again before you act."]
+        }
+        // Return can send a message, and there is no taking back half of one.
+        let submitted = submit && shown != false
+        if submitted, let code = GUIInput.keyCode("return") { GUIInput.press(code, pid: pid) }
+        session.recorder?.mark(.typed(text, submit: submitted))
+        var message = "Typed \(text.count) character(s)\(submitted ? " and pressed Return" : "")."
+        if shown == false {
+            message += " But the field doesn't show all of that text\(submit ? ", so Return was not pressed" : ""): look at it with gui_tree or gui_screenshot, and correct it before you go on. If it is all there after all, press Return with gui_press."
+        } else if shown == nil, field != nil, !text.isEmpty {
+            message += " The field doesn't say what it holds, so check with gui_screenshot that the text is there."
+        }
+        return ["ok": true, "message": message]
     }
 
-    func press(_ params: [String: Any]) -> [String: Any] {
+    /// Which session is pasting: they share the user's one clipboard.
+    private static var isPasting = false
+    /// How long an app has to read pasted files before the clipboard is the user's again.
+    private static let pasteTime: Duration = .seconds(2)
+
+    /// Paste files into a field, leaving the user's clipboard as it was.
+    func paste(_ params: [String: Any]) async -> [String: Any] {
+        guard let paths = params["paths"] as? [String], !paths.isEmpty else {
+            return GUISandbox.failure(.badArgs, "Give the paths of the files to paste.")
+        }
+        var files: [NSURL] = []
+        for path in paths {
+            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: URL(fileURLWithPath: session.directory, isDirectory: true))
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                return GUISandbox.failure(.badArgs, "There is no readable file at \(path).")
+            }
+            files.append(url.absoluteURL as NSURL)
+        }
+        guard posts, let key = GUIInput.keyCode("v") else { return GUISandbox.inputFailure() }
+        // Before looking at what has the keyboard, which can change while another session pastes.
+        while Self.isPasting { try? await Task.sleep(for: .milliseconds(100)) }
+        Self.isPasting = true
+        defer { Self.isPasting = false }
+        let pid: pid_t, focused: AXElement?
+        if let ref = params["ref"] as? String {
+            let field: AXElement
+            switch element(for: ref) {
+            case .failure(let refusal): return refusal.reply
+            case .success(let value): field = value
+            }
+            if let refusal = GUIGuards.typingRefusal(field) { return refusal.reply }
+            pid = field.pid
+            guard hub(pid) == nil else { return Self.noPasting }
+            switch await focus(field) {
+            case .failure(let refusal): return refusal.reply
+            case .success(let value): focused = value
+            }
+        } else {
+            guard let last = session.keyPID else { return GUISandbox.failure(.noApp, "No app to paste into.") }
+            pid = last
+            guard hub(pid) == nil else { return Self.noPasting }
+            focused = await focusedElement(of: pid)
+        }
+        if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) { return refusal.reply }
+        guard isOurs(pid) else { return Self.usersNow }
+        guard let clipboard = GUIClipboard(.general) else {
+            return GUISandbox.failure(.badArgs, "What the user has on the clipboard can't be read, so it couldn't be put back; nothing was pasted.")
+        }
+        guard clipboard.lend(files) else {
+            clipboard.giveBack()
+            return GUISandbox.failure(.badArgs, "Couldn't put the files on the clipboard.")
+        }
+        GUIInput.press(key, flags: .maskCommand, pid: pid)
+        session.recorder?.mark(.pressed("v", modifiers: ["cmd"]))
+        session.lastPID = pid
+        try? await Task.sleep(for: Self.pasteTime)
+        clipboard.giveBack()
+        return ["ok": true, "message": "Pasted \(files.count) file(s), and put the user's clipboard back. Check with gui_screenshot that the app took them."]
+    }
+
+    private static var noPasting: [String: Any] {
+        GUISandbox.failure(.badArgs, "Files can't be pasted into the simulator; `xcrun simctl addmedia` adds photos to it.")
+    }
+
+    func press(_ params: [String: Any]) async -> [String: Any] {
         let key = (params["key"] as? String) ?? ""
         guard let code = GUIInput.keyCode(key) else {
             return GUISandbox.failure(.badArgs, "Unknown key \"\(key)\"; use a letter, digit, return, tab, escape, arrows, f1-f12 and so on.")
@@ -369,9 +647,10 @@ struct GUIActionTarget {
             }
         }
         let shortcut = flags.contains(.maskCommand) || flags.contains(.maskControl)
-        if !GUIGuards.navigationKeys.contains(key.lowercased()), !shortcut,
-           let refusal = GUIGuards.focusRefusal(hub != nil ? hub?.focusedField() : AXElement.application(pid).focusedElement, verifiedRef: false) {
-            return refusal.reply
+        if !GUIGuards.navigationKeys.contains(key.lowercased()), !shortcut {
+            let focused = if let hub { hub.focusedField() } else { await focusedElement(of: pid) }
+            if let refusal = GUIGuards.focusRefusal(focused, verifiedRef: false) { return refusal.reply }
+            guard isOurs(pid) else { return Self.usersNow }
         }
         guard posts else { return GUISandbox.inputFailure() }
         if let hub {

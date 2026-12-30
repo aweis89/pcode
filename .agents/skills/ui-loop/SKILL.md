@@ -83,11 +83,12 @@ or find `ComposerTextView` in `g views`. Zero terminal surfaces is normal
 until you open the shell split (⌘J), which is a Ghostty surface `text -s ID`
 can read.
 
-Launching stays in the background (`PCODE_BACKGROUND_LAUNCH=1`): the window
-opens behind the user's windows and never takes focus (Restart Pcode keeps
-it there too); `snap` and `record` still show it.
-Pass `launch --foreground`, or run `activate`, only when a test needs the app
-frontmost.
+Launching stays off the user's screen (`PCODE_BACKGROUND_LAUNCH=1`): the window
+opens on the GUI Sandbox's hidden display and never takes focus (Restart Pcode keeps
+it there too); `snap` and `record` still show it. Builds from before Dec 30, 2026 open
+behind the user's windows instead: merge `master` first.
+`launch --foreground` and `activate` take the user's screen or keyboard, so use them
+only when a test can't work without, and tell the user first.
 
 ## Commands
 

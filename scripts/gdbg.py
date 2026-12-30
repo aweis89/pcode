@@ -132,7 +132,7 @@ def launch(args: argparse.Namespace) -> int:
     app = Path(args.app).expanduser()
     binary = app / "Contents/MacOS/ghostty" if app.suffix == ".app" or app.is_dir() else app
     env = dict(os.environ, GHOSTTY_DEBUG_SOCKET=path)
-    # Stay behind the user's apps: the harness drives the app over its socket.
+    # Stay on the hidden display: the harness drives the app over its socket.
     if args.foreground:
         env.pop("PCODE_BACKGROUND_LAUNCH", None)
     else:

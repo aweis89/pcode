@@ -48,6 +48,7 @@ def test_capability_is_deferred_with_its_tools():
         "gui_click",
         "gui_type",
         "gui_press",
+        "gui_paste",
         "gui_scroll",
         "gui_close",
     }
@@ -95,6 +96,19 @@ def test_capability_is_deferred_with_its_tools():
             {"modifiers": ["cmd"]},
             ("press", {"key": "s", "modifiers": ["cmd"]}),
         ),
+        (
+            "gui_click",
+            ("@g1",),
+            {"action": "Reply…"},
+            ("perform", {"ref": "@g1", "name": "Reply…"}),
+        ),
+        ("gui_paste", (["a.png"],), {}, ("paste", {"paths": ["a.png"]})),
+        (
+            "gui_paste",
+            (["a.png", "b.png"],),
+            {"ref": "@g1"},
+            ("paste", {"paths": ["a.png", "b.png"], "ref": "@g1"}),
+        ),
         ("gui_press", ("escape",), {}, ("press", {"key": "escape", "modifiers": []})),
         ("gui_scroll", (5, 6), {"dy": 100}, ("scroll", {"x": 5, "y": 6, "dx": 0, "dy": 100})),
         ("gui_screenshot", (), {}, ("screenshot", {})),
@@ -111,7 +125,16 @@ def test_tools_send_their_action_with_unset_params_dropped(name, args, kwargs, s
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{}, {"x": 1}, {"y": 1}, {"ref": "@g1", "x": 1, "y": 2}, {"ref": "@g1", "x": 1}],
+    [
+        {},
+        {"x": 1},
+        {"y": 1},
+        {"ref": "@g1", "x": 1, "y": 2},
+        {"ref": "@g1", "x": 1},
+        {"action": "Reply"},
+        {"x": 1, "y": 2, "action": "Reply"},
+        {"ref": "@g1", "x": 1, "y": 2, "action": "Reply"},
+    ],
 )
 def test_click_needs_a_ref_or_a_full_point_but_not_both(kwargs):
     recorder = Recorder()

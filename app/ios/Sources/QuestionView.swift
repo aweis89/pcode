@@ -19,6 +19,8 @@ final class MobileQuestionDraft {
     var questions: [AskedQuestion] { pending.questions }
     private(set) var step = 0
     private(set) var answers: [Answer]
+    /// Pick-one questions the user chose to give several answers to.
+    private var widened: Set<Int> = []
     var folded: Bool
     /// Brief lock during single-select tap confirmation so a double tap never hits the next step.
     private(set) var isAdvancing = false
@@ -55,6 +57,10 @@ final class MobileQuestionDraft {
         answers.indices.contains(step) ? answers[step] : Answer()
     }
 
+    var multiSelect: Bool { current.multiSelect || widened.contains(step) }
+    /// Only a pick-one question needs the switch: a pick-any one takes a single answer too.
+    var canSwitchMode: Bool { !current.multiSelect && current.options.count > 1 }
+
     var isComplete: Bool { !answers.isEmpty && !answers.contains { $0.isEmpty } }
     var isStarted: Bool { answers.contains { !$0.isEmpty } }
     var answeredCount: Int { answers.count { !$0.isEmpty } }
@@ -90,7 +96,19 @@ final class MobileQuestionDraft {
         answers[step].typed = text
         answers[step].skipped = false
         // Custom prose replaces a single-select pick, and adds to a multi-select answer.
-        if !current.multiSelect, !answers[step].trimmed.isEmpty {
+        if !multiSelect, !answers[step].trimmed.isEmpty {
+            answers[step].picked = []
+        }
+    }
+
+    /// Between picking one answer and picking several. Never sends anything.
+    func switchMode() {
+        guard canSwitchMode, !isBusy, answers.indices.contains(step) else { return }
+        selectionHaptic += 1
+        if widened.remove(step) == nil {
+            widened.insert(step)
+        } else if answer.picked.count > 1 || !answer.trimmed.isEmpty {
+            // More than a pick-one answer can hold.
             answers[step].picked = []
         }
     }
@@ -102,7 +120,7 @@ final class MobileQuestionDraft {
     ) {
         guard !isBusy, answers.indices.contains(step), current.options.indices.contains(index) else { return }
         selectionHaptic += 1
-        if current.multiSelect {
+        if multiSelect {
             answers[step].picked.formSymmetricDifference([index])
             answers[step].skipped = false
             return
@@ -501,7 +519,7 @@ struct QuestionCardView: View {
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: draft.step)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Question \(draft.step + 1) of \(draft.questions.count)")
-        } else if draft.current.multiSelect && !draft.answer.picked.isEmpty {
+        } else if draft.multiSelect && !draft.answer.picked.isEmpty {
             let count = draft.answer.picked.count
             Text("\(count) selected")
                 .font(.footnote.weight(.medium).monospacedDigit())
@@ -544,11 +562,7 @@ private struct QuestionStepBody: View {
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                if question.multiSelect {
-                    Text("Pick any that apply")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                if draft.multiSelect || draft.canSwitchMode { mode }
             }
             VStack(spacing: 0) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
@@ -557,7 +571,7 @@ private struct QuestionStepBody: View {
                     }
                     QuestionOptionCell(
                         option: option,
-                        multiSelect: question.multiSelect,
+                        multiSelect: draft.multiSelect,
                         picked: draft.answer.picked.contains(index)
                     ) {
                         isTypingOwn.wrappedValue = false
@@ -583,6 +597,30 @@ private struct QuestionStepBody: View {
                 )
             )
         }
+    }
+
+    /// How many answers it takes, and the way to change that.
+    private var mode: some View {
+        HStack(spacing: 8) {
+            if draft.multiSelect {
+                Text("Pick any that apply").foregroundStyle(.secondary)
+            }
+            if draft.canSwitchMode {
+                Button { draft.switchMode() } label: {
+                    Text(draft.multiSelect ? "Pick One" : "Pick Several")
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle().inset(by: -6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(
+                    draft.multiSelect ? "Answers with one tap" : "Lets you choose more than one answer")
+                .accessibilityIdentifier("switch question mode")
+            }
+        }
+        .font(.footnote)
+        .opacity(draft.isBusy ? 0.45 : 1)
     }
 
     private var ownAnswerRow: some View {

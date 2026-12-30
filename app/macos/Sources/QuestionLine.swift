@@ -83,9 +83,14 @@ extension QuestionDraft.Key {
         case 124: self = .right
         case 36, 76: self = .enter
         default:
-            if event.charactersIgnoringModifiers?.lowercased() == "s" {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "s":
                 self = .skip
                 return
+            case "m":
+                self = .several
+                return
+            default: break
             }
             guard let digit = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return nil }
             self = .digit(digit)
