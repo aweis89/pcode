@@ -234,6 +234,8 @@ final class ComposerSession: ObservableObject {
     @Published var quotes: [ComposerQuote] = []
     /// The pictures the draft names, shown above the editor.
     @Published var draftImages: [PromptImages.Reference] = []
+    /// Exact insertion, including separator spaces. Only until the next draft edit.
+    @Published var freshScreenshot: NSRange?
     /// The lines the draft names and their code, shown above it. Each once.
     @Published var draftLines: [ReferencedLines] = []
     /// What a diff showed of the lines picked in it, for as long as this draft lasts.

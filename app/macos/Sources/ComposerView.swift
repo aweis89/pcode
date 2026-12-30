@@ -1003,7 +1003,7 @@ struct NativeSessionPaneContent: View {
                 }
             }
             if workerID == nil, !hideComposer, !session.draftImages.isEmpty || !session.draftLines.isEmpty {
-                ComposerAttachmentStrip(session: session, theme: theme) { reference in
+                ComposerAttachmentStrip(session: session, theme: theme, editorFocused: isFocused) { reference in
                     pane.openFileInInspector(
                         path: reference.file(in: session.referenceDirectory()).path,
                         line: reference.lines.lowerBound, endLine: reference.lines.upperBound)

@@ -16,6 +16,7 @@ extension ComposerSession {
         textView.isMenuOpen = { [weak self] in self?.completion.isOpen ?? false }
         textView.onTextChange = { [weak self, weak textView] text, caret in
             guard let self else { return }
+            if self.freshScreenshot != nil { self.freshScreenshot = nil }
             self.updateDraftIndicators(for: text)
             // Dictation ends on an edit it didn't make, and afterwards watches for corrections.
             if Thread.isMainThread {
@@ -192,7 +193,7 @@ extension ComposerSession {
         PastedImage.takeScreenshot { [weak self] pasted in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let pasted { self.insertPasted([pasted]) } else { self.focus() }
+                if let pasted { self.insertScreenshots([pasted]) } else { self.focus() }
             }
         }
     }

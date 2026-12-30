@@ -498,6 +498,10 @@ final class ComposerTextView: NSTextView {
         removePills(images.filter { $0.file == file }.map(\.range))
     }
 
+    func removeImage(_ image: PromptImages.Reference) {
+        removePills([image.range])
+    }
+
     func removeLines(_ reference: LineReference) {
         removePills(lines.filter { $0.reference == reference }.map(\.range))
     }

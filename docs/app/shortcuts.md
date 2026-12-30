@@ -166,7 +166,7 @@ first use of the gesture.
 
 | Keys | Action |
 | --- | --- |
-| `⌘N` | New session in the current project |
+| `⌘N` | New session in the current project. Right after a screenshot, take the picture with you. |
 | `⇧⌘N` | Open or add a project (`Return` starts a session; `⌘Return` pins the project to the sidebar; `⌘O` opens in your editor) |
 | `⇧⌘O` | Search sessions by title and content in **This Space**, **All Spaces**, or a single project |
 | `⇧⌘B` | Fork the current session from any turn |
