@@ -344,21 +344,21 @@ struct QuestionForm<FooterLeading: View>: View {
                         }
                         ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
                     }
-                    .background(
-                        Color.primary.opacity(colorScheme == .dark ? 0.035 : 0.025),
-                        in: groupShape
-                    )
-                    .clipShape(groupShape)
-                    .overlay(
-                        groupShape.strokeBorder(
-                            Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.16),
-                            lineWidth: 1
-                        )
-                    )
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(answersHeight, maxAnswersHeight))
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.035 : 0.025),
+                    in: groupShape
+                )
+                .clipShape(groupShape)
+                .overlay(
+                    groupShape.strokeBorder(
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.16),
+                        lineWidth: 1
+                    )
+                )
             }
             .id(draft.step)
             .transition(.opacity)
@@ -408,22 +408,26 @@ struct QuestionForm<FooterLeading: View>: View {
         .background(active ? Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.06) : .clear)
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            switch draft.phase {
-            // A pick says so in its own row, where the click was.
-            case .sent where !draft.answer.picked.isEmpty:
-                footerLeading
-            case .sent:
-                Label("Sent", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.pcodeSuccess)
-            case .failed:
-                Text("Couldn’t send. Try again, or open the session.")
-                    .font(.system(size: 11.5)).foregroundStyle(.pcodeError)
-            case .sending, .answering:
-                footerLeading
-            }
-            Spacer(minLength: 8)
+    @ViewBuilder private var footerStatus: some View {
+        switch draft.phase {
+        // A pick says so in its own row, where the click was.
+        case .sent where !draft.answer.picked.isEmpty:
+            EmptyView()
+        case .sent:
+            Label("Sent", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(.pcodeSuccess)
+        case .failed:
+            Text("Couldn’t send. Try again, or open the session.")
+                .font(.system(size: 11.5)).foregroundStyle(.pcodeError)
+        case .sending:
+            EmptyView()
+        case .answering:
+            footerLeading
+        }
+    }
+
+    @ViewBuilder private var footerTrailing: some View {
+        HStack(spacing: 8) {
             if draft.phase == .sending { ProgressView().controlSize(.small) }
             if !draft.isBusy {
                 let press = { if !Self.isSecondClick { draft.pressButton() } }
@@ -446,7 +450,26 @@ struct QuestionForm<FooterLeading: View>: View {
                 }
             }
         }
-        .frame(minHeight: 24)
+        .fixedSize()
+    }
+
+    private var footer: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                footerStatus
+                Spacer(minLength: 8)
+                footerTrailing
+            }
+            .frame(minHeight: 24)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    footerTrailing
+                }
+                .frame(minHeight: 24)
+                footerStatus
+            }
+        }
     }
 }
 
@@ -510,7 +533,7 @@ private struct QuestionOptionRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(verbatim: option.label)
                             .font(.system(size: 13.5, weight: picked ? .semibold : .medium))
-                            .foregroundStyle(picked ? Color.accentColor : Color.primary)
+                            .foregroundStyle(Color.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         if option.recommended {
                             Text("Recommended")

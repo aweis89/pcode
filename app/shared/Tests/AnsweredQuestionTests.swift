@@ -50,6 +50,22 @@ struct AnsweredQuestionTests {
         #expect(AnsweredQuestion.parse("foo → bar\nbaz → qux") == nil)
         #expect(AnsweredQuestion.parse("Just a normal prompt\nwith two lines") == nil)
         #expect(AnsweredQuestion.parse("[Note] Something\nnormal second line") == nil)
+        #expect(AnsweredQuestion.parse("Fix parser bug\n→ crashes on empty input") == nil)
+    }
+
+    @Test func roundTripsTypedTextStartingWithCheckmarkAndBlankLinesWithTrimmedSpaces() {
+        let items = [
+            AnsweredQuestion(
+                header: "Review",
+                question: "How does it look?",
+                typed: "✓ step 1\n\nstep 2"
+            ),
+        ]
+        let wire = AnsweredQuestion.format(items)
+        #expect(AnsweredQuestion.parse(wire) == items)
+        // Even if copy/edit strips trailing spaces from blank continuation lines, parse still recovers it.
+        let stripped = wire.replacingOccurrences(of: "\n  \n", with: "\n\n")
+        #expect(AnsweredQuestion.parse(stripped) == items)
     }
 
     @Test func handlesArrowInsideLegacyQuestion() {

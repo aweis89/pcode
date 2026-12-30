@@ -186,7 +186,9 @@ struct SessionQuestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // The same height either way, so the mouse that folded it can unfold it.
-            header.frame(minHeight: 40)
+            header
+                .frame(minHeight: 40)
+                .fixedSize(horizontal: false, vertical: true)
             if !draft.folded {
                 Rectangle()
                     .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.13))
@@ -241,7 +243,7 @@ struct SessionQuestionCard: View {
                         Spacer(minLength: 4)
                         QuestionFoldMark(open: false, shortcut: shortcut)
                     }
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: 40)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -263,16 +265,16 @@ struct SessionQuestionCard: View {
                     }
                 }
                 .padding(.vertical, 6)
+                .layoutPriority(1)
+                Spacer(minLength: 4)
                 Button { fold() } label: {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 4)
-                        QuestionFoldMark(open: true, shortcut: shortcut)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                    QuestionFoldMark(open: true, shortcut: shortcut)
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Fold to one line and read on")
+                .accessibilityLabel("Fold to one line")
                 .accessibilityHint("Folds to one line")
             }
             Button {

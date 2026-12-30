@@ -59,6 +59,7 @@ final class AnsweredOptionPillView: NSView {
         wantsLayer = true
         layer?.cornerRadius = Self.cornerRadius
         layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
 
         checkView.imageScaling = .scaleProportionallyDown
         checkView.setAccessibilityElement(false)
@@ -196,6 +197,30 @@ final class PromptAnswerPairView: NSView {
     func setMarkedTerms(_ terms: SearchTerms?) {
         questionView.markedTerms = terms
         typedView.markedTerms = terms
+    }
+
+    func linkURL(at point: CGPoint) -> URL? {
+        if !typedView.isHidden {
+            let local = typedView.convert(point, from: self)
+            if typedView.bounds.contains(local), let url = typedView.linkURL(at: local) { return url }
+        }
+        let qLocal = questionView.convert(point, from: self)
+        if questionView.bounds.contains(qLocal) { return questionView.linkURL(at: qLocal) }
+        return nil
+    }
+
+    func linkRect(at point: CGPoint) -> CGRect? {
+        if !typedView.isHidden {
+            let local = typedView.convert(point, from: self)
+            if typedView.bounds.contains(local), let rect = typedView.linkRect(at: local) {
+                return convert(rect, from: typedView)
+            }
+        }
+        let qLocal = questionView.convert(point, from: self)
+        if questionView.bounds.contains(qLocal), let rect = questionView.linkRect(at: qLocal) {
+            return convert(rect, from: questionView)
+        }
+        return nil
     }
 
     func applyColors() {
@@ -427,6 +452,43 @@ final class PromptAnswerStack: NSView {
         applyColors()
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateDividerBackingScale()
+    }
+
+    func updateDividerBackingScale() {
+        let scale = max(1.0, DisplayScale.of(self))
+        let hairline = 1.0 / scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for divider in dividerLayers where !divider.isHidden {
+            var frame = divider.frame
+            frame.origin.y = (frame.origin.y * scale).rounded() / scale
+            frame.size.height = hairline
+            divider.frame = frame
+        }
+        CATransaction.commit()
+    }
+
+    func linkURL(at point: CGPoint) -> URL? {
+        for view in pairViews.prefix(visibleCount) where !view.isHidden {
+            let local = view.convert(point, from: self)
+            if view.bounds.contains(local), let url = view.linkURL(at: local) { return url }
+        }
+        return nil
+    }
+
+    func linkRect(at point: CGPoint) -> CGRect? {
+        for view in pairViews.prefix(visibleCount) where !view.isHidden {
+            let local = view.convert(point, from: self)
+            if view.bounds.contains(local), let rect = view.linkRect(at: local) {
+                return convert(rect, from: view)
+            }
+        }
+        return nil
+    }
+
     /// Lay out `answers` within `width`, returning the hugged natural width (<= `width`) and total height.
     func configure(
         answers: [AnsweredQuestion],
@@ -473,7 +535,7 @@ final class PromptAnswerStack: NSView {
         for (idx, item) in answers.enumerated() {
             if idx > 0 {
                 y += Self.dividerGap
-                dividerYs.append(y)
+                dividerYs.append((y * scale).rounded() / scale)
                 y += hairline + Self.dividerGap
             }
             let view = pairViews[idx]

@@ -5278,7 +5278,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 selectedRange: localSel,
                 bandColumn: bandColumn,
                 promptText: item.promptSource == "event_group" || event?.isThreadLine == true ? "" : text,
-                promptLabel: splitQuotes.isEmpty ? "" : label,
+                promptLabel: (splitQuotes.isEmpty && answeredQuestions.isEmpty) ? "" : label,
                 quotes: splitQuotes,
                 expandedQuotes: folding.expandedQuotes(for: item.id),
                 answers: answeredQuestions,

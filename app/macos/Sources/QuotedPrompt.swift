@@ -553,13 +553,18 @@ struct PendingPromptText: View {
                                 .foregroundStyle(foreground.opacity(0.68))
                         } else {
                             if !entry.picked.isEmpty {
-                                HStack(spacing: 5) {
-                                    ForEach(entry.picked, id: \.self) { option in
+                                ChipFlowLayout(spacing: 5) {
+                                    ForEach(Array(entry.picked.enumerated()), id: \.offset) { _, option in
                                         HStack(spacing: 4) {
-                                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
-                                            Text(verbatim: option).font(.system(size: 12.5, weight: .semibold))
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(accent)
+                                                .accessibilityHidden(true)
+                                            Text(verbatim: option)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(foreground)
+                                                .lineLimit(1)
                                         }
-                                        .foregroundStyle(accent)
                                         .padding(.horizontal, 7).padding(.vertical, 2)
                                         .background(accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     }

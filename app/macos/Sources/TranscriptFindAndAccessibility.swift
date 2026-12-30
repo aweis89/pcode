@@ -423,6 +423,10 @@ final class TranscriptAccessibilityRowElement: NSAccessibilityElement {
         {
             let quoted = split.quotes.map { "\($0.label)\n\($0.text)" }.joined(separator: "\n\n")
             text = text.isEmpty ? quoted : quoted + "\n\n" + text
+        } else if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),
+                  let answers = AnsweredQuestion.parse(prompt)
+        {
+            text = answers.map { "\($0.headingLine): \($0.plainAnswer)" }.joined(separator: "\n")
         }
         guard item.promptSource.isEmpty else { return text }
         // The text may not name the pictures shown below it.

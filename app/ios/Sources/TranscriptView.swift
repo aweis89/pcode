@@ -758,7 +758,14 @@ struct PromptBubble: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, answers == nil ? 10 : 12)
-        .background(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.10), in: .rect(cornerRadius: 18))
+        .background(
+            Color.accentColor.opacity(
+                answers == nil
+                    ? (scheme == .dark ? 0.3 : 0.14)
+                    : (scheme == .dark ? 0.20 : 0.09)
+            ),
+            in: .rect(cornerRadius: 18)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.16), lineWidth: answers == nil ? 0 : 0.5)
@@ -808,16 +815,18 @@ private struct AnsweredQuestionsList: View {
                                 HStack(spacing: 5) {
                                     Image(systemName: "checkmark")
                                         .font(.caption2.weight(.bold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .accessibilityHidden(true)
                                     Text(option)
                                         .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(Color.accentColor)
                                 .padding(.leading, 8)
                                 .padding(.trailing, 10)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.14),
+                                    Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.15),
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 )
                             }
@@ -854,32 +863,36 @@ private struct AnswerPillFlow: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let childProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
         var widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + spacing + size.width > maxWidth {
+            let measured = view.sizeThatFits(childProposal)
+            let width = maxWidth.isFinite ? min(measured.width, maxWidth) : measured.width
+            if x > 0 && x + spacing + width > maxWidth {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
             }
             let originX = x == 0 ? 0 : x + spacing
-            x = originX + size.width
-            rowHeight = max(rowHeight, size.height)
+            x = originX + width
+            rowHeight = max(rowHeight, measured.height)
             widest = max(widest, x)
         }
         return CGSize(width: widest, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + spacing + size.width > bounds.width {
+            let measured = view.sizeThatFits(childProposal)
+            let width = min(measured.width, bounds.width)
+            if x > 0 && x + spacing + width > bounds.width {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
@@ -887,10 +900,10 @@ private struct AnswerPillFlow: Layout {
             let originX = x == 0 ? 0 : x + spacing
             view.place(
                 at: CGPoint(x: bounds.minX + originX, y: bounds.minY + y),
-                proposal: ProposedViewSize(size)
+                proposal: ProposedViewSize(width: width, height: measured.height)
             )
-            x = originX + size.width
-            rowHeight = max(rowHeight, size.height)
+            x = originX + width
+            rowHeight = max(rowHeight, measured.height)
         }
     }
 }

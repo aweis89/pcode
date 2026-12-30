@@ -3125,5 +3125,20 @@ extension TranscriptTests {
         // Reusing the row for a normal prompt clears the answer stack completely.
         promptRow.resetForTranscriptReuse()
         #expect(promptRow.answerStack.isHidden)
+
+        // All prompt styles lay out answered questions cleanly without shifting prose below.
+        for style in PromptStyle.allCases {
+            doc.promptStyle = style
+            doc.reloadHistory {
+                doc.beginStreamingTurn(prompt: prompt, isSide: false, turnID: "t-\(style.rawValue)", forcePin: false, reveal: false)
+                doc.beginStreamingMessage(id: "m-\(style.rawValue)")
+                doc.appendStreamingDelta("Done.", reveal: false)
+                doc.finishStreamingTurn(status: .complete, reveal: false)
+            }
+            scrollView.layoutSubtreeIfNeeded()
+            let styledRow = try #require(doc.subviews.compactMap { $0 as? PromptRowView }.first)
+            #expect(!styledRow.answerStack.isHidden)
+            #expect(styledRow.frame.height > 40)
+        }
     }
 }

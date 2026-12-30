@@ -67,7 +67,14 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
                     let normalized = trimmedTyped.replacingOccurrences(of: "\r\n", with: "\n")
                     let parts = normalized.split(separator: "\n", omittingEmptySubsequences: false)
                     for (index, part) in parts.enumerated() {
-                        lines.append(index == 0 ? "→ \(part)" : "  \(part)")
+                        if index == 0 {
+                            // Escape a typed line that starts with `"✓ "` using a second space so it
+                            // never collides with a picked option line (`"→ ✓ "`).
+                            let prefix = part.hasPrefix("✓ ") ? "→  " : "→ "
+                            lines.append("\(prefix)\(part)")
+                        } else {
+                            lines.append("  \(part)")
+                        }
                     }
                 }
             }
@@ -93,11 +100,18 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var blocks: [[String]] = []
         var current: [String] = []
-        for line in lines {
+        for (idx, line) in lines.enumerated() {
             if line.isEmpty {
                 guard !current.isEmpty else { return nil }
-                blocks.append(current)
-                current = []
+                // Preserve blank lines inside a multi-line typed answer even if trailing spaces
+                // were stripped from `"  "`, as long as the next non-empty line is still indented.
+                let nextNonEmpty = lines[(idx + 1)...].first { !$0.isEmpty }
+                if let nextNonEmpty, nextNonEmpty.hasPrefix("  ") {
+                    current.append("  ")
+                } else {
+                    blocks.append(current)
+                    current = []
+                }
             } else {
                 current.append(line)
             }
@@ -107,6 +121,7 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
 
         var result: [AnsweredQuestion] = []
         result.reserveCapacity(blocks.count)
+        var hasStructuralSignal = false
 
         for block in blocks {
             guard block.count >= 2 else { return nil }
@@ -123,6 +138,7 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
                 if !candidateHeader.isEmpty && !candidateQuestion.isEmpty {
                     header = candidateHeader
                     question = candidateQuestion
+                    hasStructuralSignal = true
                 } else {
                     header = ""
                     question = first
@@ -131,6 +147,7 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
                 header = ""
                 question = first
             }
+            if question.hasSuffix("?") { hasStructuralSignal = true }
 
             var picked: [String] = []
             var typedLines: [String] = []
@@ -142,10 +159,15 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
                     let label = String(line.dropFirst("→ ✓ ".count))
                     guard !label.isEmpty else { return nil }
                     picked.append(label)
+                    hasStructuralSignal = true
                 } else if line.hasPrefix("→ ") {
                     guard !readingTyped else { return nil }
                     readingTyped = true
-                    typedLines.append(String(line.dropFirst("→ ".count)))
+                    var firstTyped = String(line.dropFirst("→ ".count))
+                    if firstTyped.hasPrefix(" ✓ ") {
+                        firstTyped.removeFirst()
+                    }
+                    typedLines.append(firstTyped)
                 } else if readingTyped && line.hasPrefix("  ") {
                     typedLines.append(String(line.dropFirst(2)))
                 } else {
@@ -156,6 +178,7 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
             guard !picked.isEmpty || !typedLines.isEmpty else { return nil }
             let typedRaw = typedLines.joined(separator: "\n")
             let isSkipped = picked.isEmpty && typedRaw == Self.skippedText
+            if isSkipped { hasStructuralSignal = true }
             result.append(AnsweredQuestion(
                 header: header,
                 question: question,
@@ -165,7 +188,8 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
             ))
         }
 
-        return result.isEmpty ? nil : result
+        guard hasStructuralSignal, !result.isEmpty else { return nil }
+        return result
     }
 
     private static func parseLegacy(_ text: String) -> [AnsweredQuestion]? {

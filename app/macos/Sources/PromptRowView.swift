@@ -276,6 +276,26 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         answerStack.setMarkedTerms(terms)
     }
 
+    func linkURL(at point: CGPoint) -> URL? {
+        if !answerStack.isHidden {
+            let local = answerStack.convert(point, from: self)
+            if answerStack.bounds.contains(local), let url = answerStack.linkURL(at: local) { return url }
+        }
+        guard let textView = primaryTextView else { return nil }
+        return textView.linkURL(at: textView.convert(point, from: self))
+    }
+
+    func linkRect(at point: CGPoint) -> CGRect? {
+        if !answerStack.isHidden {
+            let local = answerStack.convert(point, from: self)
+            if answerStack.bounds.contains(local), let rect = answerStack.linkRect(at: local) {
+                return convert(rect, from: answerStack)
+            }
+        }
+        guard let textView = primaryTextView else { return nil }
+        return textView.linkRect(at: textView.convert(point, from: self)).map { convert($0, from: textView) }
+    }
+
     func setHovered(_ hovered: Bool) {
         guard isRowHovered != hovered else { return }
         isRowHovered = hovered
@@ -380,6 +400,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        if !answerStack.isHidden { answerStack.updateDividerBackingScale() }
         if lastStyle == .rightPill { applyLayerColors() }
         guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
         let scale = max(1.0, DisplayScale.of(self))
@@ -462,7 +483,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         let hasQuotes = !quotes.isEmpty && event == nil
         let hasAnswers = !answers.isEmpty && event == nil && !hasQuotes
         let hasText = attributedText.length > 0 && !hasAnswers
-        let hasHeaderLabel = hasQuotes && !promptLabel.isEmpty
+        let hasHeaderLabel = (hasQuotes || hasAnswers) && !promptLabel.isEmpty
         let hasAboveAttachments = hasText || hasQuotes || hasAnswers
         textView.isHidden = !hasText
         lastTheme = theme
@@ -505,23 +526,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         }
         func placeAnswers(x: CGFloat, y: CGFloat, width: CGFloat, maxWidth: CGFloat, measured: CGSize) -> CGFloat {
             guard hasAnswers else { return 0 }
-            let placedHeight: CGFloat
-            if width < maxWidth {
-                placedHeight = answerStack.configure(
-                    answers: answers,
-                    width: width,
-                    typography: typography,
-                    theme: theme,
-                    baseWeight: quoteBaseWeight,
-                    inlineCodeFill: answerCodePillFill,
-                    isSide: lastIsSide
-                ).height
-            } else {
-                answerStack.updateDividerWidths(width)
-                placedHeight = measured.height
-            }
-            answerStack.frame = CGRect(x: x, y: y, width: width, height: placedHeight)
-            return placedHeight
+            answerStack.updateDividerWidths(width)
+            answerStack.frame = CGRect(x: x, y: y, width: width, height: measured.height)
+            return measured.height
         }
         func measureHeaderAndQuotes(maxWidth: CGFloat) -> (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat) {
             var labelHeight: CGFloat = 0
@@ -591,8 +598,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         }
 
         func configureText(width: CGFloat) -> CGFloat {
-            let height = textView.configure(attributedText: attributedText, width: width)
-            return hasText ? height : 0
+            guard hasText else { return 0 }
+            return textView.configure(attributedText: attributedText, width: width)
         }
 
         /// The widest thing under the text.
