@@ -36,6 +36,8 @@ final class MediaStore {
 
     /// Asks the Mac for the piece that starts at an offset.
     @ObservationIgnored var fetch: (MediaFile, Int) async -> Piece = { _, _ in .refused(stopped) }
+    /// Asks the Mac for a picture of a video.
+    @ObservationIgnored var fetchPoster: (MediaFile) async -> Data? = { _ in nil }
     /// Which computer the files are on.
     @ObservationIgnored var machine = ""
 
@@ -73,6 +75,23 @@ final class MediaStore {
             tasks[file.id] = nil
             states[file.id] = outcome
         }
+    }
+
+    /// Where a picture of the video `file` is, to show before the video itself is here.
+    func poster(of file: MediaFile) async -> URL? {
+        let machine = machine
+        // Kept like the files themselves, under a name of its own.
+        let picture = MediaFile(path: file.path + ".poster.jpg", stamp: file.stamp)
+        if let kept = cache.kept(picture, on: machine) { return kept }
+        var data: Data?
+        _ = await inTurn {
+            if !Task.isCancelled { data = await fetchPoster(file) }
+            return .refused(Self.stopped)
+        }
+        guard let data, let partial = try? cache.partial() else { return nil }
+        defer { try? FileManager.default.removeItem(at: partial) }
+        guard (try? data.write(to: partial)) != nil else { return nil }
+        return try? cache.keep(partial, as: picture, on: machine)
     }
 
     func stop(_ file: MediaFile) {

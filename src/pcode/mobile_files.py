@@ -19,6 +19,8 @@ import logging
 import os
 import re
 import stat
+import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -39,6 +41,9 @@ PIECE_BYTES = 192 * 1024
 SOUNDS = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".caf"}
 PAGES = {".html", ".htm"}
 KINDS = PICTURES | CLIPS | SOUNDS | PAGES | {".pdf"}
+# The longer side of a clip's poster, in pixels: a phone's width.
+POSTER_SIDE = 1080
+_POSTER_SECONDS = 10
 # How much of a file is read to learn its size or title.
 _HEAD_BYTES = 256 * 1024
 # Of a picture. More is a mistake, and may not fit the numbers a phone counts with.
@@ -212,6 +217,28 @@ def describe(name: str) -> dict:
         return {"path": name, "missing": "Your Mac could not read this file."}
 
 
+def _poster(real: Path) -> bytes:
+    """A frame of the clip at `real` as a JPEG, small enough for one answer to the phone.
+
+    From Quick Look, which comes with macOS and picks a frame that shows something."""
+    with tempfile.TemporaryDirectory(prefix="pcode-poster-") as folder:
+
+        def run(*command: str) -> None:
+            subprocess.run(command, capture_output=True, timeout=_POSTER_SECONDS, check=True)
+
+        run("/usr/bin/qlmanage", "-t", "-s", str(POSTER_SIDE), "-o", folder, str(real))
+        # It succeeds without a picture too, for a clip it can't read.
+        frame, poster = next(Path(folder).glob("*.png"), None), Path(folder) / "poster.jpg"
+        if frame is None:
+            raise FileRefused("This video has no preview.", is_final=True)
+        for quality in ("65", "35", "10"):
+            options = "-s", "format", "jpeg", "-s", "formatOptions", quality
+            run("/usr/bin/sips", *options, str(frame), "--out", str(poster))
+            if poster.stat().st_size <= PIECE_BYTES:
+                return poster.read_bytes()
+    raise FileRefused("This video has no preview.", is_final=True)
+
+
 class AnswerFiles:
     """What the open session shows in answers and pasted pictures."""
 
@@ -246,7 +273,7 @@ class AnswerFiles:
         """The piece of a file the phone's `message` asks for, or why it can't have it."""
         name, stamp = str(message.get("path", "")), str(message.get("stamp", ""))
         offset = message.get("offset", 0)
-        if message.get("session") != self.session or name not in self._names:
+        if not self._shows(message, name):
             return {"error": "No answer in this session shows this file."}
         try:
             with _opened(name) as (file, _, info):
@@ -264,6 +291,28 @@ class AnswerFiles:
             logger.exception("Could not read a file an answer shows")
             return {"error": "Your Mac could not read this file."}
         return {"error": "This file has changed on your Mac.", "media": describe(name)}
+
+    def poster(self, message: dict) -> dict:
+        """A picture of the clip the phone's `message` names, to show before it has it."""
+        name = str(message.get("path", ""))
+        if not self._shows(message, name):
+            return {"error": "No answer in this session shows this file."}
+        try:
+            with _opened(name) as (_, real, info):
+                if real.suffix.lower() not in CLIPS:
+                    return {"error": "Only a video has a preview."}
+                if _stamp(info) != str(message.get("stamp", "")):
+                    return {"error": "This file has changed on your Mac."}
+                data = _poster(real)
+        except FileRefused as refused:
+            return {"error": str(refused)}
+        except OSError, subprocess.SubprocessError:
+            logger.warning("Could not make a video's preview")
+            return {"error": "Your Mac could not make a preview."}
+        return {"error": "", "data": base64.b64encode(data).decode(), "bytes": len(data)}
+
+    def _shows(self, message: dict, name: str) -> bool:
+        return message.get("session") == self.session and name in self._names
 
 
 # What their headers say of them

@@ -369,7 +369,9 @@ private struct FileCard: View {
     @State private var isWanted = false
     @State private var page: Page?
     @State private var visible = false
+    /// Of the video itself, and until it is here, the Mac's.
     @State private var poster: Thumbnail.Picture?
+    @State private var still: Thumbnail.Picture?
     @State private var stopped: String?
 
     private var video: URL? {
@@ -409,12 +411,12 @@ private struct FileCard: View {
         Color.black.opacity(0.86)
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
-                if let poster, video != nil {
-                    Image(decorative: poster.image, scale: 1).resizable().scaledToFit()
+                if let shown = (video == nil ? nil : poster) ?? still {
+                    Image(decorative: shown.image, scale: 1).resizable().scaledToFit()
                 }
             }
             .overlay {
-                Image(systemName: video == nil ? "film" : "play.fill")
+                Image(systemName: video == nil && still == nil ? "film" : "play.fill")
                     .font(.title3).foregroundStyle(.white)
                     .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
             }
@@ -428,6 +430,12 @@ private struct FileCard: View {
             .clipShape(.rect(cornerRadius: 8))
             .accessibilityHidden(true)
             .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+            .task(id: visible ? file.id : nil) {
+                guard visible else { return still = nil }
+                guard video == nil, let place = await gateway.media.poster(of: file) else { return }
+                let picture = await Thumbnail.of(place, maxPixels: 1080)
+                if !Task.isCancelled { still = picture }
+            }
             .task(id: visible ? file.id : nil) {
                 guard visible, stopped != file.id, state == .waiting,
                       MediaStore.previewsVideo(file) else { return }

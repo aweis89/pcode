@@ -632,7 +632,7 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
-            reports=True, questions=True, addresses=self._addresses,
+            reports=True, questions=True, posters=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -667,7 +667,9 @@ class _Connection:
                 elif message.get("type") == "diff":
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
-                    self._spawn(self._send_file(message))
+                    self._spawn(self._send_file(message, self._files.answer))
+                elif message.get("type") == "poster":
+                    self._spawn(self._send_file(message, self._files.poster))
                 elif message.get("type") == "models":
                     self._spawn(self._send_catalog())
                 elif message.get("type") == "usage":
@@ -1059,9 +1061,9 @@ class _Connection:
         tag = str(message.get("tag", ""))
         await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut)
 
-    async def _send_file(self, message: dict) -> None:
+    async def _send_file(self, message: dict, answer_with: Callable[[dict], dict]) -> None:
         try:
-            read = asyncio.to_thread(self._files.answer, message)
+            read = asyncio.to_thread(answer_with, message)
             answer = await asyncio.wait_for(read, READ_SECONDS)
         except TimeoutError:
             answer = {"error": "Your Mac took too long to read this file."}

@@ -213,6 +213,26 @@ struct MediaReferenceTests {
         return String(decoding: try Data(contentsOf: place), as: UTF8.self)
     }
 
+    @Test func aVideoHasAPictureOfItsOwnBeforeItIsHere() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = MediaFile(path: "/tmp/a.mp4", bytes: 9_000_000, stamp: "1")
+        var asked = 0
+        store.fetchPoster = { _ in
+            asked += 1
+            return asked == 1 ? nil : Data("frame".utf8)
+        }
+        #expect(await store.poster(of: clip) == nil)
+        let place = try #require(await store.poster(of: clip))
+        #expect(try Data(contentsOf: place) == Data("frame".utf8) && MediaKind(place) == .image)
+        #expect(await store.poster(of: clip) == place && asked == 2)
+        // The video is still to come.
+        store.recall(clip)
+        #expect(store.state(of: clip) == .waiting)
+        // Another take of it has another picture.
+        _ = await store.poster(of: MediaFile(path: "/tmp/a.mp4", bytes: 9_000_000, stamp: "2"))
+        #expect(asked == 3)
+    }
+
     @Test func piecesMakeTheFileAndItIsKept() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let whole = Array("0123456789".utf8)

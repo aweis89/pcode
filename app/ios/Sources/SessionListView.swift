@@ -102,6 +102,8 @@ struct SessionListView: View {
     @State private var isStarting = false
     @State private var isShowingUsage = false
     @State private var forkTarget: ForkTarget?
+    /// One that didn't start, to change in the sheet it came from.
+    @State private var editedLaunch: Launch?
 
     var body: some View {
         let sections = self.sections
@@ -112,6 +114,9 @@ struct SessionListView: View {
                         Section {
                             ConnectionNotice(server: server)
                         }
+                    }
+                    if !gateway.launchesHere.isEmpty {
+                        Section { ForEach(gateway.launchesHere) { row($0) } }
                     }
                     ForEach(sections) { section in
                         Section {
@@ -192,7 +197,10 @@ struct SessionListView: View {
             }
         } detail: {
             if let selection {
-                TranscriptView(session: selection, roomForInspector: wide) { self.selection = $0 }
+                // Once the Mac has made one, its name takes over from the launch's. The screen stays.
+                TranscriptView(
+                    session: gateway.name(of: selection), roomForInspector: wide,
+                    onOpen: { self.selection = $0 }, onEdit: { editedLaunch = $0 })
                     .id(selection)
             } else {
                 ContentUnavailableView {
@@ -276,6 +284,14 @@ struct SessionListView: View {
                 selection = forked
             }
         }
+        .sheet(item: $editedLaunch) { launch in
+            switch launch.source {
+            case .new:
+                NewSessionView(failed: launch) { restarted($0) }
+            case .fork(let target, _):
+                ForkSessionView(target: target, failed: launch) { restarted($0) }
+            }
+        }
         .onChange(of: shortcuts.pending, initial: true) { _, action in
             guard let action else { return }
             shortcuts.pending = nil
@@ -283,6 +299,7 @@ struct SessionListView: View {
             store.isShowingComputers = false
             isShowingUsage = false
             forkTarget = nil
+            editedLaunch = nil
             markingAllDone = nil
             switch action {
             case .newSession:
@@ -339,8 +356,11 @@ struct SessionListView: View {
     }
 
     private var openSession: Session? {
-        selection.flatMap { name in gateway.sessions.first { $0.isNamed(name) } }
+        openName.flatMap { name in gateway.sessions.first { $0.isNamed(name) } }
     }
+
+    /// `selection` as the Mac calls it.
+    private var openName: String? { selection.map(gateway.name(of:)) }
 
     private var openIsUnread: Bool { openSession.map(gateway.isUnread) == true }
 
@@ -382,7 +402,7 @@ struct SessionListView: View {
     private func setDone(_ session: Session, _ done: Bool) {
         let marked = done ? MarkedDone(session: session, wasUnread: gateway.isUnread(session)) : nil
         let sent = withAnimation(reduceMotion ? nil : .default) { gateway.setDone(done, for: [session]) }
-        if done, let selection, session.isNamed(selection) {
+        if done, let openName, session.isNamed(openName) {
             // Back to the list, for the next one.
             self.selection = nil
             visibility = .all
@@ -473,7 +493,26 @@ struct SessionListView: View {
     }
 
     private func rows(in section: SessionSection) -> [Session] {
-        Sidebar.rows(in: section, folded: isFolded(section.group), open: selection, lastRead: lastRead)
+        Sidebar.rows(in: section, folded: isFolded(section.group), open: openName, lastRead: lastRead)
+    }
+
+    private func restarted(_ launch: String) {
+        editedLaunch = nil
+        selection = launch
+    }
+
+    private func row(_ launch: Launch) -> some View {
+        NavigationLink(value: launch.id) { LaunchRow(launch: launch) }
+            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+            .swipeActions(edge: .trailing) {
+                if launch.problem != nil {
+                    Button("Discard", systemImage: "trash", role: .destructive) {
+                        if selection == launch.id { selection = nil }
+                        gateway.discard(launch)
+                    }
+                }
+            }
+            .accessibilityIdentifier("launch")
     }
 
     private func row(_ session: Session, in group: SessionGroup) -> some View {
@@ -485,7 +524,7 @@ struct SessionListView: View {
         }
         .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
         .listRowBackground(rowBackground(
-            for: group, selected: selection.map(session.isNamed) == true, hasFailed: session.state == "failed"))
+            for: group, selected: openName.map(session.isNamed) == true, hasFailed: session.state == "failed"))
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if gateway.listsToDo {
                 DoneButton(session: session).tint(gateway.isDone(session) ? .gray : .green)
@@ -553,7 +592,7 @@ struct SessionListView: View {
     }
 
     @ViewBuilder private func emptyState(isFiltered: Bool) -> some View {
-        if gateway.sessions.isEmpty {
+        if gateway.sessions.isEmpty, gateway.launchesHere.isEmpty {
             switch gateway.status {
             case .connected where gateway.isListCurrent:
                 ContentUnavailableView {

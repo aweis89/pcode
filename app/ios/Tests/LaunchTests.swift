@@ -1,0 +1,146 @@
+import Foundation
+import Testing
+
+@testable import PcodeMobile
+
+@MainActor struct LaunchTests {
+    private func gateway() throws -> Gateway {
+        let suite = "test-\(UUID().uuidString)"
+        let gateway = Gateway(defaults: try #require(UserDefaults(suiteName: suite)))
+        gateway.receive(.hello(version: Gateway.version, fork: true))
+        return gateway
+    }
+
+    private func row(_ id: String, _ kind: String, _ text: String, turn: String? = nil) -> Row {
+        var row = Row(id: id, kind: kind, text: text)
+        row.turn = turn
+        return row
+    }
+
+    private func request(_ type: String, to mac: FakeMac) async throws -> [String: Any] {
+        for _ in 0..<250 {
+            for text in mac.requests {
+                let found = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+                if let found, found["type"] as? String == type { return found }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw CancellationError()
+    }
+
+    private func connected(to mac: FakeMac) async throws -> Gateway {
+        mac.saysItPings = true
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let suite = "test-\(UUID().uuidString)"
+        let gateway = Gateway(defaults: try #require(UserDefaults(suiteName: suite)), phoneKey: { PhoneKey() })
+        gateway.connect(to: server)
+        try await until { gateway.status == .connected }
+        return gateway
+    }
+
+    private func until(_ isDone: () -> Bool) async throws {
+        for _ in 0..<250 where !isDone() { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(isDone())
+    }
+
+    private let launch = Launch(source: .new(Project(path: "/p", name: "p")), text: "Fix the login")
+
+    /// What left the app on "Loading conversation" for good: SwiftUI made the screen twice.
+    @Test func aScreenThatWasReplacedDoesNotCloseTheSession() throws {
+        let gateway = try gateway(), first = UUID(), second = UUID()
+        gateway.open("s", on: first)
+        gateway.open("s", on: second)
+        gateway.close("s", on: first)
+        #expect(gateway.transcript?.session == "s")
+        gateway.close("s", on: second)
+        #expect(gateway.transcript == nil)
+    }
+
+    @Test func theConversationOfANewSessionIsThereAtOnceAndBecomesItsOwn() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        let gateway = try await connected(to: mac)
+        defer { gateway.disconnect() }
+        gateway.launch(launch)
+        gateway.open(launch.id)
+        #expect(gateway.transcript?.isLoaded == true && gateway.transcript?.isWorking == true)
+        #expect(gateway.opening(of: launch.id)?.text == "Fix the login")
+        #expect(gateway.launchesHere.map(\.id) == [launch.id])
+
+        // One written meanwhile waits for the session.
+        gateway.drafts[launch.id] = "And the logout"
+        gateway.sendDraft(to: launch.id)
+        gateway.drafts[launch.id] = "Half a"
+        let asked = try await request("start", to: mac)
+        #expect(asked["text"] as? String == "Fix the login" && asked["project"] as? String == "/p")
+        #expect(!mac.requests.contains { $0.contains(#""type":"send""#) || $0.contains(#""type":"open""#) })
+
+        mac.push(["type": "done", "tag": try #require(asked["tag"]), "error": "", "session": "host"])
+        try await until { gateway.launches.isEmpty }
+        #expect(gateway.name(of: launch.id) == "host" && gateway.drafts["host"] == "Half a")
+        #expect(try await request("open", to: mac)["session"] as? String == "host")
+        let sent = try await request("send", to: mac)
+        #expect(sent["session"] as? String == "host" && sent["text"] as? String == "And the logout")
+        try await until { gateway.transcript?.preview == nil }
+        #expect(gateway.transcript?.session == "host")
+
+        // The Mac's copy waiting for the session doesn't take its place; the prompt does.
+        gateway.receive(.status(session: "host", working: true, queued: ["Fix the login"]))
+        #expect(gateway.opening(of: "host") != nil)
+        gateway.receive(.rows(session: "host", rows: [row("r0", "prompt", "Fix the login")]))
+        #expect(gateway.opening(of: "host") == nil)
+    }
+
+    @Test func oneThatFailsKeepsItsMessageToTryAgainOrChange() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        let gateway = try await connected(to: mac)
+        defer { gateway.disconnect() }
+        gateway.launch(launch)
+        gateway.open(launch.id)
+        let asked = try await request("start", to: mac)
+        mac.push(["type": "done", "tag": try #require(asked["tag"]), "error": "No such model.", "session": ""])
+        try await until { gateway.launches.first?.problem != nil }
+        #expect(gateway.opening(of: launch.id)?.state == .failed("No such model."))
+        #expect(gateway.transcript?.isWorking == false)
+
+        gateway.relaunch(launch.id)
+        #expect(gateway.launches.first?.problem == nil && gateway.transcript?.isWorking == true)
+        try await until { mac.requests.count { $0.contains(#""type":"start""#) } == 2 }
+        let again = try #require(mac.requests.last { $0.contains(#""type":"start""#) })
+        let tag = try #require((JSONSerialization.jsonObject(with: Data(again.utf8)) as? [String: Any])?["tag"])
+        mac.push(["type": "done", "tag": tag, "error": "No such model.", "session": ""])
+        try await until { gateway.launches.first?.problem != nil }
+
+        gateway.drafts[launch.id] = "For later"
+        let changed = Launch(source: launch.source, text: "Fix the login page")
+        gateway.launch(changed, replacing: launch.id)
+        #expect(gateway.launches.map(\.id) == [changed.id])
+        #expect(gateway.outgoing(to: changed.id).map(\.text) == ["Fix the login page"])
+        #expect(gateway.drafts[changed.id] == "For later")
+    }
+
+    @Test func aForksNoteIsNoWorkWhileItsMessageWaits() {
+        let rows = [row("1", "prompt", "a"), row("2", "answer", "A"), row("3", "note", "Forked from S")]
+        let items = TranscriptItem.items(rows, isWorking: true, isWaiting: true)
+        #expect(!items.contains { if case .work(let work) = $0 { work.isRunning } else { false } })
+    }
+
+    @Test func aForkStartsWithWhatItGoesOnFrom() {
+        let rows = [
+            row("1", "prompt", "a", turn: "t1"), row("2", "answer", "A", turn: "t1"),
+            row("3", "prompt", "b", turn: "t2"), row("4", "tool", "x"),
+        ]
+        func ids(turn: String?, isWorking: Bool, hasMessage: Bool) -> [String] {
+            let target = ForkTarget(
+                session: "s", title: "S", turn: turn, excerpt: nil, choice: ModelChoice(), isWorking: isWorking,
+                hasUncommittedChanges: false)
+            return Launch.rows(of: target, in: rows, hasMessage: hasMessage).map(\.id)
+        }
+        #expect(ids(turn: "t1", isWorking: true, hasMessage: true) == ["1", "2"])
+        #expect(ids(turn: "gone", isWorking: false, hasMessage: true) == [])
+        #expect(ids(turn: nil, isWorking: true, hasMessage: true) == ["1", "2", "3", "4"])
+        // Its prompt comes back as a draft.
+        #expect(ids(turn: nil, isWorking: true, hasMessage: false) == ["1", "2"])
+    }
+}

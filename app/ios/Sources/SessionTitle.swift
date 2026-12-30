@@ -72,9 +72,13 @@ struct SessionTitle: View {
 
     var body: some View {
         let row = gateway.sessions.first { $0.isNamed(session) }
+        // The Mac has no title for it until its first turn is under way.
+        let origin = row?.isUnsaved == false ? nil : gateway.origin(of: session)
+        let title = origin?.title ?? row?.title ?? "Session"
+        let project = origin.flatMap(gateway.project(of:)) ?? row?.project
         Menu {
             if let row {
-                Section(row.title) {
+                Section(title) {
                     SessionActionsMenu(row: row)
                     if let fork {
                         Button("Fork Session", systemImage: "arrow.triangle.branch", action: fork)
@@ -83,7 +87,7 @@ struct SessionTitle: View {
                     }
                 }
                 Section {
-                    Label(row.project, systemImage: "folder")
+                    Label(project ?? row.project, systemImage: "folder")
                     if let branch = row.branch { Label(branch, systemImage: "arrow.triangle.branch") }
                 }
             }
@@ -94,7 +98,7 @@ struct SessionTitle: View {
                     if let server = store.selected {
                         MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
                     }
-                    if let row {
+                    if let row, origin == nil {
                         if row.group == "needs", gateway.group(of: row) == .needs {
                             if row.state == "failed" {
                                 Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
@@ -106,6 +110,8 @@ struct SessionTitle: View {
                         }
                         Text([row.project, row.branch].compactMap { $0 }.joined(separator: " · "))
                             .truncationMode(.middle)
+                    } else if let project {
+                        Text(project).truncationMode(.middle)
                     } else if let server = store.selected {
                         Text(server.name)
                     }
@@ -115,7 +121,7 @@ struct SessionTitle: View {
                     if let row, gateway.isPinned(row) {
                         Image(systemName: "pin.fill").font(.caption2).accessibilityLabel("Pinned")
                     }
-                    Text(row?.title ?? "Session").font(.headline)
+                    Text(title).font(.headline)
                     Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
                 }
             }

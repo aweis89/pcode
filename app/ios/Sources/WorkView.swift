@@ -42,6 +42,22 @@ struct WorkLine: View {
     }
 }
 
+/// The same line, before there is any work to open.
+struct WorkingLine: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ProgressView().controlSize(.mini)
+            Text(title).fontWeight(.medium)
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("work")
+    }
+}
+
 /// Everything a turn did, in order.
 struct WorkSteps: View {
     let work: Work

@@ -195,6 +195,42 @@ def test_prompt_pictures_only_allow_the_sessions_own_pastes(tmp_path, monkeypatc
     assert ask(files, image, describe(str(other))["stamp"])["error"]
 
 
+def test_a_video_has_a_picture_before_it_is_fetched(tmp_path, monkeypatch):
+    clip, other = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    for path in (clip, other):
+        path.write_bytes(b"clip")
+    (picture := tmp_path / "c.png").write_bytes(png(4, 3))
+    commands = []
+
+    def run(command, **options):
+        commands.append(command)
+        if command[0].endswith("qlmanage"):
+            (Path(command[command.index("-o") + 1]) / "a.mp4.png").write_bytes(b"frame")
+        else:
+            # Too large for one answer until it is squeezed.
+            size = mobile_files.PIECE_BYTES + 1 if "65" in command else 9
+            Path(command[-1]).write_bytes(b"j" * size)
+
+    monkeypatch.setattr(mobile_files.subprocess, "run", run)
+    files, stamp = showing(clip, picture), describe(str(clip))["stamp"]
+
+    def poster(path, stamp, session="s"):
+        return files.poster({"session": session, "path": str(path), "stamp": stamp})
+
+    reply = poster(clip, stamp)
+    assert (reply["error"], base64.b64decode(reply["data"])) == ("", b"j" * 9)
+    assert len(commands) == 3
+    # Only of what the open session shows, as it was described, and only of a video.
+    assert poster(other, describe(str(other))["stamp"])["error"]
+    assert poster(clip, stamp, session="t")["error"]
+    assert poster(clip, "old")["error"]
+    assert poster(picture, describe(str(picture))["stamp"])["error"]
+    assert len(commands) == 3
+    # Quick Look says that all went well when it can't read one.
+    monkeypatch.setattr(mobile_files.subprocess, "run", lambda *_, **__: None)
+    assert poster(clip, stamp) == {"error": "This video has no preview."}
+
+
 def test_a_changed_file_says_so_and_what_it_is_now(tmp_path):
     path = tmp_path / "a.png"
     path.write_bytes(png(2, 2))
@@ -358,7 +394,7 @@ def test_a_disk_that_never_answers_is_given_up_on(tmp_path, monkeypatch):
         phone = mobile._Connection(Phone(), mobile._Keeper(), mobile.SessionIndex())
         try:
             assert "too long" in (await phone._describe("/a.png"))["missing"]
-            await phone._send_file({"tag": "t"})
+            await phone._send_file({"tag": "t"}, phone._files.answer)
             assert "too long" in phone.channel.sent[0]["error"]
         finally:
             release.set()

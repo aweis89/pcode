@@ -47,23 +47,28 @@ struct ForkTarget: Identifiable, Equatable {
 /// write its first message right away while staying unblocked.
 struct ForkSessionView: View {
     let target: ForkTarget
+    /// One that failed, to change and try again.
+    let failed: Launch?
     let onFork: (String) -> Void
 
     @Environment(Gateway.self) private var gateway
     @Environment(\.dismiss) private var dismiss
     @State private var voice = VoiceDraft()
     @AppStorage("PCodeSpeechCleanup") private var cleanup = true
-    @State private var text = ""
-    @State private var files: [Attachment] = []
+    @State private var text: String
+    @State private var files: [Attachment]
     @State private var isAttaching = false
     @State private var choice: ModelChoice
-    @State private var isForking = false
     @State private var problem: String?
 
-    init(target: ForkTarget, onFork: @escaping (String) -> Void) {
+    init(target: ForkTarget, failed: Launch? = nil, onFork: @escaping (String) -> Void) {
         self.target = target
+        self.failed = failed
         self.onFork = onFork
-        _choice = State(initialValue: target.choice)
+        _text = State(initialValue: failed?.text ?? "")
+        _files = State(initialValue: failed?.files ?? [])
+        _choice = State(initialValue: failed?.choice ?? target.choice)
+        _problem = State(initialValue: failed?.problem)
     }
 
     private var hasMessage: Bool {
@@ -71,7 +76,7 @@ struct ForkSessionView: View {
     }
 
     private var canFork: Bool {
-        guard gateway.status == .connected, !isForking, !isAttaching else { return false }
+        guard gateway.status == .connected, !isAttaching else { return false }
         return !voice.active || voice.listening
     }
 
@@ -143,15 +148,12 @@ struct ForkSessionView: View {
                         .disabled(voice.active)
                     DictationControls(voice: voice, draft: $text, showsTitle: true)
                 } footer: {
-                    if isForking {
-                        Label { Text("Forking on your Mac") } icon: { ProgressView() }
-                    } else if let problem = voice.problem ?? problem {
+                    if let problem = voice.problem ?? problem {
                         Label(problem, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
                 }
             }
-            .disabled(isForking)
             .navigationTitle(target.turn == nil ? "Fork Session" : "Fork from Here")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -159,7 +161,7 @@ struct ForkSessionView: View {
                     Button("Cancel") {
                         voice.cancel()
                         dismiss()
-                    }.disabled(isForking)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirmTitle) {
@@ -177,37 +179,15 @@ struct ForkSessionView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(voice.active || isForking || !text.isEmpty || !files.isEmpty)
+        .interactiveDismissDisabled(voice.active || !text.isEmpty || !files.isEmpty)
     }
 
     private func fork() {
-        voice.problem = nil
-        isForking = true
-        problem = nil
-        let delta = ForkTarget.modelDelta(from: target.choice, to: choice)
-        Task {
-            let reply = await gateway.fork(
-                target.session, from: target.turn, sending: text, attaching: files, on: delta)
-            isForking = false
-            if let error = reply.error {
-                problem = error
-                // The fork exists even if tuning or sending failed: open it and keep the draft.
-                guard let session = reply.session else { return }
-                let key = gateway.key(session)
-                if hasMessage {
-                    gateway.drafts[key] = text
-                    gateway.attachments[key] = files
-                } else if let draft = reply.draft, !draft.isEmpty {
-                    gateway.drafts[key] = draft
-                }
-                gateway.problems[key] = error
-                onFork(session)
-            } else if let session = reply.session {
-                if let draft = reply.draft, !draft.isEmpty, !hasMessage {
-                    gateway.drafts[gateway.key(session)] = draft
-                }
-                onFork(session)
-            }
-        }
+        // One that failed may have been forked from a conversation no longer on screen.
+        let launch = Launch(
+            source: failed?.source ?? .fork(target, rows: gateway.rows(for: target, hasMessage: hasMessage)),
+            text: text, files: files, choice: choice)
+        gateway.launch(launch, replacing: failed?.id)
+        onFork(launch.id)
     }
 }

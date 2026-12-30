@@ -92,6 +92,8 @@ final class Gateway {
     private(set) var frequentModels: [String] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
+    /// The screen that opened it last.
+    private var viewer: UUID?
     /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
     private(set) var usageProfiles: [UsageProfile] = []
     /// The profile currently shown in Usage, or nil before the Mac has named any.
@@ -116,6 +118,8 @@ final class Gateway {
     private(set) var syncsDone = false
     /// Whether this Mac pushes and dismisses `ask_user` questions.
     private(set) var hasQuestions = false
+    /// Whether this Mac makes pictures of videos.
+    private(set) var hasPosters = false
     /// In-progress question answers, keyed by `"\(sessionKey)|\(questionID)"`, so partial
     /// multi-question answers survive folding or switching sessions.
     @ObservationIgnored private var questionDrafts: [String: MobileQuestionDraft] = [:]
@@ -143,6 +147,10 @@ final class Gateway {
     /// Messages sent and not yet in the conversation, by session. Kept here, as its screen can
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
+    /// Sessions the Mac is still making, or failed to.
+    private(set) var launches: [Launch] = []
+    /// Those it has made since, by `Launch.id`: what the session is called, and what it began as.
+    private(set) var launched: [String: (session: String, launch: Launch)] = [:]
     /// The most bytes one attached file can have. Nil when this Mac takes none.
     private(set) var uploadLimit: Int?
     /// Messages on their way, and whether to disconnect once none are: the app is out of sight.
@@ -241,6 +249,7 @@ final class Gateway {
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
+        media.fetchPoster = { [weak self] file in await self?.poster(of: file) }
         reports.onNew = { [weak self] in
             self?.hasOfferedReports = false
             self?.offerReports()
@@ -364,6 +373,7 @@ final class Gateway {
         syncsPins = false
         syncsDone = false
         hasQuestions = false
+        hasPosters = false
         for draft in questionDrafts.values { draft.cancelAdvance() }
         questionDrafts = [:]
         settledQuestions = [:]
@@ -376,16 +386,25 @@ final class Gateway {
         media.leave()
     }
 
+    /// Show the conversation of `session` on the screen `viewer`.
+    func open(_ session: String, on viewer: UUID) {
+        self.viewer = viewer
+        open(session)
+    }
+
     func open(_ session: String) {
+        let launch = launches.first { $0.id == session }
         if transcript?.session != session {
             media.leave()
             leaveReading()
-            transcript = Transcript(session: session)
+            transcript = launch.map(Transcript.init(of:)) ?? Transcript(session: session)
         }
         isTranscriptCurrent = false
         updateReading()
+        // The Mac doesn't know it yet.
+        guard launch == nil else { return }
         // After a drop, with the conversation still on screen: it isn't laid out from nothing.
-        let isBack = transcript?.isLoaded == true
+        let isBack = transcript?.isLoaded == true && transcript?.preview == nil
         trail.note("\(isBack ? "reopen" : "open") \(session)")
         opened = isBack ? nil : .now
         send(["type": "open", "session": session, "appends": true])
@@ -496,7 +515,13 @@ final class Gateway {
     }
 
     /// What `drafts` and `problems` know the session named `name` by.
-    func key(_ name: String) -> String { sessions.first { $0.isNamed(name) }?.id ?? name }
+    func key(_ name: String) -> String {
+        let name = self.name(of: name)
+        return sessions.first { $0.isNamed(name) }?.id ?? name
+    }
+
+    /// What the Mac calls the session opened as `name`, which can be a launch it has made since.
+    func name(of name: String) -> String { launched[name]?.session ?? name }
 
     /// Mark `session` read by hand, which also clears its failure.
     func markRead(_ session: Session) {
@@ -664,6 +689,14 @@ final class Gateway {
 
     private static func seconds(since start: ContinuousClock.Instant) -> String {
         (ContinuousClock.now - start).formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 2)))
+    }
+
+    /// The screen `viewer` went away. SwiftUI can make a second one for the same session, as when
+    /// a sheet closes over it, and the first goes after the second has come: closing it then would
+    /// leave the second waiting for a conversation nobody asks for.
+    func close(_ session: String, on viewer: UUID) {
+        guard viewer == self.viewer else { return }
+        close(session)
     }
 
     func close(_ session: String) {
@@ -897,6 +930,7 @@ final class Gateway {
     /// without it.
     func hold(on session: String) -> String? {
         if status != .connected { return "Sends when connected" }
+        if launches.contains(where: { $0.id == session && $0.problem == nil }) { return "Sends once it has started" }
         let isStuck = outbox[key(session)]?.contains { if case .failed = $0.state { true } else { false } }
         return isStuck == true ? "Waits for the one above" : nil
     }
@@ -941,7 +975,7 @@ final class Gateway {
     /// written. Without a connection it waits for the next one.
     private func deliver(to session: String) {
         func next() -> Outgoing? {
-            guard status == .connected, let first = outbox[key(session)]?.first(where: { $0.state != .sent }),
+            guard status == .connected, !launches.contains(where: { $0.id == session }), let first = outbox[key(session)]?.first(where: { $0.state != .sent }),
                   first.state == .waiting, first.server == server?.id else { return nil }
             return first
         }
@@ -1011,6 +1045,22 @@ final class Gateway {
             try? await Task.sleep(for: .milliseconds(300))
         }
         return .refused(MediaStore.stopped)
+    }
+
+    /// A picture of a video, before it is here. Nil when there is none to have, or none now.
+    private func poster(of file: MediaFile) async -> Data? {
+        while !Task.isCancelled, let session = transcript?.session {
+            if status == .failed(.refused) || status == .failed(.incompatible) { return nil }
+            if status == .connected, isTranscriptCurrent {
+                guard hasPosters else { return nil }
+                let reply = await request([
+                    "type": "poster", "session": session, "path": file.path, "stamp": file.stamp ?? "",
+                ])
+                if !reply.wasDropped { return reply.piece?.data }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return nil
     }
 
     /// Give the Mac `files`: `text` with their names there, or why it doesn't have them.
@@ -1146,41 +1196,158 @@ final class Gateway {
         return nil
     }
 
-    /// Start a session in `project` with its first message.
-    func start(
-        _ text: String, attaching files: [Attachment], in project: String, on choice: ModelChoice
-    ) async -> Reply {
-        deliveries += 1
-        defer { delivered() }
-        let (message, problem) = await upload(files, with: text)
-        guard let message else { return Reply(error: problem) }
-        return await request([
-            "type": "start", "project": project, "text": message,
-            "model": choice.model, "effort": choice.effort,
-        ])
+    /// Start or fork a session. Returns at once: `Launch.id` names it from here on, also once the
+    /// Mac has made it (`launched`). `replacing` is one that failed and was edited since.
+    func launch(_ launch: Launch, replacing old: String? = nil) {
+        var launch = launch
+        launch.server = server?.id
+        launch.problem = nil
+        launches.insert(launch, at: 0)
+        if launch.hasMessage {
+            outbox[launch.id] = [Outgoing(
+                text: launch.text, files: launch.files, server: launch.server, opens: true, state: .sending)]
+        }
+        if let old {
+            outbox[old]?.removeAll(where: \.opens)
+            rename(old, to: launch.id)
+            launches.removeAll { $0.id == old }
+        }
+        run(launch)
     }
 
-    /// Fork `session` (optionally from a specific `turn`), with an optional model change and
-    /// first message.
-    func fork(
-        _ session: String, from turn: String? = nil, sending text: String = "",
-        attaching files: [Attachment] = [], on choice: ModelChoice = ModelChoice()
-    ) async -> Reply {
+    /// What a fork of `target` starts with, if that conversation is the one open.
+    func rows(for target: ForkTarget, hasMessage: Bool) -> [Row] {
+        guard let transcript, transcript.isLoaded, key(transcript.session) == key(target.session) else { return [] }
+        return Launch.rows(of: target, in: transcript.rows, hasMessage: hasMessage)
+    }
+
+    /// Try one that failed again.
+    func relaunch(_ id: String) {
+        guard let index = launches.firstIndex(where: { $0.id == id && $0.problem != nil }) else { return }
+        launches[index].problem = nil
+        if let item = opening(of: id) { update(item.id) { $0.state = .sending } }
+        showAgain(launches[index])
+        run(launches[index])
+    }
+
+    /// Forget one that failed, with its message.
+    func discard(_ launch: Launch) {
+        guard launches.contains(where: { $0.id == launch.id && $0.problem != nil }) else { return }
+        launches.removeAll { $0.id == launch.id }
+        outbox[launch.id] = nil
+        drafts[launch.id] = nil
+        attachments[launch.id] = nil
+        quotes[launch.id] = nil
+        problems[launch.id] = nil
+    }
+
+    /// Those of the computer it is connected to.
+    var launchesHere: [Launch] { launches.filter { $0.server == server?.id } }
+
+    /// The first message of `session`, until its conversation has it.
+    func opening(of session: String) -> Outgoing? { outgoing(to: session).first(where: \.opens) }
+
+    /// The name of the project it is in: a fork's is the one it goes on from.
+    func project(of launch: Launch) -> String? {
+        switch launch.source {
+        case .new(let project): project.name
+        case .fork(let target, _): sessions.first { $0.isNamed(target.session) }?.project
+        }
+    }
+
+    /// What `session` was started as from here, if it was since this app opened.
+    func origin(of session: String) -> Launch? {
+        launches.first { $0.id == session } ?? launched.values.first { key($0.session) == key(session) }?.launch
+    }
+
+    private func run(_ launch: Launch) {
         deliveries += 1
-        defer { delivered() }
-        let (message, problem) = await upload(files, with: text)
+        Task {
+            defer { delivered() }
+            let start = ContinuousClock.now
+            let reply = await ask(for: launch)
+            let outcome = reply.session ?? (reply.wasDropped ? "dropped" : "failed")
+            trail.note("\(launch.progress.lowercased()) gave \(outcome) after \(Self.seconds(since: start))")
+            finish(launch, reply)
+        }
+    }
+
+    private func ask(for launch: Launch) async -> Reply {
+        let (message, problem) = await upload(launch.files, with: launch.text)
         guard let message else { return Reply(error: problem) }
-        var payload: [String: Any] = ["type": "fork", "session": key(session)]
-        if let turn, !turn.isEmpty { payload["turn"] = turn }
-        if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { payload["text"] = message }
-        if !choice.model.isEmpty { payload["model"] = choice.model }
-        if !choice.effort.isEmpty { payload["effort"] = choice.effort }
-        trail.note("fork \(key(session))")
-        let start = ContinuousClock.now
-        let reply = await request(payload)
-        let outcome = reply.session ?? (reply.wasDropped ? "dropped" : "failed")
-        trail.note("forked into \(outcome) after \(Self.seconds(since: start))")
-        return reply
+        if let item = opening(of: launch.id) {
+            let wanted = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            update(item.id) { item in
+                item.message = message
+                item.shownBefore = launch.rows.count {
+                    $0.kind == "prompt" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == wanted
+                }
+            }
+        }
+        var payload: [String: Any]
+        switch launch.source {
+        case .new(let project):
+            payload = [
+                "type": "start", "project": project.path, "text": message,
+                "model": launch.choice.model, "effort": launch.choice.effort,
+            ]
+        case .fork(let target, _):
+            let choice = ForkTarget.modelDelta(from: target.choice, to: launch.choice)
+            payload = ["type": "fork", "session": key(target.session)]
+            if let turn = target.turn, !turn.isEmpty { payload["turn"] = turn }
+            if launch.hasMessage { payload["text"] = message }
+            if !choice.model.isEmpty { payload["model"] = choice.model }
+            if !choice.effort.isEmpty { payload["effort"] = choice.effort }
+        }
+        return await request(payload)
+    }
+
+    private func finish(_ launch: Launch, _ reply: Reply) {
+        guard let index = launches.firstIndex(where: { $0.id == launch.id }) else { return }
+        let item = opening(of: launch.id)
+        guard let session = reply.session else {
+            let problem = reply.error ?? "Your Mac did not say what became of it."
+            launches[index].problem = problem
+            if let item { update(item.id) { $0.state = .failed(problem) } }
+            return showAgain(launches[index])
+        }
+        launches.remove(at: index)
+        launched[launch.id] = (session, launch)
+        let name = key(session)
+        rename(launch.id, to: name)
+        if let draft = reply.draft, !launch.hasMessage {
+            // Before anything typed since.
+            drafts[name] = [draft, drafts[name] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        if let item {
+            // With an error it is running, only without the message, which can be sent again.
+            update(item.id) { $0.state = reply.error.map(Outgoing.State.failed) ?? .sent }
+            if reply.error == nil { Task { await letGo(of: item.id, in: session) } }
+        } else if let error = reply.error {
+            problems[name] = error
+        }
+        if transcript?.session == launch.id {
+            transcript?.session = session
+            open(session)
+        }
+        deliver(to: name)
+    }
+
+    /// Its conversation, if it is the one on screen, after it failed or was tried again.
+    private func showAgain(_ launch: Launch) {
+        if transcript?.session == launch.id { transcript = Transcript(of: launch) }
+    }
+
+    /// Drop a first message the Mac has and shows in other words. It stays while the conversation
+    /// comes in and the session has yet to take it.
+    private func letGo(of item: UUID, in session: String) async {
+        var seconds = 0
+        while seconds < 3, outbox.values.contains(where: { $0.contains { $0.id == item } }) {
+            try? await Task.sleep(for: .seconds(1))
+            guard let transcript, key(transcript.session) == key(session) else { break }
+            if transcript.preview == nil, transcript.queued.isEmpty { seconds += 1 }
+        }
+        for key in outbox.keys { outbox[key]?.removeAll { $0.id == item } }
     }
 
     /// Give the Mac what iOS said about crashes, once what the user waits for is here.
@@ -1391,11 +1558,31 @@ final class Gateway {
         }
     }
 
+    /// Keep what was typed for and sent to a session that has another name now.
+    private func rename(_ old: String, to new: String) {
+        if let draft = drafts.removeValue(forKey: old) { drafts[new] = draft }
+        if let picked = quotes.removeValue(forKey: old) { quotes[new] = picked }
+        if let items = outbox.removeValue(forKey: old) { outbox[new, default: []] += items }
+        if let files = attachments.removeValue(forKey: old) { attachments[new] = files }
+        if let edit = editing.removeValue(forKey: old) { editing[new] = edit }
+        if submittingEdit.remove(old) != nil { submittingEdit.insert(new) }
+        if let problem = problems.removeValue(forKey: old) { problems[new] = problem }
+        let prefix = "\(old)|"
+        for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(prefix) {
+            questionDrafts.removeValue(forKey: draftKey)
+            questionDrafts["\(new)|\(draftKey.dropFirst(prefix.count))"] = draft
+        }
+        for (settledKey, when) in settledQuestions where settledKey.hasPrefix(prefix) {
+            settledQuestions.removeValue(forKey: settledKey)
+            settledQuestions["\(new)|\(settledKey.dropFirst(prefix.count))"] = when
+        }
+    }
+
     /// Not private, so tests can say what the Mac would.
     @discardableResult
     func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let posters, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1411,6 +1598,7 @@ final class Gateway {
             syncsDone = doneSync
             takesReports = reports
             hasQuestions = questions
+            hasPosters = posters
             hasOfferedReports = false
             learn(addresses)
             for session in outbox.keys { deliver(to: session) }
@@ -1422,25 +1610,10 @@ final class Gateway {
             self.sessions = sessions
             isListCurrent = true
             // One opened as it started went by its host, and now has an ID of its own.
-        for session in sessions {
-            guard let host = session.host, !host.isEmpty, host != session.id else { continue }
-            if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
-            if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
-            if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
-            if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
-            if let edit = editing.removeValue(forKey: host) { editing[session.id] = edit }
-            if submittingEdit.remove(host) != nil { submittingEdit.insert(session.id) }
-            if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
-            let hostPrefix = "\(host)|"
-            for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(hostPrefix) {
-                questionDrafts.removeValue(forKey: draftKey)
-                questionDrafts["\(session.id)|\(draftKey.dropFirst(hostPrefix.count))"] = draft
+            for session in sessions {
+                guard let host = session.host, !host.isEmpty, host != session.id else { continue }
+                rename(host, to: session.id)
             }
-            for (settledKey, when) in settledQuestions where settledKey.hasPrefix(hostPrefix) {
-                settledQuestions.removeValue(forKey: settledKey)
-                settledQuestions["\(session.id)|\(settledKey.dropFirst(hostPrefix.count))"] = when
-            }
-        }
         var liveKeys = Set(sessions.compactMap { session -> String? in
             guard let pending = session.question, !pending.questions.isEmpty else { return nil }
             return questionKey(pending, in: session.id)
@@ -1486,6 +1659,8 @@ final class Gateway {
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }
                 isTranscriptCurrent = true
+                // One started here is laid out already.
+                if transcript?.preview != nil { shown(session) }
             } else if case .ended(let session, _) = message, session == transcript?.session {
                 isTranscriptCurrent = true
             } else if case .question(let session, let pending) = message, pending == nil {

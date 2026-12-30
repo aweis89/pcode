@@ -137,7 +137,7 @@ Click **Show QR Code**, then tap **Scan the Code** in the app or point your devi
 
 ### Working through sessions on iPhone and iPad
 
-The list is a [To Do list](sessions.md#sidebar-views), shared with the Mac: a session stays until you mark it done, also after you've read it. Swipe left to mark one done, or tap the checkmark at the top of an open conversation, which takes you back to the list for the next one. **Undo** shows for a few seconds. Done sessions wait in **Done** at the bottom, where a swipe left moves one back, and a new turn brings it back by itself.
+The list is a [To Do list](sessions.md#sidebar-views), shared with the Mac: a session stays until you mark it done, also after you've read it. Swipe left to mark one done, or tap **Mark Done** under the last answer or the checkmark at the top of an open conversation, which takes you back to the list for the next one. **Undo** shows for a few seconds. Done sessions wait in **Done** at the bottom, where a swipe left moves one back, and a new turn brings it back by itself.
 
 Swipe right to pin a session. Hold a row, or tap the title of the open conversation, for everything else, such as marking it unread or forking it. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
 
@@ -159,9 +159,11 @@ What your phone and Mac say to each other is end-to-end encrypted: only the two 
 
 In the iPhone app, the mark beside your computer's name says whether you can control it right now: a green dot means it is connected and what you see is up to date. If it stops answering, the app says so within about half a minute, grays out what it last received and keeps trying. Tap the name to see all your computers, when each was last seen, and to **Ping** one or switch to it. The app can't wake a sleeping Mac, so turn on [**Keep Mac awake**](sessions.md) on one you want to reach from elsewhere.
 
+A new session or fork opens as soon as you tap **Start** or **Fork**, with your message in it, while your Mac gets it ready. You can write the next message meanwhile. If it can't start, your message stays there with **Edit** and **Try Again**.
+
 Tap **+** beside the message box to add screenshots and photos from your library, an image you copied, or any file up to 25 MB. Images go to the model with your message, and other files are saved on your Mac for it to read.
 
-In an answer, drag the divider between matching screenshots to see what changed, or tap either side to open it full screen. Small videos (up to 5 MB) load a preview when you scroll to them. Tap to watch. Larger videos wait for a tap before downloading.
+In an answer, drag the divider between matching screenshots to see what changed, or tap either side to open it full screen. Videos show a picture of what is in them. Tap to watch: small ones (up to 5 MB) are already loaded by the time you scroll to them, and larger ones download first.
 
 A message leaves the box as soon as you tap Send and shows faded until your Mac has it, so you can keep typing or send another. Without a connection it waits and goes once there is one. If it can't be sent, tap **Try Again** or **Edit** under it.
 

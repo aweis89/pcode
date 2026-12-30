@@ -41,11 +41,15 @@ struct TranscriptView: View {
     let session: String
     var roomForInspector = false
     var onOpen: (String) -> Void = { _ in }
+    /// Go back to the sheet with one that didn't start.
+    var onEdit: (Launch) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
+    /// This screen, to the gateway.
+    @State private var viewer = UUID()
     @State private var isTyping = false
     @State private var isDictating = false
     @State private var inspector = SessionInspector()
@@ -81,13 +85,14 @@ struct TranscriptView: View {
     @State private var lastResize: ContinuousClock.Instant?
 
     private var transcript: Transcript? {
-        gateway.transcript?.session == session ? gateway.transcript : nil
+        // One just started is all here, also before `onAppear` opens it.
+        gateway.transcript?.session == session ? gateway.transcript : launch.map(Transcript.init(of:))
     }
 
     var body: some View {
         let items = TranscriptItem.items(
             transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
-            isWaiting: transcript?.queued.isEmpty == false)
+            isWaiting: transcript?.queued.isEmpty == false || transcript?.preview != nil || opening != nil)
         // Keep the column in our own layout: a system inspector can dismiss itself
         // during rotation before the window has reported its new width.
         HStack(spacing: 0) {
@@ -105,7 +110,7 @@ struct TranscriptView: View {
             ToolbarItem(placement: .principal) {
                 SessionTitle(
                     session: session,
-                    fork: gateway.canFork && transcript?.ended == nil
+                    fork: gateway.canFork && transcript?.ended == nil && launch == nil
                         ? { startFork(turn: nil, excerpt: nil) } : nil)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -123,6 +128,8 @@ struct TranscriptView: View {
                             .tint(gateway.isDone(row) ? nil : .green)
                             .accessibilityIdentifier("mark done")
                     }
+                } else if gateway.listsToDo, launch != nil {
+                    Button("Mark Done", systemImage: "checkmark.circle") {}.disabled(true)
                 }
             }
         }
@@ -151,7 +158,7 @@ struct TranscriptView: View {
             isTyping = true
         }
         .task(id: canLayOutOlder) { await layOutOlder() }
-        .onAppear { gateway.open(session) }
+        .onAppear { gateway.open(session, on: viewer) }
         .onDisappear {
             landing?.cancel()
             hasLanded = false
@@ -160,8 +167,38 @@ struct TranscriptView: View {
             isStopping = false
             place.wait(for: nil)
             place.wantsTop = false
-            gateway.close(session)
+            gateway.close(session, on: viewer)
         }
+    }
+
+    /// What the Mac is still making of this, or failed to.
+    private var launch: Launch? { gateway.launches.first { $0.id == session } }
+    /// The message it started with, until the conversation has it.
+    private var opening: Outgoing? { gateway.opening(of: session) }
+
+    /// What goes on under a conversation the Mac hasn't sent, or a message it hasn't taken.
+    private var starting: String? {
+        guard let transcript, transcript.isWorking else { return nil }
+        return transcript.preview ?? (opening == nil ? nil : "Thinking")
+    }
+
+    /// The messages waiting there, but for the one shown as `opening`.
+    private var queued: [String] {
+        var queued = transcript?.queued ?? []
+        if let message = opening?.message?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let index = queued.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == message }) {
+            queued.remove(at: index)
+        }
+        return queued
+    }
+
+    /// Its row, while it is to do and can be marked done: under its last answer, where reading ends.
+    private var sessionToFinish: Session? {
+        guard let transcript, !transcript.isWorking, transcript.preview == nil,
+              gateway.outgoing(to: session).isEmpty,
+              let row = gateway.sessions.first(where: { $0.isNamed(session) }),
+              gateway.doneTarget(row) == true else { return nil }
+        return row
     }
 
     private var hasExpandedQuestion: Bool {
@@ -173,6 +210,7 @@ struct TranscriptView: View {
     private func conversation(_ items: [TranscriptItem]) -> some View {
         let reading = TranscriptItem.reading(of: items)
         let first = firstLaidOut(of: items)
+        let toFinish = sessionToFinish
         return ScrollView {
             // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
             // most to begin with, and most of those fold into a line per turn.
@@ -187,10 +225,12 @@ struct TranscriptView: View {
                 ForEach(Array(items[first...])) { item in
                     ItemView(
                         item: item,
-                        canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil,
+                        canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil
+                            && transcript?.preview == nil,
                         canEdit: gateway.canEdit && gateway.status == .connected
-                            && transcript?.ended == nil && !gateway.isSubmittingEdit(for: session),
+                            && transcript?.ended == nil && transcript?.preview == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
+                        toFinish: item.id == reading?.answer ? toFinish : nil,
                         open: { inspector.show(.work($0)) },
                         fork: { row in startFork(turn: row.turn, excerpt: row.text) },
                         edit: { row in
@@ -226,18 +266,20 @@ struct TranscriptView: View {
                             if let mark { start = mark }
                         }
                 }
-                ForEach(Array((transcript?.queued ?? []).enumerated()), id: \.offset) { _, text in
+                if let opening { bubble(opening, isFirst: items.isEmpty) }
+                if let starting { WorkingLine(title: starting).padding(.top, 2) }
+                if let launch, let problem = launch.problem, !launch.hasMessage {
+                    LaunchProblem(
+                        problem: problem, retry: { gateway.relaunch(launch.id) }, edit: { onEdit(launch) })
+                }
+                ForEach(Array(queued.enumerated()), id: \.offset) { _, text in
                     VStack(alignment: .trailing, spacing: 4) {
                         PromptBubble(text: text).opacity(0.6)
                         Text("Waiting").font(.caption2).foregroundStyle(.secondary)
                     }
                     .padding(.top, 14)
                 }
-                ForEach(gateway.outgoing(to: session)) { item in
-                    OutgoingBubble(
-                        item: item, hold: gateway.hold(on: session),
-                        retry: { gateway.resend(item, to: session) }, edit: { gateway.edit(item, to: session) })
-                }
+                ForEach(gateway.outgoing(to: session).filter { !$0.opens }) { bubble($0) }
                 if let ended = transcript?.ended {
                     Label(ended, systemImage: "moon.zzz")
                         .font(.footnote)
@@ -337,7 +379,7 @@ struct TranscriptView: View {
         .overlay {
             if let transcript, transcript.isLoaded || transcript.ended != nil, !isLanding {
                 if transcript.rows.isEmpty, transcript.ended == nil, !transcript.isWorking,
-                   transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
+                   transcript.preview == nil, transcript.queued.isEmpty, gateway.outgoing(to: session).isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 }
             } else {
@@ -364,7 +406,8 @@ struct TranscriptView: View {
         }
         .overlay(alignment: .top) {
             // Over the text, not above it: the reader's place must not move.
-            if transcript?.isLoaded == true, !gateway.isTranscriptCurrent { staleNotice }
+            if transcript?.isLoaded == true, !gateway.isTranscriptCurrent,
+               transcript?.preview == nil || gateway.status != .connected { staleNotice }
         }
         // A bar, so text fades out behind it. Keep one structurally stable `Composer` when
         // folded or with no question so arriving/clearing questions never interrupt typing or dictation.
@@ -412,7 +455,7 @@ struct TranscriptView: View {
                     }
                     if draft == nil || draft?.folded == true {
                         Composer(
-                            session: session, isWorking: transcript.isWorking,
+                            session: session, isWorking: transcript.isWorking && transcript.preview == nil,
                             hasEnded: transcript.ended != nil, choice: transcript.choice,
                             isTyping: $isTyping, isDictating: $isDictating, onSent: followToEnd)
                     }
@@ -456,7 +499,15 @@ struct TranscriptView: View {
     }
 
     private var title: String {
-        gateway.sessions.first { $0.isNamed(session) }?.title ?? "Session"
+        gateway.sessions.first { $0.isNamed(session) }?.title ?? launch?.title ?? "Session"
+    }
+
+    private func bubble(_ item: Outgoing, isFirst: Bool = false) -> OutgoingBubble {
+        OutgoingBubble(item: item, hold: gateway.hold(on: session), isFirst: isFirst) {
+            if let launch { gateway.relaunch(launch.id) } else { gateway.resend(item, to: session) }
+        } edit: {
+            if let launch { onEdit(launch) } else { gateway.edit(item, to: session) }
+        }
     }
 
     private func openFork() {
@@ -555,7 +606,7 @@ struct TranscriptView: View {
         }
     }
 
-    private var isLanding: Bool { transcript?.isLoaded == true && !hasLanded }
+    private var isLanding: Bool { transcript?.isLoaded == true && transcript?.preview == nil && !hasLanded }
 
     /// Named, as where it begins would change while an answer grows.
     private func tail(of items: [TranscriptItem]) -> LaidOut {
@@ -664,6 +715,8 @@ private struct ItemView: View {
     let canFork: Bool
     let canEdit: Bool
     let canQuote: Bool
+    /// The session, when this is the answer it ends in.
+    let toFinish: Session?
     let open: (Work) -> Void
     let fork: (Row) -> Void
     let edit: (Row) -> Void
@@ -684,6 +737,7 @@ private struct ItemView: View {
                     AnswerActions(
                         markdown: row.text,
                         canFork: canFork && row.turn?.isEmpty == false,
+                        toFinish: toFinish,
                         onFork: { fork(row) })
                 }
             }
@@ -692,10 +746,12 @@ private struct ItemView: View {
     }
 }
 
-/// Subtle per-answer overflow menu right beneath each finished response.
+/// Subtle per-answer overflow menu right beneath each finished response, and under the last one
+/// what puts the session away.
 private struct AnswerActions: View {
     let markdown: String
     let canFork: Bool
+    let toFinish: Session?
     let onFork: () -> Void
 
     @State private var copied = false
@@ -730,8 +786,20 @@ private struct AnswerActions: View {
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
             }
+            if let toFinish {
+                DoneButton(session: toFinish)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.green)
+                    .accessibilityIdentifier("mark done below")
+                    .transition(.opacity)
+            }
         }
+        // As tall with the button as without, since it comes a moment after the answer.
+        .frame(minHeight: 34)
         .animation(.easeOut(duration: 0.15), value: copied)
+        .animation(.easeOut(duration: 0.15), value: toFinish == nil)
     }
 }
 

@@ -175,7 +175,9 @@ enum TranscriptItem: Identifiable, Equatable {
                 steps.append(row)
             }
         }
-        fold(isRunning: isWorking && !(isWaiting && steps.isEmpty), joins: true)
+        // A fork's note of where it came from is no work either.
+        let hasBegun = steps.contains { $0.kind != "note" }
+        fold(isRunning: isWorking && (hasBegun || !isWaiting), joins: true)
         return items
     }
 }

@@ -164,7 +164,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   own copy of the conversation. A connected phone can already do more, so this is a second line.
 - **One piece is on its way at a time,** whatever the file, so a video holds up neither the
   pictures nor a ping. Pictures and videos up to 5 MB load once they are on screen; anything else
-  on a tap. Video posters come from the local file and share the picture thumbnail cache.
+  on a tap. A video's poster comes from the Mac first (`poster` message, advertised as `posters`
+  in `hello`; Quick Look makes it), and from the video itself once that is here.
   The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up
   to 500 MB. Leaving the session stops what is coming; a lost connection only pauses it.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
@@ -234,6 +235,16 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   profile, model and worktree setting. A project whose launch code is not trusted yet
   has to be opened on the Mac first. The phone picks from projects with saved
   sessions; it cannot name another folder.
+- **A session is on screen before the Mac has it** (`Launch`, `Gateway.launch`). Starting or
+  forking takes seconds, so the sheet closes at once on a conversation with the message in it (and,
+  for a fork, the rows it goes on from). Once the Mac answers, the session's name takes the launch's
+  place in the same screen, with whatever was typed. The first message is this device's own bubble
+  until the prompt's row comes: the Mac's copy of it, queued and then briefly in neither place, would
+  make it blink. One that fails stays in the list, to edit or try again.
+- **Only the screen that opened a session last can close it** (`Gateway.close(_:on:)`). SwiftUI can
+  make the conversation's screen twice while a sheet closes over it. The first one's `onDisappear`
+  then came after the second's `onAppear`, and left it on "Loading conversation" for good. In
+  `mobile.log` that is a `Started a session` with no `Sent session` after it.
 - **Forking copies lock-free and works even while a turn is running** (`fork` message,
   advertised as `"fork": true` in `hello`). Finished answers carry their `turn` ID
   (`run_id`) so each response's `⋯` menu can fork right after that turn (`--fork-turn`);
@@ -256,7 +267,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.
 - **The list is the Mac's To Do** (`SidebarView`): Pinned, Needs You, To Do, Running, then Done,
-  folded. Empty groups are omitted. A swipe or the checkmark in a session marks it done
+  folded. Empty groups are omitted. A swipe, the checkmark in a session or the button under its last answer marks it done
   (`finish`), which syncs like pins: the server writes `mobile-done.json` for Pcode.app to take
   in, and reads the app's marks from `app-done.json`. The server decides what is done
   (`_Done.has`, the same rules as `SessionDone.isDone`; the app also shares which work needs the user), so the phone needs none of them. The

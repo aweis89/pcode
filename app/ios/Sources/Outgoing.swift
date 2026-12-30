@@ -20,6 +20,9 @@ struct Outgoing: Identifiable, Equatable {
     var quotes: [MessageQuote] = []
     /// The `ask_user` question this outgoing reply answers, if any.
     var questionID: String? = nil
+    /// The message a session starts with. It is looked for among the prompts alone: it would be
+    /// seen to change if the Mac's copy, waiting for the session to take it, took its place.
+    var opens = false
     var prompt: String { MessageQuote.prompt(text, about: quotes) }
     var state = State.waiting
     /// What went to the Mac, with its files named.
@@ -30,14 +33,14 @@ struct Outgoing: Identifiable, Equatable {
     /// Whether the conversation shows it by now, so that it isn't there twice.
     func isShown(in transcript: Transcript?) -> Bool {
         guard let message, let shownBefore, let transcript, transcript.isLoaded else { return false }
-        return transcript.count(of: message) > shownBefore
+        return transcript.count(of: message, waiting: !opens) > shownBefore
     }
 }
 
 extension Transcript {
-    /// How many of its messages, waiting ones too, say `message`.
-    func count(of message: String) -> Int {
-        let said = rows.lazy.filter { $0.kind == "prompt" }.map(\.text) + queued
+    /// How many of its messages, those `waiting` too, say `message`.
+    func count(of message: String, waiting: Bool = true) -> Int {
+        let said = rows.lazy.filter { $0.kind == "prompt" }.map(\.text) + (waiting ? queued : [])
         let wanted = message.trimmingCharacters(in: .whitespacesAndNewlines)
         return said.count { $0.trimmingCharacters(in: .whitespacesAndNewlines) == wanted }
     }
@@ -48,6 +51,7 @@ struct OutgoingBubble: View {
     let item: Outgoing
     /// Why it isn't on its way, if it isn't.
     let hold: String?
+    var isFirst = false
     let retry: () -> Void
     let edit: () -> Void
 
@@ -60,9 +64,9 @@ struct OutgoingBubble: View {
                         Text("+\(item.files.count - 4)").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                .opacity(isFailed ? 1 : 0.6)
+                .opacity(isSettled ? 1 : 0.6)
             }
-            if !item.prompt.isEmpty { PromptBubble(text: item.prompt).opacity(isFailed ? 1 : 0.6) }
+            if !item.prompt.isEmpty { PromptBubble(text: item.prompt).opacity(isSettled ? 1 : 0.6) }
             Group {
                 if case .failed(let problem) = item.state {
                     Label("Not sent. \(problem)", systemImage: "exclamationmark.circle.fill")
@@ -76,15 +80,17 @@ struct OutgoingBubble: View {
                 } else if item.state == .waiting, let hold {
                     Text(hold).foregroundStyle(.secondary)
                     Button("Edit", action: edit).frame(minHeight: 32)
-                } else {
+                } else if !item.opens {
                     Text("Sending").foregroundStyle(.secondary).accessibilityIdentifier("sending")
                 }
             }
             .font(.caption)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.top, 14)
+        .padding(.top, isFirst ? 0 : item.opens ? 20 : 14)
     }
 
+    /// The line under a first message says what is going on, so it looks as it will stay.
+    private var isSettled: Bool { isFailed || item.opens }
     private var isFailed: Bool { if case .failed = item.state { true } else { false } }
 }

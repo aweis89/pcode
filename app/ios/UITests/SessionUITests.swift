@@ -121,6 +121,32 @@ final class SessionUITests: XCTestCase {
         attach("sessions")
     }
 
+    /// The conversation is there from the tap on Start, and goes on by itself once the Mac has it.
+    func testAStartedSessionShowsItsMessageAtOnce() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let new = app.buttons["New Session"]
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        pickHaiku()
+        let first = app.descendants(matching: .any).matching(identifier: "first message").firstMatch
+        first.tap()
+        first.typeText("Reply with exactly: Ready to go")
+        app.buttons["Start"].tap()
+        XCTAssertTrue(app.buttons["Start"].waitForNonExistence(timeout: 60))
+        let isShown = transcriptText(matching: "Reply with exactly: Ready to go").firstMatch
+            .waitForExistence(timeout: 2)
+        let isAtWork = app.descendants(matching: .any)["work"].firstMatch.exists
+        attach("just started")
+        let hasReply = transcriptText(matching: "Ready to go\\.?").firstMatch.waitForExistence(timeout: 45)
+        attach("replied")
+        XCTAssertTrue(isShown)
+        XCTAssertTrue(isAtWork)
+        XCTAssertTrue(hasReply)
+    }
+
     /// Use a full-size iPad simulator and a throwaway server with two saved sessions.
     func testSidebarSwitchPreservesDraft() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
@@ -294,7 +320,7 @@ final class SessionUITests: XCTestCase {
         field.tap()
         field.typeText("Stays with the source")
         app.buttons["session actions"].tap()
-        let fork = app.buttons["fork session"]
+        let fork = app.buttons["Fork Session"]
         XCTAssertTrue(fork.waitForExistence(timeout: 10))
         fork.tap()
         let message = app.descendants(matching: .any).matching(identifier: "fork message").firstMatch
@@ -304,7 +330,10 @@ final class SessionUITests: XCTestCase {
         message.typeText(XCUIKeyboardKey.delete.rawValue)
         attach("fork sheet")
         app.buttons["confirm fork"].tap()
-        XCTAssertTrue(app.buttons["confirm fork"].waitForNonExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["confirm fork"].waitForNonExistence(timeout: 10))
+        // What it goes on from is there at once.
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "answer actions").firstMatch
+            .waitForExistence(timeout: 2))
         attach("just forked")
         // The source's box holds a draft; the fork's is empty.
         let isFork = NSPredicate { [field] _, _ in field.exists && field.value as? String != "Stays with the source" }
@@ -317,6 +346,32 @@ final class SessionUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, "Still responds")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    /// Needs a first session with an answer in it.
+    func testAForkShowsItsMessageUnderTheConversationAtOnce() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let answer = app.descendants(matching: .any).matching(identifier: "answer actions").firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        app.buttons["session actions"].tap()
+        let fork = app.buttons["Fork Session"]
+        XCTAssertTrue(fork.waitForExistence(timeout: 10))
+        fork.tap()
+        let message = app.descendants(matching: .any).matching(identifier: "fork message").firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.tap()
+        message.typeText("Reply with exactly: From the fork")
+        app.buttons["confirm fork"].tap()
+        XCTAssertTrue(app.buttons["confirm fork"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(transcriptText(matching: "Reply with exactly: From the fork").firstMatch
+            .waitForExistence(timeout: 2))
+        XCTAssertTrue(answer.exists)
+        attach("just forked")
+        XCTAssertTrue(transcriptText(matching: "From the fork\\.?").firstMatch.waitForExistence(timeout: 60))
+        attach("the fork replied")
     }
 
     func testSendAMessageThenStopALongReply() {

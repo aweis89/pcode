@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Picks a project on the Mac and starts a session in it with a first message.
 struct NewSessionView: View {
+    /// One that didn't start, to change and try again.
+    var failed: Launch?
     let onStart: (String) -> Void
 
     @Environment(Gateway.self) private var gateway
@@ -9,16 +11,25 @@ struct NewSessionView: View {
     @State private var voice = VoiceDraft()
     @AppStorage("PCodeSpeechCleanup") private var cleanup = true
     @State private var project = ""
-    @State private var text = ""
-    @State private var files: [Attachment] = []
+    @State private var text: String
+    @State private var files: [Attachment]
     @State private var isAttaching = false
-    @State private var choice = ModelChoice()
-    @State private var isStarting = false
+    @State private var choice: ModelChoice
     @State private var problem: String?
+
+    init(failed: Launch? = nil, onStart: @escaping (String) -> Void) {
+        self.failed = failed
+        self.onStart = onStart
+        if case .new(let project) = failed?.source { _project = State(initialValue: project.path) }
+        _text = State(initialValue: failed?.text ?? "")
+        _files = State(initialValue: failed?.files ?? [])
+        _choice = State(initialValue: failed?.choice ?? ModelChoice())
+        _problem = State(initialValue: failed?.problem)
+    }
 
     private var canStart: Bool {
         guard gateway.areProjectsCurrent, gateway.projects.contains(where: { $0.path == project }),
-              !isStarting, !isAttaching else { return false }
+              !isAttaching else { return false }
         if voice.active { return voice.listening }
         return !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -68,24 +79,20 @@ struct NewSessionView: View {
                         .disabled(voice.active)
                     DictationControls(voice: voice, draft: $text, showsTitle: true)
                 } footer: {
-                    if isStarting {
-                        Label { Text("Starting on your Mac") } icon: { ProgressView() }
-                    } else if let problem = voice.problem ?? problem {
+                    if let problem = voice.problem ?? problem {
                         Label(problem, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
                 }
             }
-            .disabled(isStarting)
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    // Closing it now would lose the text if the start fails.
                     Button("Cancel") {
                         voice.cancel()
                         dismiss()
-                    }.disabled(isStarting)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(voice.active ? "Finish and Start" : "Start") {
@@ -102,7 +109,7 @@ struct NewSessionView: View {
             }
         }
         // A swipe would lose what was typed.
-        .interactiveDismissDisabled(voice.active || isStarting || !text.isEmpty || !files.isEmpty)
+        .interactiveDismissDisabled(voice.active || !text.isEmpty || !files.isEmpty)
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
             if project.isEmpty {
@@ -114,23 +121,9 @@ struct NewSessionView: View {
     }
 
     private func start() {
-        voice.problem = nil
-        isStarting = true
-        problem = nil
-        Task {
-            let reply = await gateway.start(text, attaching: files, in: project, on: choice)
-            isStarting = false
-            if let error = reply.error {
-                problem = error
-                // It is running, only without the message: show it, and keep the text.
-                guard let session = reply.session else { return }
-                gateway.drafts[gateway.key(session)] = text
-                gateway.attachments[gateway.key(session)] = files
-                gateway.problems[gateway.key(session)] = error
-                onStart(session)
-            } else if let session = reply.session {
-                onStart(session)
-            }
-        }
+        guard let project = gateway.projects.first(where: { $0.path == project }) else { return }
+        let launch = Launch(source: .new(project), text: text, files: files, choice: choice)
+        gateway.launch(launch, replacing: failed?.id)
+        onStart(launch.id)
     }
 }

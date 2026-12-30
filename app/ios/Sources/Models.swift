@@ -49,6 +49,8 @@ struct Session: Decodable, Identifiable, Hashable {
     }
 
     func isNamed(_ name: String) -> Bool { id == name || host == name }
+    /// Whether the Mac has saved nothing of it yet, so that its title and project are only made up.
+    var isUnsaved: Bool { mark == "0:new" }
     var isFork: Bool { forkedFrom?.isEmpty == false }
     var updatedAt: Date { Date(timeIntervalSince1970: updated) }
 }
@@ -254,7 +256,7 @@ enum ServerMessage: Decodable, Equatable {
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
         doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
-        addresses: [String] = [])
+        posters: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
@@ -291,7 +293,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case usage, plans, fork, edit, draft, profile, profiles, reports, question, questions
+        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -314,6 +316,7 @@ enum ServerMessage: Decodable, Equatable {
                 doneSync: try values.decodeIfPresent(Bool.self, forKey: .doneSync) ?? false,
                 reports: try values.decodeIfPresent(Bool.self, forKey: .reports) ?? false,
                 questions: try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false,
+                posters: try values.decodeIfPresent(Bool.self, forKey: .posters) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
@@ -381,7 +384,10 @@ enum ServerMessage: Decodable, Equatable {
 
 /// The conversation on screen.
 struct Transcript: Equatable {
-    let session: String
+    /// A session just started gets its own name in place of its launch's (`Launch.id`).
+    var session: String
+    /// What the Mac is doing, while what is here is this device's guess and not the Mac's.
+    private(set) var preview: String?
     private(set) var rows: [Row] = []
     private(set) var truncated = false
     private(set) var isLoaded = false
@@ -400,12 +406,21 @@ struct Transcript: Equatable {
 
     init(session: String) { self.session = session }
 
+    init(of launch: Launch) {
+        session = launch.id
+        preview = launch.progress
+        rows = launch.rows
+        isLoaded = true
+        isWorking = launch.problem == nil
+    }
+
     mutating func apply(_ message: ServerMessage) {
         switch message {
         case .transcript(session, let rows, let truncated):
             self.rows = rows
             self.truncated = truncated
             isLoaded = true
+            preview = nil
             ended = nil
         case .rows(session, let changed, let appended):
             // Before new rows. One that isn't here is of the conversation this replaces.
