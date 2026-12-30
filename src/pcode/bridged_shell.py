@@ -10,9 +10,15 @@ from __future__ import annotations
 
 import json
 import math
+from contextvars import ContextVar
 
 # `agy` gives up on an MCP call after three minutes.
 MAX_WAIT_SECONDS = 150.0
+# How much of that a call that waits first keeps for its action, so it isn't cut short.
+ACT_SECONDS = 20.0
+# When the bridged call running here arrived, by the event loop's clock: time it spent
+# queued behind another call counts against the CLI's limit too.
+CALL_ARRIVED: ContextVar[float | None] = ContextVar("bridged_call_arrived", default=None)
 TOOLS = ("shell", "wait_for_job", "job_output", "stop_job")
 # Offered with this one, so `/extensions off share_secret` removes them all, and a
 # worker, which can't ask for a secret, can still use one.

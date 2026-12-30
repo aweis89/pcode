@@ -43,12 +43,12 @@ class App:
         return {"ok": True, "message": "Done.", "tree": "@g1 AXButton", "count": 1}
 
 
-def call(app, name, *args, pending=lambda: False, model=None, **kwargs):
+def call(app, name, *args, pending=lambda: False, model=None, run_id="r", **kwargs):
     pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=app))
     tool = gui_sandbox_capability(pcode).get_toolset().tools[name]
     ctx = SimpleNamespace(
         tool_call_id="c",
-        run_id="r",
+        run_id=run_id,
         capabilities={"s": Steering(lambda: [], pending)},
         model=model,
     )
@@ -96,6 +96,47 @@ def test_a_cli_that_limits_calls_stops_waiting_first_and_the_hand_back_carries_o
     assert app.done == []
     control.report("released")
     assert control.take_return() == RETURNED
+
+
+def test_a_side_question_giving_up_does_not_cost_the_main_turn_its_wait(control, monkeypatch):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.02)
+    control.report("taken")
+    assert "still has it" in call(App(polls=float("inf")), "gui_tree", model=AGY, run_id="side")
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 60)
+    assert "@g1" in call(App(polls=3), "gui_tree", model=AGY, run_id="main")
+
+
+def test_a_recording_that_starts_late_is_still_known_to_end_on_a_take_over(control, monkeypatch):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.02)
+
+    async def app(action, params=None):
+        await asyncio.sleep(60)
+
+    assert "it may be recording" in call(app, "gui_record", "start", model=AGY)
+    control.report("taken")
+    assert control.take_note() == TAKEN + RECORDING_ENDED
+
+
+def test_an_action_after_a_late_hand_back_keeps_time_to_finish(control, monkeypatch):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.4)
+    monkeypatch.setattr(gui_sandbox, "ACT_SECONDS", 0.3)
+    started = []
+
+    async def app(action, params=None):
+        if action == "status":
+            return {"ok": True, "paused": True, "held": True}
+        started.append(asyncio.get_running_loop().time())
+        return {"ok": False, "code": "paused", "error": "Theirs."}
+
+    async def timed():
+        pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=app))
+        tool = gui_sandbox_capability(pcode).get_toolset().tools["gui_tree"]
+        ctx = SimpleNamespace(tool_call_id="c", run_id="r", capabilities={}, model=AGY)
+        said = await tool.function(ctx)
+        return said, asyncio.get_running_loop().time() - started[0]
+
+    said, took = asyncio.run(timed())
+    assert "still has it" in said and took < 0.35  # Gave up with the action's share unspent.
 
 
 def test_a_cli_that_limits_calls_still_waits_for_a_quick_hand_back(control):

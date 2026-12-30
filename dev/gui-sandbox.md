@@ -109,8 +109,8 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
   for what the agent saw before.
 - `antigravity:` and `grok:` sessions get the tools over the MCP bridge (`antigravity_tools.py`),
   not always loaded: their schemas are ~1,350 tokens of `agy`'s 20,000. `agy` drops a call after
-  three minutes, so there `_call` stops waiting at `MAX_WAIT_SECONDS`, for the user or for a
-  prompt, and a hand-back then starts a turn as it does after a message.
+  three minutes, so there `_call` answers within `MAX_WAIT_SECONDS` of the call's arrival, time
+  queued behind another included, and a hand-back then starts a turn as it does after a message.
 - App to host: `gui_control("used" | "taken" | "released" | "closed")`, kept in `app_control.py`. The model
   hears of it at its next request. Hand Back starts a turn (`source: "handback"`) only if a
   message had ended the agent's wait, and it hasn't looked at the app since. Stop cancels it.

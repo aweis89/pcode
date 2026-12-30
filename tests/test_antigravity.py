@@ -3063,6 +3063,42 @@ def test_bridged_sequential_tools_run_one_at_a_time_in_the_order_they_arrived(mo
     assert log.index("other ends") < log.index("gui_click ends")  # Not held up by them.
 
 
+def test_a_bridged_call_queued_too_long_is_not_sent_and_leaves_the_queue_working(monkeypatch):
+    """agy's limit runs from when it sent the call, so queueing counts against it."""
+    from pydantic_ai.tools import ToolDefinition
+
+    ran = []
+
+    class Manager:
+        def get_tool_def(self, name):
+            return ToolDefinition(name=name, sequential=True)
+
+        async def handle_call(self, call, **kwargs):
+            ran.append((call.tool_name, antigravity_tools.bridged_shell.CALL_ARRIVED.get()))
+            await asyncio.sleep(0.2 if call.tool_name == "gui_launch" else 0)
+            return "ok"
+
+    monkeypatch.setattr(antigravity_tools, "_revealed", lambda manager, name: manager)
+    monkeypatch.setattr(
+        antigravity_tools.ToolBridge, "_exposed", lambda self, ctx: ["gui_launch", "gui_click"]
+    )
+    monkeypatch.setattr(antigravity_tools.bridged_shell, "MAX_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(antigravity_tools.bridged_shell, "ACT_SECONDS", 0.0)
+
+    async def go():
+        bridge = antigravity_tools.ToolBridge()
+        bridge.begin_turn(SimpleNamespace(tool_manager=Manager()))
+        _, queued = await asyncio.gather(
+            bridge._run("gui_launch", {}), bridge._run("gui_click", {}), return_exceptions=True
+        )
+        assert "Nothing was done" in str(queued)
+        assert [name for name, _ in ran] == ["gui_launch"]
+        assert await bridge._run("gui_click", {}) == [{"type": "text", "text": "ok"}]
+
+    run(go())
+    assert all(arrived is not None for _, arrived in ran)
+
+
 def test_core_tools_bridged_extensions_and_opt_in_extension_are_exposed(fake_agy, tmp_path):
     from pydantic_ai.capabilities import Capability
 

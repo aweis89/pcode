@@ -139,6 +139,10 @@ LINE_LIMIT = 16 * 2**20
 # A socket directory younger than this may be another process's, still starting.
 STALE_AFTER = 60.0
 NO_TURN = "pcode runs this only during one of its turns, and none is running now."
+QUEUED_TOO_LONG = (
+    "Nothing was done: an earlier call is still running, and this one waited behind it. "
+    "Call again once that one has answered."
+)
 # Seconds a bridged MCP call waits for a pending post-settle continuation turn
 # to enter `begin_turn()` before rejecting with NO_TURN.
 WAKE_TURN_WAIT = 2.0
@@ -1039,6 +1043,8 @@ class ToolBridge:
         send({"jsonrpc": "2.0", "id": request_id, "result": result})
 
     async def _run(self, name: str, arguments: dict) -> list[dict]:
+        arrived = asyncio.get_running_loop().time()
+        bridged_shell.CALL_ARRIVED.set(arrived)
         ctx = self.run_context
         if (ctx is None or ctx.tool_manager is None) and self._wake_starting():
             with contextlib.suppress(TimeoutError):
@@ -1070,8 +1076,16 @@ class ToolBridge:
         if definition is not None and definition.sequential:
             # Pydantic AI's own loop keeps these in order, but a bridged call skips it.
             # Nothing above awaits once the turn runs, so calls queue as they arrived.
-            async with self._sequential:
+            queued_until = arrived + bridged_shell.MAX_WAIT_SECONDS - bridged_shell.ACT_SECONDS
+            try:
+                async with asyncio.timeout_at(queued_until):
+                    await self._sequential.acquire()
+            except TimeoutError:
+                raise RuntimeError(QUEUED_TOO_LONG) from None
+            try:
                 return _content(await handle())
+            finally:
+                self._sequential.release()
         if name != "delegate_task":
             return _content(await handle())
         await _emit_bridged(ctx, BridgedToolStarted(call=call))
