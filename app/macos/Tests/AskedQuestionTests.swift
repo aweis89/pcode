@@ -153,6 +153,67 @@ struct AskedQuestionTests {
         #expect(many.text == "[Checks] Which checks?\n→ ✓ Lint\n→ Docs")
     }
 
+    @Test func aPickOneQuestionCanTakeSeveralAnswers() async {
+        let (draft, sent) = draft([store])
+        #expect(draft.handle(.several))
+        #expect(draft.multiSelect)
+        draft.pick(0)
+        draft.pick(1)
+        draft.type("DuckDB")
+        #expect(draft.phase == .answering)
+        #expect(sent.texts.isEmpty)
+        draft.pressButton()
+        await settle(draft)
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ SQLite\n→ ✓ Postgres\n→ DuckDB"])
+        // Too late to change.
+        draft.switchMode()
+        #expect(draft.multiSelect)
+    }
+
+    @Test func goingBackToPickOneKeepsOnlyWhatFits() {
+        let (draft, sent) = draft([store, checks])
+        draft.switchMode()
+        draft.pick(1)
+        draft.switchMode()
+        #expect(draft.answer.picked == [1])
+        draft.switchMode()
+        draft.pick(0)
+        // The choice belongs to its question, and is still there on coming back to it.
+        draft.show(1)
+        #expect(!draft.canSwitchMode)
+        #expect(!draft.handle(.several))
+        draft.show(0)
+        #expect(draft.multiSelect)
+        draft.switchMode()
+        #expect(draft.answer.picked.isEmpty)
+        draft.switchMode()
+        draft.pick(0)
+        draft.type("DuckDB")
+        draft.switchMode()
+        #expect(draft.answer.picked.isEmpty)
+        #expect(draft.answer.typed == "DuckDB")
+        #expect(sent.texts.isEmpty)
+    }
+
+    /// Fonts leave uneven room above and below their letters, which used to push the answer up.
+    @Test func aPickedAnswerIsCenteredInItsPill() throws {
+        for family in [nil, Typography.systemProseFamily] {
+            for size in [12.0, 16, 21] {
+                let typography = TypographySnapshot(
+                    style: .sansAndMono, size: size, weight: .regular, codeFamilyAvailable: true, proseFamily: family)
+                let pill = AnsweredOptionPillView(frame: .zero)
+                let pillSize = pill.configure(
+                    label: "Jump to Pcode", maxWidth: 400, typography: typography,
+                    theme: .make(background: .black, foreground: .white), isSide: false)
+                let field = try #require(pill.subviews.compactMap { $0 as? NSTextField }.first)
+                let font = try #require(field.font)
+                let capsCenter = field.frame.minY + field.firstBaselineOffsetFromTop - font.capHeight / 2
+                #expect(abs(capsCenter - pillSize.height / 2) <= 0.5)
+                #expect(field.frame.maxY <= pillSize.height + 2)
+            }
+        }
+    }
+
     @Test func aFailedSendKeepsTheAnswerAndCanBeRetried() async {
         let (draft, sent) = draft([store], accept: false)
         draft.type("Neither")

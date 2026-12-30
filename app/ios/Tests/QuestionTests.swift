@@ -180,6 +180,26 @@ struct QuestionTests {
         ])
     }
 
+    @Test @MainActor func pickOneQuestionCanTakeSeveralAnswers() {
+        let draft = MobileQuestionDraft(PendingQuestion(id: "q-many", questions: [Self.storeQuestion]))
+        var submitted: [String] = []
+
+        draft.switchMode()
+        draft.pick(0, immediate: true) { submitted.append($0) }
+        draft.pick(1, immediate: true) { submitted.append($0) }
+        #expect(submitted.isEmpty)
+        // Going back drops what one answer can't hold, and sends nothing.
+        draft.switchMode()
+        #expect(draft.answer.isEmpty)
+        #expect(submitted.isEmpty)
+
+        draft.switchMode()
+        draft.pick(0, immediate: true) { submitted.append($0) }
+        draft.pick(1, immediate: true) { submitted.append($0) }
+        draft.pressButton { submitted.append($0) }
+        #expect(submitted == ["[Store] Which store should the cache use?\n→ ✓ SQLite\n→ ✓ Postgres"])
+    }
+
     @Test @MainActor func skipDraftFormatsSkippedText() {
         let pending = PendingQuestion(id: "q3", questions: [Self.storeQuestion])
         let draft = MobileQuestionDraft(pending)

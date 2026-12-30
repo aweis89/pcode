@@ -31,7 +31,7 @@ final class QuestionDraft: ObservableObject {
         var isEmpty: Bool { !hasWords && !skipped }
     }
 
-    enum Key: Equatable { case digit(Int), up, down, left, right, enter, skip }
+    enum Key: Equatable { case digit(Int), up, down, left, right, enter, skip, several }
 
     static let skipped = AnsweredQuestion.skippedText
 
@@ -41,6 +41,9 @@ final class QuestionDraft: ObservableObject {
     /// The option the arrow keys are on.
     @Published private(set) var highlighted: Int?
     @Published private(set) var phase = Phase.answering
+    /// Pick-one questions the user chose to give several answers to: the agent asked for one,
+    /// but its answers can go together.
+    @Published private var widened: Set<Int> = []
     /// Put away in its session, to read what led to it.
     @Published var folded = false
     private var openRequested = false
@@ -66,6 +69,9 @@ final class QuestionDraft: ObservableObject {
 
     var current: AskedQuestion { questions[step] }
     var answer: Answer { answers[step] }
+    var multiSelect: Bool { current.multiSelect || widened.contains(step) }
+    /// Only a pick-one question needs the switch: a pick-any one takes a single answer too.
+    var canSwitchMode: Bool { !current.multiSelect && current.options.count > 1 }
     var isLast: Bool { step == questions.count - 1 }
     var isComplete: Bool { !answers.contains { $0.isEmpty } }
     var isStarted: Bool { answers.contains { !$0.isEmpty } }
@@ -100,15 +106,27 @@ final class QuestionDraft: ObservableObject {
         answers[step].typed = text
         answers[step].skipped = false
         // Their own words replace a pick, and add to a pick-any answer.
-        if !current.multiSelect, !answer.trimmed.isEmpty { answers[step].picked = [] }
+        if !multiSelect, !answer.trimmed.isEmpty { answers[step].picked = [] }
         if phase == .failed { phase = .answering }
+    }
+
+    /// Between picking one answer and picking several. Never sends anything.
+    func switchMode() {
+        guard canSwitchMode, !isBusy else { return }
+        if phase == .failed { phase = .answering }
+        if widened.remove(step) == nil {
+            widened.insert(step)
+        } else if answer.picked.count > 1 || !answer.trimmed.isEmpty {
+            // More than a pick-one answer can hold.
+            answers[step].picked = []
+        }
     }
 
     func pick(_ index: Int) {
         guard !isBusy, current.options.indices.contains(index) else { return }
         highlighted = nil
         if phase == .failed { phase = .answering }
-        if current.multiSelect {
+        if multiSelect {
             answers[step].picked.formSymmetricDifference([index])
             answers[step].skipped = false
             return
@@ -148,6 +166,9 @@ final class QuestionDraft: ObservableObject {
         case .skip:
             guard canSkip else { return false }
             skip()
+        case .several:
+            guard canSwitchMode else { return false }
+            switchMode()
         case .left: show(step - 1)
         case .right: show(step + 1)
         case .enter:
@@ -283,11 +304,7 @@ struct QuestionForm<FooterLeading: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
-                    if draft.current.multiSelect {
-                        Text("Pick any that apply")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    if draft.multiSelect || draft.canSwitchMode { mode }
                 }
                 ScrollView {
                     VStack(spacing: 0) {
@@ -296,7 +313,7 @@ struct QuestionForm<FooterLeading: View>: View {
                                 Rectangle().fill(hairline).frame(height: 1)
                             }
                             QuestionOptionRow(
-                                number: index + 1, option: option, multiSelect: draft.current.multiSelect,
+                                number: index + 1, option: option, multiSelect: draft.multiSelect,
                                 picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
                                 sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
                             ) {
@@ -341,6 +358,30 @@ struct QuestionForm<FooterLeading: View>: View {
         guard let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown
         else { return false }
         return event.clickCount > 1
+    }
+
+    /// How many answers it takes, and the way to change that.
+    private var mode: some View {
+        HStack(spacing: 8) {
+            if draft.multiSelect {
+                Text("Pick any that apply").foregroundStyle(.secondary)
+            }
+            if draft.canSwitchMode {
+                Button { draft.switchMode() } label: {
+                    HStack(spacing: 5) {
+                        if keysLive { QuickKeycap(key: "m", size: .small) }
+                        Text(draft.multiSelect ? "Pick One" : "Pick Several")
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(draft.multiSelect ? "Answer with one click" : "Choose more than one answer")
+            }
+        }
+        .font(.system(size: 11.5))
+        .frame(minHeight: 18)
     }
 
     private var ownAnswer: some View {
@@ -528,6 +569,8 @@ private struct QuestionOptionRow: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.pcodeSuccess)
                         .padding(.top, 2)
+                } else if multiSelect && showsKey {
+                    keycap
                 }
             }
             .padding(.horizontal, 12)
@@ -557,6 +600,15 @@ private struct QuestionOptionRow: View {
         return .clear
     }
 
+    private var showsKey: Bool { keyLive && number <= 9 }
+
+    private var keycap: some View {
+        QuickKeycap(key: "\(number)", size: .small, highlighted: true)
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+    }
+
+    /// A checkbox when several can be picked, with its key at the other end of the row.
     private var indicator: some View {
         let pillShape = RoundedRectangle(cornerRadius: multiSelect ? 5 : 6, style: .continuous)
         return Group {
@@ -569,14 +621,13 @@ private struct QuestionOptionRow: View {
                         Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16),
                         in: pillShape
                     )
-            } else if keyLive && number <= 9 {
-                QuickKeycap(key: "\(number)", size: .small, highlighted: true)
-                    .frame(width: 20, height: 20)
             } else if multiSelect {
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                     .strokeBorder(Color.secondary.opacity(hovering || highlighted ? 0.7 : 0.4), lineWidth: 1.25)
                     .frame(width: 15, height: 15)
                     .frame(width: 20, height: 20)
+            } else if showsKey {
+                keycap
             } else {
                 Text("\(number)")
                     .font(.system(size: 12, weight: .medium))

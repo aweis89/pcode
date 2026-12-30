@@ -265,7 +265,7 @@ def _ask(tmp_path, monkeypatch, questions, **kwargs):
     api, ui, session_dir = _make_api(tmp_path)
     (session_dir / "sess-ask").mkdir()
     ctx = SimpleNamespace(conversation_id="sess-ask", agent=None, capabilities={})
-    asked = [notify_ext.Question(**question) for question in questions]
+    asked = [notify_ext.Question(**{"multi_select": False, **question}) for question in questions]
     result = asyncio.run(_tool_fn(api, "ask_user")(ctx, asked, **kwargs))
     return result, ui, notif.load_attention(session_dir, "sess-ask")
 
@@ -329,6 +329,12 @@ def test_multi_select_question_offers_no_flat_options(tmp_path, monkeypatch):
     assert flag.question == "Which checks?"
 
 
+def test_an_agent_must_say_whether_answers_go_together():
+    schema = notify_ext.Question.model_json_schema()
+    assert "multi_select" in schema["required"]
+    assert schema["properties"]["multi_select"]["description"]
+
+
 @pytest.mark.parametrize("questions", [[], [{"question": " "}], [{"question": "Q?"}] * 5])
 def test_ask_user_rejects_unusable_questions(tmp_path, monkeypatch, questions):
     with pytest.raises(ModelRetry):
@@ -341,7 +347,11 @@ def test_ask_user_refuses_side_questions(tmp_path):
         conversation_id="s", agent=None, capabilities={"aside_guard": AsideGuard()}
     )
     with pytest.raises(ToolFailed):
-        asyncio.run(_tool_fn(api, "ask_user")(ctx, [notify_ext.Question(question="Why?")]))
+        asyncio.run(
+            _tool_fn(api, "ask_user")(
+                ctx, [notify_ext.Question(question="Why?", multi_select=False)]
+            )
+        )
 
 
 def test_malformed_saved_questions_are_dropped():
@@ -385,7 +395,11 @@ def test_an_open_question_is_not_replaced(tmp_path, monkeypatch):
     api, _, session_dir = _make_api(tmp_path)
     ctx = SimpleNamespace(conversation_id="sess-ask", agent=None, capabilities={})
     with pytest.raises(ToolFailed, match="Not asked"):
-        asyncio.run(_tool_fn(api, "ask_user")(ctx, [notify_ext.Question(question="And now?")]))
+        asyncio.run(
+            _tool_fn(api, "ask_user")(
+                ctx, [notify_ext.Question(question="And now?", multi_select=False)]
+            )
+        )
     with pytest.raises(ToolFailed, match="Not sent"):
         asyncio.run(_tool_fn(api)(ctx, "No access", kind="blocked"))
     asyncio.run(_tool_fn(api)(ctx, "Halfway there", kind="info"))

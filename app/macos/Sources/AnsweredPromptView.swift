@@ -112,12 +112,17 @@ final class AnsweredOptionPillView: NSView {
             width: iconSide,
             height: iconSide
         )
+        // The field draws its line at the top of its frame, and a font's ascent and descent are
+        // rarely equal, so center the capitals themselves, level with the check.
+        let fieldHeight = ceil(labelField.fittingSize.height)
         labelField.frame = CGRect(
             x: Self.padLeading + iconSide + Self.iconGap - 2,
-            y: floor((totalHeight - labelHeight) * 0.5),
+            y: 0,
             width: clampedLabelWidth + 4,
-            height: labelHeight
+            height: fieldHeight
         )
+        let capsCenter = labelField.firstBaselineOffsetFromTop - font.capHeight * 0.5
+        labelField.frame.origin.y = ((totalHeight * 0.5 - capsCenter) * 2).rounded() * 0.5
 
         applyColors()
         setAccessibilityElement(true)

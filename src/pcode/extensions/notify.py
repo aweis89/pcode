@@ -49,15 +49,18 @@ Do not call `notify_user` for routine completed work."""
 
 class Option(BaseModel):
     label: str = Field(description="The answer, 1-6 words")
-    description: str = Field("", description="What picking it means, or its trade-off")
+    description: str = Field("", description="What it means, or its trade-off")
     recommended: bool = False
 
 
 class Question(BaseModel):
     question: str
-    header: str = Field("", description="1-2 word topic, shown as the step's name")
+    header: str = Field("", description="1-2 word topic")
     options: list[Option] = Field([], description="2-4 distinct answers, best first")
-    multi_select: bool = False
+    # Required: left optional, agents skip it and ask for one of several that go together.
+    multi_select: bool = Field(
+        description="Whether options can go together. Split unrelated decisions into questions."
+    )
 
 
 def _is_side(ctx: RunContext) -> bool:
