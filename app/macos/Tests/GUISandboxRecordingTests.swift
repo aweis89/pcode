@@ -241,7 +241,7 @@ struct GUISandboxRecordingTests {
         let window = NSWindow(contentRect: button.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView?.addSubview(button)
         for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        button.performClick(nil)
+        button.bar?.playButton.performClick(nil)
         button.player?.isMuted = true
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(button.subviews.last is AnswerPlayerView)
@@ -257,8 +257,17 @@ struct GUISandboxRecordingTests {
         // Its row scrolling away must not stop what plays there.
         #expect(button.player == nil)
         #expect(WorkspacePreview.dismissActive(in: window))
-        // Back in the answer it goes on from there.
+        // A click on the picture opens it there too, playing.
+        #expect(button.clickName.hasPrefix("Open "))
         button.performClick(nil)
+        let opened = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
+        opened.player?.isMuted = true
+        #expect(opened.player?.rate == 1 && button.player == nil)
+        opened.player?.pause()
+        await opened.player?.seek(to: CMTime(seconds: 1, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        #expect(WorkspacePreview.dismissActive(in: window))
+        // Back in the answer it goes on from there.
+        button.bar?.playButton.performClick(nil)
         let again = try #require(button.player)
         again.isMuted = true
         for _ in 0..<200 where again.currentTime().seconds < 0.9 { try await Task.sleep(for: .milliseconds(10)) }

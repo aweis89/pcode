@@ -101,7 +101,7 @@ Ask the agent to show you a mockup, a chart, a recording or a clip it cut, and i
 | --- | --- | --- |
 | Images | PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, BMP | The picture; animated ones move |
 | Drawings | SVG | The drawing, on a plain background if its lines would be hard to see |
-| Video | MP4, M4V, MOV | A still with its controls underneath; click to play it there |
+| Video | MP4, M4V, MOV | A still with its controls underneath; click it to play it large |
 | Sound | MP3, M4A, AAC, WAV, AIFF, FLAC, CAF | A card; click to play it there |
 | Documents | PDF | The first page, with the page count |
 | Web pages | HTML | A picture of the page; click it to use the page itself |
@@ -112,8 +112,9 @@ Files have to be on this Mac. Pictures on the web stay links.
 Point at one for its buttons. Charts, drawings and [comparisons](#before-and-after) have the same ones in the same corner:
 
 - **Expand in answer** grows it to the width of the text, and again to shrink it.
-- **Open large view** shows it over the dimmed conversation. Clicking a picture or a document does the same. Pinch, double-click or press `+` and `-` to zoom, `0` to fit it again, and `←` and `→` for the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
-- A video's controls sit under the picture, never on it: play, the position, and where there is room, speed and sound. Click the picture or press `Space` to pause, and use `←` and `→` for single frames.
+- **Open large view** shows it over the dimmed conversation. Clicking a picture, a video or a document does the same. `←` and `→` go to the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
+- **Drag any edge or corner** in the large view to make what it shows bigger or smaller, or pinch or press `+` and `-`. `0` goes back to the size it opened at. The conversation behind it doesn't move, and a web page grows as a whole, so its lines break where they did. While you are typing in a page, hold `⌘` with those keys. Double-click a picture to zoom in on that spot.
+- A video's controls sit under the picture, never on it: play, the position, and where there is room, speed and sound. To play a video without leaving the text, press play there instead of clicking the picture. While it plays, click the picture or press `Space` to pause, and use `←` and `→` for single frames.
 - **More** has Copy, Share and Show in Finder. You can also drag it from the answer into another app.
 
 Pictures the agent looked at while it worked, such as a file it read or a screenshot of its browser, show as small thumbnails on their tool rows. Click one to see what the agent saw. (Not with Antigravity or Grok models, whose own apps run the tools.)

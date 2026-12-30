@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 import Foundation
 import Testing
+import WebKit
 @testable import Pcode
 
 /// Pictures, sounds and documents in answers, beyond the still images `AnswerStabilityTests` covers.
@@ -275,6 +276,111 @@ import Testing
         let again = try #require(viewer.shown.view as? AVPlayerView)
         #expect(viewer.trimmer == nil && again.controlsStyle == .none)
         #expect(viewer.bar?.isHidden == false && viewer.player === player)
+    }
+
+    /// The viewer in a window, with its one file read and laid out.
+    private func openViewer(_ file: URL) async throws -> (MediaViewer, NSWindow) {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let viewer = MediaViewer(files: [file], index: 0, player: nil, ask: { _ in })
+        viewer.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        window.contentView = viewer
+        viewer.player?.isMuted = true
+        for _ in 0..<500 where viewer.resizer.isHidden || viewer.resizer.content.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            viewer.layoutSubtreeIfNeeded()
+        }
+        try #require(!viewer.resizer.isHidden)
+        return (viewer, window)
+    }
+
+    /// Drag the resizer from `start` by `by`, in the viewer's coordinates.
+    private func drag(_ viewer: MediaViewer, in window: NSWindow, from start: CGPoint, by: CGVector) throws {
+        #expect(viewer.hitTest(viewer.superview!.convert(start, from: viewer)) === viewer.resizer)
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: viewer.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let end = CGPoint(x: start.x + by.dx, y: start.y + by.dy)
+        viewer.resizer.mouseDown(with: try send(.leftMouseDown, start))
+        viewer.resizer.mouseDragged(with: try send(.leftMouseDragged, end))
+        viewer.resizer.mouseUp(with: try send(.leftMouseUp, end))
+    }
+
+    @Test func aClipIsSizedByItsEdges() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("clip.mp4")
+        try await TestClip.write(to: file, width: 400, height: 300)
+        let (viewer, window) = try await openViewer(file)
+        defer { viewer.close(); window.contentView = nil }
+        var isDismissed = false
+        viewer.onDismiss = { isDismissed = true }
+        let view = try #require(viewer.shown.view), opened = view.frame
+        // The middle stays put, so the corner stays under the pointer.
+        try drag(viewer, in: window, from: CGPoint(x: opened.maxX, y: opened.maxY), by: CGVector(
+            dx: -80, dy: -80 * opened.height / opened.width))
+        #expect(abs(view.frame.maxX - (opened.maxX - 80)) < 2 && abs(view.frame.midX - opened.midX) < 1)
+        #expect(abs(view.frame.width / view.frame.height - opened.width / opened.height) < 0.02)
+        #expect(viewer.resizer.content.width < opened.width)
+        // It opened as big as there is room for, so it grows back to that and no further.
+        let left = view.frame
+        try drag(viewer, in: window, from: CGPoint(x: left.minX - 4, y: left.midY), by: CGVector(dx: -2000, dy: 0))
+        #expect(view.frame == opened && viewer.bounds.contains(view.frame))
+        #expect(try #require(viewer.bar).frame.minY >= view.frame.maxY)
+        #expect(viewer.handles(try Self.key("-", code: 27, in: window)) && view.frame.width < opened.width)
+        #expect(viewer.handles(try Self.key("0", code: 29, in: window)) && view.frame == opened)
+        #expect(!isDismissed)
+        // Marking a part of it has the edges to itself.
+        viewer.toggleArea()
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.resizer.isHidden)
+        viewer.toggleArea()
+        viewer.layoutSubtreeIfNeeded()
+        #expect(!viewer.resizer.isHidden)
+    }
+
+    @Test func aPageKeepsItsLinesWhenSized() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("page.html")
+        try Data("<meta name=viewport content='width=400, height=300'><body><p id=p>\(String(repeating: "Some words that wrap. ", count: 20))</p>".utf8)
+            .write(to: file)
+        let (viewer, window) = try await openViewer(file)
+        defer { viewer.close(); window.contentView = nil }
+        let page = try #require(viewer.shown.view as? WebPageView)
+        #expect(page.frame.size == CGSize(width: 400, height: 300))
+        func lines() async throws -> Int {
+            let script = """
+                const r = document.createRange(); r.selectNodeContents(document.getElementById('p'));
+                return new Set([...r.getClientRects()].map(b => Math.round(b.top))).size
+                """
+            for _ in 0..<300 {
+                if let count = try? await page.callAsyncJavaScript(script, contentWorld: .defaultClient) as? Int, count > 1 { return count }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return 0
+        }
+        let before = try await lines()
+        #expect(before > 1)
+        try drag(viewer, in: window, from: CGPoint(x: page.frame.maxX, y: page.frame.maxY), by: CGVector(dx: 130, dy: 97))
+        #expect(page.frame.width > 640 && page.pageZoom > 1.6)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await lines() == before)
+    }
+
+    @Test func aPictureIsSizedByItsEdgesAndStillPans() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try png("wide.png", width: 600, height: 300)
+        let (viewer, window) = try await openViewer(file)
+        defer { viewer.close(); window.contentView = nil }
+        let opened = viewer.resizer.content
+        #expect(opened.width > 900)
+        try drag(viewer, in: window, from: CGPoint(x: opened.maxX + 3, y: opened.midY), by: CGVector(dx: -opened.width / 4, dy: 0))
+        #expect(abs(viewer.resizer.content.width - opened.width / 2) < 6)
+        #expect(abs(viewer.resizer.content.midX - opened.midX) < 2)
+        #expect(viewer.handles(try Self.key("0", code: 29, in: window)))
+        #expect(abs(viewer.resizer.content.width - opened.width) < 1)
     }
 
     @Test func aSoundKeepsAVKitsControls() throws {
