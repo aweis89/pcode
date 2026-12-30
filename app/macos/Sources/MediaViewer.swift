@@ -563,7 +563,6 @@ final class MediaViewer: NSView {
     static let headerTopInset: CGFloat = 16
     static let headerHeight: CGFloat = 28
     private static let filmstripGap: CGFloat = 12
-    private static let filmstripBottomInset: CGFloat = 14
 
     /// Exposed for layout verification tests.
     var headerFrame: CGRect { header.frame }
@@ -575,16 +574,21 @@ final class MediaViewer: NSView {
         let headerWidth = max(0, bounds.width - 32)
         header.frame = CGRect(x: 16, y: topInset, width: headerWidth, height: Self.headerHeight)
         updateHeaderCrowding(forWidth: headerWidth)
-        let stageTop = header.frame.maxY + 10
+        var stageTop = header.frame.maxY + 10
+        // At the top, near the title bar button that opens a session's attachments.
+        if let filmstrip, !filmstrip.isHidden {
+            let width = filmstrip.idealWidth(maxWidth: max(1, bounds.width - 64))
+            filmstrip.frame = CGRect(
+                x: floor((bounds.width - width) / 2), y: stageTop,
+                width: width, height: filmstrip.style.height)
+            stageTop = filmstrip.frame.maxY + Self.filmstripGap
+        }
         let showsNav = !previous.isHidden || !next.isHidden
         let side: CGFloat = showsNav ? 48 : 20
-        let showsStrip = filmstrip.map { !$0.isHidden } == true
-        let stripH = SlideshowFilmstripView.Style.overlay.height
-        let bottomReserve: CGFloat = showsStrip ? (stripH + Self.filmstripGap + Self.filmstripBottomInset) : 20
         var area = CGRect(
             x: side, y: stageTop,
             width: max(1, bounds.width - side * 2),
-            height: max(1, bounds.height - stageTop - bottomReserve))
+            height: max(1, bounds.height - stageTop - 20))
         placeCaptions(over: &area)
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
@@ -596,15 +600,6 @@ final class MediaViewer: NSView {
             controls.frame = CGRect(
                 x: (stageFrame.midX - width / 2).rounded(), y: stageFrame.maxY + Self.controlsGap,
                 width: width, height: controlsHeight)
-        }
-        if let filmstrip, !filmstrip.isHidden {
-            let maxW = max(1, bounds.width - 64)
-            let stripW = filmstrip.idealWidth(maxWidth: maxW)
-            filmstrip.frame = CGRect(
-                x: floor((bounds.width - stripW) / 2),
-                y: bounds.height - Self.filmstripBottomInset - stripH,
-                width: stripW,
-                height: stripH)
         }
         if let selector = self.area, let stage {
             selector.frame = bounds

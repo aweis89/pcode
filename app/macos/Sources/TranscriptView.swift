@@ -6307,6 +6307,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if let index = rowIndex(under: point), items[index].hasWorkerPrompt,
            case .prompt(_, let text, _) = items[index].payload, let newline = text.firstIndex(of: "\n") {
             click.workerMessage = String(text[text.index(after: newline)...])
+        } else if let index = rowIndex(under: point), case .tool(let call, _) = items[index].payload,
+                  let report = call.workerPrompt, report.source == "worker" {
+            click.workerMessage = String(report.body)
         }
         if let index = rowIndex(under: point), case .table(let table) = items[index].payload { click.table = table }
         click.answerMarkdown = answerMarkdown(at: point)

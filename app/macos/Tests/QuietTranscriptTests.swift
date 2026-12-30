@@ -296,10 +296,10 @@ extension TranscriptTests {
         #expect(dCall.nestedSummary == DelegateNestedSummary(totalCount: 2, failedCount: 1, runningCount: 0, activeTicker: nil))
         #expect(ToolCardView.glyphStatus(for: dCall) == .succeeded)
         let settledAttr = ToolCardView.attributedText(for: dCall, isExpanded: false, typography: snap, theme: theme)
-        #expect(settledAttr.string.hasPrefix(dCall.detail))
+        #expect(settledAttr.string.lowercased().hasPrefix(dCall.detail.lowercased()))
         #expect(settledAttr.string.contains("2 tools"))
         #expect(settledAttr.string.contains("1 failed"))
-        #expect(!settledAttr.string.contains("\n"))
+        #expect(ToolCardView.countLines(settledAttr.string) == 2)
         // Nested calls map back to their parent sub-agent for reveal/anchoring.
         #expect(collapsed.groupIDByRawItemID["call-c1"] == "call-d1")
         #expect(collapsed.groupIDByRawItemID["call-c2"] == "call-d1")

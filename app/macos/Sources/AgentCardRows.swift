@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 
 /// A sub-agent's row opens its card in the split below the conversation.
 enum AgentCardLink: Equatable {
@@ -93,5 +93,62 @@ extension TranscriptDocumentView {
             }
         }
         return card
+    }
+}
+
+extension ToolCardView {
+    /// A closed sub-agent row: its task over what it is doing now, then over what it found.
+    /// There is always a second line, so nothing below moves as the sub-agent works.
+    static func agentRowHeight(_ typography: TypographySnapshot) -> CGFloat {
+        ToolRowHeader.height + typography.lineHeight(scale: ToolRowHeader.lineScale) + agentRowGap
+    }
+
+    /// Room under the second line, keeping it closer to its own task than to the next row.
+    static let agentRowGap: CGFloat = 5
+
+    /// The second line of a sub-agent's closed row.
+    static func agentStatusText(for call: PeekToolCall) -> String {
+        if call.awaitsAnswer { return "Waiting for an answer" }
+        let nested = call.nestedSummary
+        if isEffectivelyRunning(call) {
+            let ticker = nested?.activeTicker?.prefix { !$0.isNewline } ?? ""
+            return ticker.isEmpty ? "Working" : String(ticker)
+        }
+        if let prompt = call.workerPrompt, prompt.source == "worker" {
+            let result = TranscriptEventCard.reportPreview(prompt.body)
+            if !result.isEmpty { return result }
+        }
+        guard let nested, nested.totalCount > 0 else { return statusLabel(for: call) }
+        let tools = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
+        return nested.failedCount > 0 ? "\(tools) · \(nested.failedCount) failed" : tools
+    }
+
+    /// The task is the subject, not the tool name.
+    static func agentRowText(
+        for call: PeekToolCall, typography: TypographySnapshot, theme: TranscriptTheme
+    ) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
+        style.maximumLineHeight = style.minimumLineHeight
+        style.lineBreakMode = .byTruncatingTail
+        let running = isEffectivelyRunning(call)
+        let title = call.delegateTitle
+        let text = NSMutableAttributedString(
+            string: title.prefix(1).uppercased() + title.dropFirst(),
+            attributes: [
+                .font: ToolRowHeader.labelFont(typography, weight: .medium),
+                .foregroundColor: theme.foreground.withAlphaComponent(running ? 0.94 : 0.82),
+                .paragraphStyle: style,
+            ])
+        text.append(NSAttributedString(
+            string: "\n" + agentStatusText(for: call),
+            attributes: [
+                .font: ToolRowHeader.labelFont(typography),
+                .foregroundColor: call.awaitsAnswer
+                    ? theme.palette.color(.attention)
+                    : theme.secondaryForeground.withAlphaComponent(running ? 0.76 : 0.68),
+                .paragraphStyle: style,
+            ]))
+        return text
     }
 }

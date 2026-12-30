@@ -413,6 +413,8 @@ final class RowDisclosureGlyph: NSView {
         case failed
         /// Worth a look but not a failure: a non-zero exit, or a group where only some failed.
         case attention
+        /// A sub-agent stopped on a question.
+        case waiting
     }
 
     let chevronContainer = NSView()
@@ -465,6 +467,7 @@ final class RowDisclosureGlyph: NSView {
         case .stopped: return ("stop.circle", "Stopped")
         case .failed: return ("xmark.circle", "Failed")
         case .attention: return ("exclamationmark.circle", "Needs attention")
+        case .waiting: return ("questionmark.circle.fill", "Waiting for an answer")
         }
     }
 
@@ -540,6 +543,8 @@ final class RowDisclosureGlyph: NSView {
                         ? NSColor(srgbRed: 0.93, green: 0.56, blue: 0.63, alpha: 0.9)
                         : NSColor(srgbRed: 0.71, green: 0.26, blue: 0.35, alpha: 0.9))
                     : theme.toolFailureForeground
+            } else if status == .waiting {
+                statusView.contentTintColor = theme.palette.color(.attention)
             } else {
                 statusView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.62)
             }
