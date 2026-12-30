@@ -179,13 +179,13 @@ final class ClipComparisonView: NSView, FigureContent {
         // Its header has the names otherwise.
         names.isHidden = spec.isDescribed
         for view in [problem, playMark, names, bar] { addSubview(view) }
-        toolTip = spec.isPair ? "Click to play both" : "Click to play all"
+        toolTip = spec.isPair ? "Click to open and play both" : "Click to open and play all"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Compare \(spec.spoken)")
-        // Pressing it plays, and outside a transcript no row speaks for it.
-        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Open large view") { [weak self] in
-            self?.openLarge()
+        // Pressing it opens the large view, and outside a transcript no row speaks for it.
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Play in answer") { [weak self] in
+            self?.play()
             return self != nil
         }])
     }
@@ -287,12 +287,15 @@ final class ClipComparisonView: NSView, FigureContent {
 
     override func mouseDown(with event: NSEvent) { isPressed = true }
     override func mouseUp(with event: NSEvent) {
-        if isPressed, bounds.contains(convert(event.locationInWindow, from: nil)) { play() }
+        if isPressed, bounds.contains(convert(event.locationInWindow, from: nil)) { press() }
         isPressed = false
     }
 
+    /// A click on the picture. Already playing here, it pauses.
+    private func press() { player == nil ? openLarge() : play() }
+
     override func accessibilityPerformPress() -> Bool {
-        play()
+        press()
         return true
     }
 

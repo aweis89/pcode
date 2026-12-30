@@ -126,7 +126,7 @@ Pcode uses whichever your Mac has (Simulator if both), and with Device Hub:
 ## Recordings
 
 Ask the agent to show you what it built, and it can record a video of its apps
-and put it in its answer. Click the video to play it, or see
+and put it in its answer. Click the video to play it large, or see
 [what else you can do with one](transcript.md#pictures-video-sound-and-documents).
 
 > Add the sign-up form, then record yourself signing up with it.

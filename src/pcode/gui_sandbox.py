@@ -14,7 +14,9 @@ from pydantic import Field
 from pcode import tool_pictures
 from pcode.agent_redact import sanitize_agent_text
 from pcode.app_control import CONTROL
+from pcode.bridged_shell import ACT_SECONDS, CALL_ARRIVED, MAX_WAIT_SECONDS
 from pcode.images import unsendable
+from pcode.models import runs_own_loop
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DESCRIPTION = (
@@ -58,6 +60,15 @@ _STILL_THEIRS = (
     "Do what the message says. If you need the app for it, tell them you are waiting for "
     "**Hand Back** and end your turn; you are told when they press it."
 )
+_STILL_THEIRS_LATER = (
+    "Nothing was done: the user has taken over the app and still has it. Do what you can without "
+    "it, then tell them you are waiting for **Hand Back** and end your turn; you are told when "
+    "they press it."
+)
+_STILL_USING = (
+    "Nothing was done: the user is still using the app. Call again to keep waiting, or carry on "
+    "with something else first."
+)
 _MESSAGED = (
     "Nothing was done: the user was using the app and sent a message. Do what it says. The app is "
     "yours again; take a fresh look before you act there."
@@ -73,6 +84,23 @@ _PERMISSION_NAMES = {"accessibility": "Accessibility", "screen_recording": "Scre
 def gui_unavailable(error: str = GUI_SANDBOX_NEEDS_APP) -> dict[str, Any]:
     """The reply when no Pcode.app can take the action (a Python-only `code`)."""
     return {"ok": False, "code": "unavailable", "error": error}
+
+
+def _gui_slow(starts_recording: bool) -> dict[str, Any]:
+    """The reply when a call must end before the app's does (a Python-only `code`)."""
+    check = (
+        "it may be recording: end that with `gui_record` and `stop` before you start another."
+        if starts_recording
+        else "take a fresh look with `gui_tree` before you act or repeat it."
+    )
+    return {
+        "ok": False,
+        "code": "slow",
+        "error": (
+            "Pcode.app has not answered yet; it may be asking the user something. The action can "
+            f"still happen, so {check}"
+        ),
+    }
 
 
 async def gui_app_first(clients: list) -> list:
@@ -160,19 +188,41 @@ def gui_sandbox_capability(pcode: Any):
             await asyncio.sleep(_POLL_SECONDS)
         return status
 
+    async def _act(action: str, sent: dict[str, Any], deadline: float | None) -> dict[str, Any]:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await pcode.ui.gui_action(action, sent)
+        except TimeoutError:
+            starts_recording = action == "record" and sent["on"]
+            if starts_recording:  # If it did, a take-over must say that it ended.
+                CONTROL.recorded(True)
+            return _gui_slow(starts_recording)
+
     async def _call(ctx, action: str, **params: Any) -> dict[str, Any] | str:
         """Send an action with unset params dropped; a failure comes back worded."""
         sent = {k: v for k, v in params.items() if v is not None}
         since = steering_mark(ctx)
-        result = await pcode.ui.gui_action(action, sent)
+        # A CLI that runs its own loop drops a call that takes too long, so end it first and
+        # say why. Nothing else limits how long the user may take.
+        deadline = hand_back_by = None
+        if runs_own_loop(getattr(ctx, "model", None)):
+            now = asyncio.get_running_loop().time()
+            arrived = CALL_ARRIVED.get()
+            deadline = (now if arrived is None else arrived) + MAX_WAIT_SECONDS
+            # Told once already, it gets the same answer without another long wait.
+            told = CONTROL.told_to_stop(ctx.run_id)
+            hand_back_by = now if told else deadline - ACT_SECONDS
+        result = await _act(action, sent, deadline)
         if result.get("code") == "paused":
             try:
-                status = await wait_unless_steered(ctx, _handed_back(), since=since)
-            except WaitEnded:
+                async with asyncio.timeout_at(hand_back_by):
+                    status = await wait_unless_steered(ctx, _handed_back(), since=since)
+            except (WaitEnded, TimeoutError) as ended:
+                messaged = isinstance(ended, WaitEnded)
                 if not (await pcode.ui.gui_action("status", {})).get("held"):
-                    return CONTROL.with_recording(_MESSAGED)
-                CONTROL.gave_up_waiting()
-                return CONTROL.with_recording(_STILL_THEIRS)
+                    return CONTROL.with_recording(_MESSAGED if messaged else _STILL_USING)
+                CONTROL.gave_up_waiting(ctx.run_id)
+                return CONTROL.with_recording(_STILL_THEIRS if messaged else _STILL_THEIRS_LATER)
             if not status.get("ok"):
                 return format_gui_error(status)
             if "paused" not in status:  # An older app: there is no telling when they are done.
@@ -181,9 +231,10 @@ def gui_sandbox_capability(pcode: Any):
             if action in _INPUT or (action == "close" and status.get("apps")):
                 CONTROL.told()  # This says it.
                 return CONTROL.with_recording(_HANDED_BACK)
-            result = await pcode.ui.gui_action(action, sent)
+            result = await _act(action, sent, deadline)
         if not result.get("ok"):
-            if action == "record" and not sent["on"] and result.get("code") != "unavailable":
+            unknown = result.get("code") in ("unavailable", "slow")
+            if action == "record" and not sent["on"] and not unknown:
                 CONTROL.recorded(False)  # Nothing left to collect.
             return format_gui_error(result)
         if action == "record":

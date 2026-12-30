@@ -5,7 +5,7 @@ planning tools, so pcode does not duplicate those. Everything that belongs to
 pcode itself — delegation to workers on other providers (`delegate_task`,
 `manage_worker`, `task_worktree`), `/advisor`, spilled tool-output retrieval
 (`read_tool_result`, `grep_tool_result`), and pcode extensions that Antigravity
-doesn't replace (`/browser`, `session_history`, `conductor`, `share_secret` with a
+doesn't replace (`/browser`, `gui_sandbox`, `session_history`, `conductor`, `share_secret` with a
 shell for commands that need a secret (`bridged_shell.py`), or any extension
 with `bridge_to_acp = True`) — is offered the ordinary ACP way, as a stdio MCP
 server in `session/new` and `session/resume`. So is every tool of the MCP
@@ -139,6 +139,10 @@ LINE_LIMIT = 16 * 2**20
 # A socket directory younger than this may be another process's, still starting.
 STALE_AFTER = 60.0
 NO_TURN = "pcode runs this only during one of its turns, and none is running now."
+QUEUED_TOO_LONG = (
+    "Nothing was done: an earlier call is still running, and this one waited behind it. "
+    "Call again once that one has answered."
+)
 # Seconds a bridged MCP call waits for a pending post-settle continuation turn
 # to enter `begin_turn()` before rejecting with NO_TURN.
 WAKE_TURN_WAIT = 2.0
@@ -760,6 +764,7 @@ class ToolBridge:
         self._server: asyncio.Server | None = None
         self._dir: str | None = None
         self._calls: set[asyncio.Task] = set()
+        self._sequential = asyncio.Lock()
         self._listed: list[dict] = []
         self._instructions_text: str = ""
 
@@ -1038,6 +1043,8 @@ class ToolBridge:
         send({"jsonrpc": "2.0", "id": request_id, "result": result})
 
     async def _run(self, name: str, arguments: dict) -> list[dict]:
+        arrived = asyncio.get_running_loop().time()
+        bridged_shell.CALL_ARRIVED.set(arrived)
         ctx = self.run_context
         if (ctx is None or ctx.tool_manager is None) and self._wake_starting():
             with contextlib.suppress(TimeoutError):
@@ -1065,6 +1072,20 @@ class ToolBridge:
             # the turn's own retry budget.
             return _allowed(await manager.handle_call(call, wrap_validation_errors=False))
 
+        definition = manager.get_tool_def(name)
+        if definition is not None and definition.sequential:
+            # Pydantic AI's own loop keeps these in order, but a bridged call skips it.
+            # Nothing above awaits once the turn runs, so calls queue as they arrived.
+            queued_until = arrived + bridged_shell.MAX_WAIT_SECONDS - bridged_shell.ACT_SECONDS
+            try:
+                async with asyncio.timeout_at(queued_until):
+                    await self._sequential.acquire()
+            except TimeoutError:
+                raise RuntimeError(QUEUED_TOO_LONG) from None
+            try:
+                return _content(await handle())
+            finally:
+                self._sequential.release()
         if name != "delegate_task":
             return _content(await handle())
         await _emit_bridged(ctx, BridgedToolStarted(call=call))
