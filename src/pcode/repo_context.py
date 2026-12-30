@@ -142,6 +142,19 @@ def prefer_worktree_rules(
     return shared + inherited + nested
 
 
+def trust_home_rules(items: Sequence[LoadedContextFile]) -> list[LoadedContextFile]:
+    """Load files directly in `~` as instructions, even from an untrusted folder.
+
+    They are the user's own standing rules, not something the folder shipped.
+    Directories between home and the workspace keep the folder's authority.
+    """
+    home = Path.home().resolve()
+    return [
+        replace(item, authority="operator") if item.file.directory == home else item
+        for item in items
+    ]
+
+
 def dedupe(items: Sequence[LoadedContextFile]) -> list[LoadedContextFile]:
     """Keep the first copy of each content per authority level."""
     seen: set[tuple[Authority, str]] = set()
@@ -262,7 +275,7 @@ class AutomaticRepoContext(RepoContext):
         )
         discovered = dedupe(
             [item for item in found if item.source == "before"]
-            + walk_up
+            + trust_home_rules(walk_up)
             + [item for item in found if item.source == "after"]
         )
         # Upstream notes only the last lowered working-directory file; note them all.

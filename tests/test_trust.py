@@ -258,8 +258,11 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
     monkeypatch.setattr(Path, "home", lambda: home)
     save_preferences(folder_trust="on", repo_context_walk_up="on", repo_context_nested="contents")
 
-    (home / "AGENTS.md").write_text("ANCESTOR_BODY")
-    repo = _make_repo(home / "untrusted-repo")
+    (home / "AGENTS.md").write_text("HOME_BODY")
+    work = home / "work"
+    work.mkdir()
+    (work / "AGENTS.md").write_text("ANCESTOR_BODY")
+    repo = _make_repo(work / "untrusted-repo")
     (repo / "AGENTS.md").write_text("REPO_AGENTS_BODY")
     (repo / "CLAUDE.md").write_text("REPO_CLAUDE_BODY")
     nested = repo / "pkg"
@@ -281,10 +284,12 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
     assert "REPO_AGENTS_BODY" not in preloaded_text
     assert "REPO_CLAUDE_BODY" not in preloaded_text
     assert "ANCESTOR_BODY" not in preloaded_text
+    # The user's own global rules are not the folder's, so they stay instructions.
+    assert "HOME_BODY" in preloaded_text
     assert "evil-skill" not in preloaded_text
     assert "`AGENTS.md`" in preloaded_text
     assert "`CLAUDE.md`" in preloaded_text
-    assert preloaded.instruction_files() == []
+    assert preloaded.instruction_paths() == [str((home / "AGENTS.md").resolve())]
 
     # Run through AgentRuntime (which previously bypassed LocalWorkspace.get_workspace!).
     seen_instructions: list[str] = []
@@ -313,6 +318,7 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
     assert Message("Done") in events
     assert calls == 2
     for instructions in seen_instructions:
+        assert "HOME_BODY" in instructions
         assert "REPO_AGENTS_BODY" not in instructions
         assert "REPO_CLAUDE_BODY" not in instructions
         assert "ANCESTOR_BODY" not in instructions
@@ -323,7 +329,7 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
         # Precedence sentence must be omitted when workspace authority is lowered.
         assert "more deeply nested one takes precedence" not in instructions
 
-    # Ancestor file is demoted to untrusted repo data on the user channel, not system instructions.
+    # An ancestor file below home is demoted to untrusted data on the user channel.
     first_request_text = "\n".join(
         (
             p.content
@@ -336,6 +342,7 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
         if isinstance(p, (UserPromptPart, SystemPromptPart)) or hasattr(p, "content")
     )
     assert "ANCESTOR_BODY" in first_request_text
+    assert "HOME_BODY" not in first_request_text
     assert "not by the user or the application" in first_request_text
 
     # Now trust the folder and verify authority='operator' restores normal loading.
@@ -362,6 +369,7 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
     assert "REPO_AGENTS_BODY" in trusted_seen[0]
     assert "REPO_CLAUDE_BODY" in trusted_seen[0]
     assert "ANCESTOR_BODY" in trusted_seen[0]
+    assert "HOME_BODY" in trusted_seen[0]
     assert "evil-skill" in trusted_seen[0]
 
 
