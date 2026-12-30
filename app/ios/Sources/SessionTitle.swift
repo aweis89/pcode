@@ -3,7 +3,7 @@ import SwiftUI
 extension Gateway {
     /// What marking `session` would make it: unread, read, or nil when it can't be marked.
     func unreadTarget(_ session: Session) -> Bool? {
-        let group = group(of: session)
+        let group = statusGroup(of: session)
         if isUnread(session) {
             guard group == .unread || group == .pinned else { return nil }
             return (syncsRead ? status == .connected : session.mark != nil) ? false : nil
@@ -14,6 +14,25 @@ extension Gateway {
     }
 }
 
+extension EnvironmentValues {
+    /// Mark a session done or to do, and leave it when it was open and is done.
+    @Entry var setSessionDone: (Session, Bool) -> Void = { _, _ in }
+}
+
+/// Mark a session done, or put it back in To Do. Nothing while that can't be decided.
+struct DoneButton: View {
+    let session: Session
+    @Environment(Gateway.self) private var gateway
+    @Environment(\.setSessionDone) private var setDone
+
+    var body: some View {
+        if let done = gateway.doneTarget(session) {
+            Button(done ? "Mark Done" : "Move to To Do",
+                   systemImage: done ? "checkmark.circle" : "arrow.uturn.backward") { setDone(session, done) }
+        }
+    }
+}
+
 /// Keep the same actions within reach when the sidebar is hidden or filtered.
 struct SessionActionsMenu: View {
     let row: Session
@@ -21,6 +40,7 @@ struct SessionActionsMenu: View {
 
     var body: some View {
         let connected = gateway.status == .connected
+        DoneButton(session: row)
         if gateway.syncsPins, connected, row.host != row.id {
             let pinned = gateway.isPinned(row)
             Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
@@ -44,6 +64,8 @@ struct SessionActionsMenu: View {
 
 struct SessionTitle: View {
     let session: String
+    /// Nil when it can't be forked.
+    var fork: (() -> Void)?
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -52,7 +74,14 @@ struct SessionTitle: View {
         let row = gateway.sessions.first { $0.isNamed(session) }
         Menu {
             if let row {
-                Section(row.title) { SessionActionsMenu(row: row) }
+                Section(row.title) {
+                    SessionActionsMenu(row: row)
+                    if let fork {
+                        Button("Fork Session", systemImage: "arrow.triangle.branch", action: fork)
+                            .disabled(gateway.status != .connected)
+                            .accessibilityIdentifier("fork session")
+                    }
+                }
                 Section {
                     Label(row.project, systemImage: "folder")
                     if let branch = row.branch { Label(branch, systemImage: "arrow.triangle.branch") }

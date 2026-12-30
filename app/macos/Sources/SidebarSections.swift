@@ -252,7 +252,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                             // divider has no height of its own to keep it clear.
                             .padding(.bottom, visible.isEmpty && nextHasEdge(after: section.kind, canMarkAllDone: canMarkAllDone) ? -6 : 0)
                     }
-                    if section.kind == .todo && section.entries.isEmpty {
+                    // With nothing pinned either, `SidebarFlatEmptyState` says so.
+                    if section.kind == .todo && section.entries.isEmpty && sections.count > 1 {
                         Text("Nothing to do")
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)

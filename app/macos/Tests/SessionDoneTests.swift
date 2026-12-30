@@ -62,35 +62,114 @@ struct SessionDoneTests {
         #expect(SessionDone.delivered("a", at: now, turns: 3, current: byHand) == nil)
     }
 
-    @Test func theViewStartsWithReadSessionsDone() throws {
-        func info(_ id: String, days: Double, turns: Int = 3) throws -> SessionInfo {
-            let stamp = ISO8601DateFormatter().string(from: ago(days: days))
-            return try JSONDecoder().decode(SessionInfo.self, from: Data(
-                #"{"id":"\#(id)","workspace":"/tmp/start","updated":"\#(stamp)","turns":\#(turns)}"#.utf8))
-        }
-        let reopened = DoneMark(done: false, at: ago(days: 0.1), turns: 3)
-        let marks = SessionDone.starting(
-            ["reopened": reopened, "outdated": reopened],
-            read: [
-                try info("read", days: 1), try info("reopened", days: 1),
-                try info("outdated", days: 1, turns: 4), try info("old", days: 60),
-            ], now: now)
-        #expect(marks.keys.sorted() == ["outdated", "read", "reopened"])
-        #expect(isDone(marks["read"]))
-        // Not checked yet: whatever it needs may be old. Once settled, a new blocker counts.
-        #expect(isDone(marks["read"], needsAction: true))
-        let known = SessionDone.starting([:], read: [try info("read", days: 1)], needsAction: ["read": false], now: now)
-        #expect(!isDone(known["read"], needsAction: true))
-        // The next turn brings it back like any other.
-        #expect(!isDone(marks["read"], turns: 4))
-        #expect(marks["reopened"] == reopened)
-        #expect(isDone(marks["outdated"], turns: 4))
+    private func info(_ id: String, days: Double, turns: Int = 3, before date: Date) throws -> SessionInfo {
+        let stamp = ISO8601DateFormatter().string(from: date.addingTimeInterval(-days * 86_400))
+        return try JSONDecoder().decode(SessionInfo.self, from: Data(
+            #"{"id":"\#(id)","workspace":"/tmp/start","updated":"\#(stamp)","turns":\#(turns)}"#.utf8))
     }
 
-    @Test func savedQuietDaysFallBackToTheDefault() {
-        #expect(SessionDone.quietDays(0) == SessionDone.defaultQuietDays)
-        #expect(SessionDone.quietDays(7) == 7)
-        #expect(Workspace.openIdleExpiry == TimeInterval(SessionDone.defaultQuietDays) * 86_400)
+    @Test func withNoQuietPeriodOnlyAMarkIsDone() {
+        func isDone(_ mark: DoneMark?) -> Bool {
+            SessionDone.isDone(mark: mark, turns: 3, activity: .idle, lastActivity: ago(days: 900), now: now, quietDays: 0)
+        }
+        #expect(!isDone(nil))
+        #expect(!isDone(DoneMark(done: false, at: ago(days: 800), turns: 3)))
+        #expect(isDone(DoneMark(done: true, at: ago(days: 800), turns: 3)))
+        #expect(SessionDone.title(quietDays: 0) == "Never")
+    }
+
+    @Test func turningTheQuietRuleOffKeepsWhatItPutAway() throws {
+        let marked = DoneMark(done: true, at: ago(days: 20), turns: 3)
+        let marks = SessionDone.keepingQuiet(
+            ["marked": marked, "outdated": marked, "reopened": DoneMark(done: false, at: ago(days: 1), turns: 3)],
+            sessions: [
+                try info("quiet", days: 5, before: now), try info("recent", days: 2, before: now),
+                try info("marked", days: 30, before: now), try info("reopened", days: 30, before: now),
+                try info("outdated", days: 10, turns: 4, before: now),
+            ], quietDays: 3, now: now)
+        #expect(marks["marked"] == marked)
+        #expect(marks["recent"] == nil && marks["reopened"]?.done == false)
+        for (id, turns) in ["quiet": 3, "outdated": 4] {
+            #expect(isDone(marks[id], turns: turns))
+            // As under the rule, what is in use stays, and a new turn brings it back.
+            #expect(!isDone(marks[id], turns: turns, pinned: true))
+            #expect(!isDone(marks[id], turns: turns, needsAction: true))
+            #expect(!isDone(marks[id], turns: turns + 1))
+        }
+    }
+
+    @Test @MainActor func theQuietRuleIsSettledOnceEachTimeItGoesOff() throws {
+        let scratch = ScratchDefaults("done-quiet")
+        defer { scratch.remove() }
+        let store = HistoryStore(defaults: scratch.defaults)
+        #expect(store.doneAfterDays == 0)
+        let saved = [try info("old", days: 5, before: Date()), try info("new", days: 2, before: Date())]
+        store.allHistory = saved
+        store.keepQuietDone()
+        #expect(store.doneMarks.isEmpty) // Not loaded yet.
+        store.accept(.init(
+            listed: saved, archived: [], hosted: [], lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
+        store.keepQuietDone()
+        #expect(Set(store.doneMarks.keys) == ["old"])
+        store.setDone(false, sessionID: "old")
+        store.keepQuietDone()
+        #expect(store.doneMarks["old"]?.done == false)
+        // On at one day and off again, "new" had gone.
+        store.doneAfterDays = 1
+        #expect(store.doneMarks["new"] == nil)
+        store.doneAfterDays = 0
+        #expect(store.doneMarks["new"]?.done == true && store.doneMarks["old"]?.done == false)
+        #expect(HistoryStore(defaults: scratch.defaults).doneMarks == store.doneMarks)
+    }
+
+    @Test func aFailureOnDiskSaysWhen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func failed(_ status: String) throws -> Date? {
+            let folder = root.appendingPathComponent("s1")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(#"{"turns":2,"status":"\#(status)","updated":"2026-12-24T00:00:00.123456+00:00"}"#.utf8)
+                .write(to: folder.appendingPathComponent("session.json"))
+            return try #require(SessionInfo.diskReadState(sessionID: "s1", root: root)).failed
+        }
+        #expect(try failed("complete") == nil)
+        let date = try #require(try failed("failed"))
+        #expect(abs(date.timeIntervalSince1970 - 1_798_070_400.123) < 0.01)
+    }
+
+    @Test @MainActor func doneIsSharedWithPhones() throws {
+        let scratch = ScratchDefaults("done-share")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("done-\(UUID().uuidString)")
+        defer {
+            scratch.remove()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let appURL = folder.appendingPathComponent("app-done.json")
+        func shared() -> DoneShare.Shared? {
+            (try? Data(contentsOf: appURL)).flatMap { try? JSONDecoder().decode(DoneShare.Shared.self, from: $0) }
+        }
+        let store = HistoryStore(
+            defaults: scratch.defaults, sharedPinned: folder.appendingPathComponent("app-pinned.json"))
+        let share = try #require(store.doneShare)
+        store.setDone(["a": true])
+        #expect(shared() == nil)
+        store.startSharingDone()
+        #expect(shared()?.afterDays == 0 && shared()?.sessions["a"]?.done == true)
+
+        let phones = #"{"sessions":{"b":{"done":true,"updated":201,"turns":2},"a":{"done":false,"updated":200,"turns":1},"#
+            + #""bad":{"done":"yes","updated":202}}}"#
+        try Data(phones.utf8).write(to: folder.appendingPathComponent("mobile-done.json"))
+        let pending = share.pending()
+        #expect(pending.map(\.session) == ["a", "b"] && pending.map(\.done) == [false, true])
+        share.markApplied(pending)
+        store.setDone(["a": false, "b": true])
+        #expect(shared()?.mobileApplied == 201 && shared()?.sessions["a"]?.done == false)
+        #expect(share.pending().isEmpty)
+        share.setNeedingAction(["b"], marks: store.doneMarks, afterDays: 0)
+        #expect(shared()?.needingAction == ["b"] && shared()?.sessions["b"]?.needsAction == false)
+        // Remembered over a restart.
+        #expect(DoneShare(folder: folder, defaults: scratch.defaults).applied == 201)
     }
 
     private func candidate(
@@ -239,28 +318,22 @@ struct SessionDoneTests {
         #expect(!SidebarStatus.resolve(paneActivity: .waiting, attention: flag).waitsOnFlagOnly)
     }
 
-    @Test @MainActor func theFirstCheckSettlesWhatAStartingMarkNeeds() throws {
-        let id = "settle-\(UUID().uuidString.lowercased())"
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        let info = try JSONDecoder().decode(SessionInfo.self, from: Data(
-            #"{"id":"\#(id)","workspace":"/tmp/settle","updated":"\#(stamp)","turns":1}"#.utf8))
-        let key = "PCodeWorkspaceToDoStarted", started = UserDefaults.standard.object(forKey: key)
-        let store = HistoryStore()
-        defer {
-            store.forgetDone([id])
-            UserDefaults.standard.set(started, forKey: key)
-        }
-        store.startToDo(read: [info], needsAction: [:], open: [])
-        #expect(store.doneMarks[id]?.done == true && store.doneMarks[id]?.needsAction == nil)
+    /// Marks from when To Do started with everything read as done say nothing of what it needed.
+    @Test @MainActor func theFirstCheckSettlesWhatAnOldMarkNeeds() throws {
+        let scratch = ScratchDefaults("done-settle")
+        defer { scratch.remove() }
+        let old = ["old": DoneMark(done: true, at: now, turns: 1, needsAction: nil)]
+        scratch.defaults.set(try JSONEncoder().encode(old), forKey: "PCodeWorkspaceDoneMarks")
+        let store = HistoryStore(defaults: scratch.defaults)
         func check(_ status: WorkSnapshot.Status) {
             store.reviewed([ReviewItem(
-                project: "/tmp/settle", title: "", snapshot: .init(sessionID: id, status: status, reason: ""),
+                project: "/tmp/settle", title: "", snapshot: .init(sessionID: "old", status: status, reason: ""),
                 checkedAt: Date())])
         }
         check(.waiting)
-        #expect(store.doneMarks[id]?.needsAction == false)
+        #expect(store.doneMarks["old"]?.needsAction == false)
         check(.blocked)
-        #expect(store.doneMarks[id]?.needsAction == false)
+        #expect(store.doneMarks["old"]?.needsAction == false)
     }
 
     @Test @MainActor func deliveryMarksDoneOnlyWhenTurnedOn() throws {

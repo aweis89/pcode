@@ -76,6 +76,8 @@ enum Sidebar {
     }
 
     /// Folded groups are remembered as text, for `AppStorage`.
+    static let foldedAtFirst = [SessionGroup.done, .read].map(\.rawValue).joined(separator: ",")
+
     static func folded(_ stored: String) -> Set<SessionGroup> {
         // What needs the user never folds.
         Set(stored.split(separator: ",").compactMap { SessionGroup(rawValue: String($0)) }).subtracting([.needs])

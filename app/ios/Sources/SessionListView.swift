@@ -9,6 +9,9 @@ private struct SessionActions {
     /// Whether marking the open session makes it unread. Nil when it can't be marked.
     let marksUnread: Bool?
     let toggleUnread: () -> Void
+    /// Whether marking the open session makes it done. Nil when it can't be decided.
+    let marksDone: Bool?
+    let toggleDone: () -> Void
 }
 
 extension FocusedValues {
@@ -42,6 +45,9 @@ struct SessionCommands: Commands {
             Button(sessions?.marksUnread == false ? "Mark as Read" : "Mark as Unread") { sessions?.toggleUnread() }
                 .keyboardShortcut("u", modifiers: [.command, .option])
                 .disabled(sessions?.marksUnread == nil)
+            Button(sessions?.marksDone == false ? "Move to To Do" : "Mark Done") { sessions?.toggleDone() }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(sessions?.marksDone == nil)
         }
     }
 }
@@ -50,6 +56,14 @@ struct SessionCommands: Commands {
 private struct Notice: Equatable {
     let id = UUID()
     let text: String
+    var symbol = "checkmark.circle"
+}
+
+/// What the Undo bar puts back.
+private struct MarkedDone: Equatable {
+    let id = UUID()
+    let session: Session
+    let wasUnread: Bool
 }
 
 struct SessionListView: View {
@@ -74,7 +88,12 @@ struct SessionListView: View {
     /// A row to scroll to, after stepping to it.
     @State private var reveal: String?
     @State private var notice: Notice?
-    @AppStorage("foldedSessionGroups") private var foldedGroups = SessionGroup.read.rawValue
+    @State private var markedDone: MarkedDone?
+    /// What the question about marking all done is about.
+    @State private var freshStart: [Session] = []
+    @State private var isOfferingFreshStart = false
+    /// A new name since To Do: what was saved before says nothing of Done.
+    @AppStorage("foldedSidebarGroups") private var foldedGroups = Sidebar.foldedAtFirst
     @SceneStorage("lastReadSession") private var lastRead: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -208,7 +227,7 @@ struct SessionListView: View {
         }
         .overlay(alignment: .top) {
             if let notice {
-                Label(notice.text, systemImage: "checkmark.circle")
+                Label(notice.text, systemImage: notice.symbol)
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 16)
                     .frame(minHeight: 44)
@@ -224,9 +243,33 @@ struct SessionListView: View {
             guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
             notice = nil
         }
+        .overlay(alignment: .bottom) {
+            if let markedDone {
+                UndoBar { undoDone(markedDone) }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: markedDone)
+        .task(id: markedDone) {
+            guard markedDone != nil, (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+            markedDone = nil
+        }
+        // Another session was opened: the bar would cover its message field.
+        .onChange(of: selection) { if selection != nil { markedDone = nil } }
+        .environment(\.setSessionDone, setDone)
+        .alert("Start fresh?", isPresented: $isOfferingFreshStart) {
+            Button("Mark All Done") { markAllDone() }
+            Button("Keep Them", role: .cancel) {}
+        } message: {
+            let count = freshStart.count, unread = freshStart.count(where: gateway.isUnread)
+            Text("Mark \(count == 1 ? "1 session" : "all \(count) sessions") done and start with an empty list. "
+                + "(You can still open them from Done, at the bottom.)"
+                + (unread == 0 ? "" : " \(unread) unread \(unread == 1 ? "reply is" : "replies are") marked as read."))
+        }
         .focusedSceneValue(\.sessions, SessionActions(
             start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move,
-            moveUnread: moveUnread, marksUnread: openSession.flatMap(gateway.unreadTarget), toggleUnread: toggleUnread))
+            moveUnread: moveUnread, marksUnread: openSession.flatMap(gateway.unreadTarget), toggleUnread: toggleUnread,
+            marksDone: openSession.flatMap(gateway.doneTarget), toggleDone: toggleDone))
         .sheet(isPresented: $isStarting) {
             NewSessionView { session in
                 isStarting = false
@@ -337,6 +380,73 @@ struct SessionListView: View {
         withAnimation { unread ? gateway.markUnread(session) : gateway.markRead(session) }
     }
 
+    private func toggleDone() {
+        guard let session = openSession, let done = gateway.doneTarget(session) else { return }
+        setDone(session, done)
+    }
+
+    private func setDone(_ session: Session, _ done: Bool) {
+        let marked = done ? MarkedDone(session: session, wasUnread: gateway.isUnread(session)) : nil
+        let sent = withAnimation(reduceMotion ? nil : .default) { gateway.setDone(done, for: [session]) }
+        if done, let selection, session.isNamed(selection) {
+            // Back to the list, for the next one.
+            self.selection = nil
+            visibility = .all
+        }
+        markedDone = marked
+        if done { AccessibilityNotification.Announcement("Marked done").post() }
+        report(sent)
+    }
+
+    private func undoDone(_ marked: MarkedDone) {
+        markedDone = nil
+        let sent = withAnimation(reduceMotion ? nil : .default) { gateway.setDone(false, for: [marked.session]) }
+        report(sent)
+        guard marked.wasUnread else { return }
+        Task {
+            // Once the Mac's list has it back, read.
+            guard await sent.value == nil,
+                  let row = gateway.sessions.first(where: { $0.id == marked.session.id }) else { return }
+            gateway.markUnread(row)
+        }
+    }
+
+    /// Say so when the Mac didn't take it: the row is back where it was.
+    private func report(_ sent: Task<String?, Never>) {
+        Task {
+            guard let problem = await sent.value else { return }
+            markedDone = nil
+            notice = Notice(text: problem, symbol: "exclamationmark.triangle")
+            AccessibilityNotification.Announcement(problem).post()
+        }
+    }
+
+    /// What Mark All Done takes. Pins, unsent messages and what waits on the user stay, as on the Mac.
+    private var rowsToMarkDone: [Session] {
+        inProject.filter {
+            gateway.group(of: $0) == .todo && gateway.doneTarget($0) == true && !gateway.hasDraft($0.id)
+        }
+    }
+
+    private func offerFreshStart() {
+        freshStart = rowsToMarkDone
+        isOfferingFreshStart = !freshStart.isEmpty
+    }
+
+    /// One that replied since the question, or no longer qualifies, is left alone.
+    private func markAllDone() {
+        let asked = Dictionary(freshStart.map { ($0.id, $0.mark) }, uniquingKeysWith: { first, _ in first })
+        let sessions = rowsToMarkDone.filter { asked[$0.id] == .some($0.mark) }
+        guard !sessions.isEmpty else { return }
+        report(withAnimation(reduceMotion ? nil : .default) { gateway.setDone(true, for: sessions) })
+    }
+
+    private func show(_ view: SidebarView) {
+        guard view != gateway.sidebarView else { return }
+        withAnimation(reduceMotion ? nil : .default) { gateway.sidebarView = view }
+        if view == .todo { offerFreshStart() }
+    }
+
     /// What is listed is from before the connection was lost.
     private var isOffline: Bool {
         if case .failed = gateway.status { true } else { false }
@@ -383,7 +493,9 @@ struct SessionListView: View {
         .listRowBackground(rowBackground(
             for: group, selected: selection.map(session.isNamed) == true, hasFailed: session.state == "failed"))
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if let unread = gateway.unreadTarget(session) {
+            if gateway.listsToDo {
+                DoneButton(session: session).tint(gateway.isDone(session) ? .gray : .green)
+            } else if let unread = gateway.unreadTarget(session) {
                 Button(unread ? "Mark Unread" : "Mark Read",
                        systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
                     .tint(.blue)
@@ -423,6 +535,16 @@ struct SessionListView: View {
             project: $project,
             unreadOnly: Binding { unreadOnly } set: { unreadOnly = $0; kept = nil }
         ) {
+            if gateway.syncsDone {
+                Picker("Sidebar View", selection: Binding { gateway.sidebarView } set: { show($0) }) {
+                    ForEach(SidebarView.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                if gateway.listsToDo, !rowsToMarkDone.isEmpty {
+                    Button("Mark All Done", systemImage: "checklist", action: offerFreshStart)
+                }
+                Divider()
+            }
             Button("Next Unread", systemImage: "arrow.down") { moveUnread(true) }
             Button("Previous Unread", systemImage: "arrow.up") { moveUnread(false) }
             if let session = openSession, let unread = gateway.unreadTarget(session) {

@@ -267,7 +267,12 @@ struct SidebarStoreTests {
         let pane = fixture.panes[0]
         let id = try #require(pane.sessionID)
         let history = fixture.workspace.resources.sessionHistory
-        defer { history.forgetDone([id]) }
+        let quietDays = history.doneAfterDays
+        history.doneAfterDays = 3
+        defer {
+            history.doneAfterDays = quietDays
+            history.forgetDone([id])
+        }
         history.allHistory.append(try SessionSearchTests.info(id, name: "Quiet", workspace: fixture.one))
         history.publish()
         func section() -> SidebarFlatSectionKind? {
@@ -311,6 +316,28 @@ struct SidebarStoreTests {
         workspace.markAllDone(asked: asked(facts.responseDate))
         #expect(rows.map(fixture.list.doneAction) == [.reopen, .markDone, .markDone])
         #expect(attention.event(for: ids[2]) != nil)
+    }
+
+    @Test func choosingToDoOffersToStartFresh() async throws {
+        let fixture = try Fixture(mode: .status)
+        defer { fixture.tearDown() }
+        let workspace = fixture.workspace
+        let window = fixture.mount()
+        window.orderBack(nil)
+        workspace.window = window
+        defer { window.close() }
+        workspace.chooseSidebarView(.todo)
+        #expect(fixture.list.groupMode == .todo && !fixture.list.rowsToMarkDone.isEmpty)
+        for _ in 0..<100 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let sheet = try #require(window.attachedSheet)
+        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        for _ in 0..<100 where !fixture.list.rowsToMarkDone.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(fixture.list.rowsToMarkDone.isEmpty)
+        // With nothing left there is nothing to offer.
+        workspace.chooseSidebarView(.status)
+        workspace.chooseSidebarView(.todo)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(window.attachedSheet == nil)
     }
 
     @Test func markAllDoneLeavesUnsentMessages() throws {

@@ -21,6 +21,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "edit": true,                                      # and an "edit"
      "read_sync": true,                                 # and syncs read/unread with the Mac
      "pin_sync": true,                                  # and syncs pinned sessions with the Mac
+     "done_sync": true,                                 # and which sessions are done
      "reports": true,                                   # and takes a "report"
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
@@ -82,6 +83,8 @@ From the app:
                                                         # "profile" is optional (default profile)
     {"type": "read", "session": id, "unread": bool, "tag": str, "mark"?: str}   # sync with the Mac
     {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
+    {"type": "finish", "sessions": [{"session": id, "mark"?: str}], "done": bool, "tag": str}
+                                                        # mark them done, or to do again
     {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
                                                         # sent as an "upload" without a name
 
@@ -118,7 +121,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from http import HTTPStatus
 from pathlib import Path
 
@@ -624,7 +627,7 @@ class _Connection:
     async def run(self) -> None:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
-            usage=True, fork=True, edit=True, read_sync=True, pin_sync=True,
+            usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
             reports=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
@@ -668,6 +671,8 @@ class _Connection:
                     self._syncing = self._spawn(self._set_unread(message, self._syncing))
                 elif message.get("type") == "pin":
                     self._syncing = self._spawn(self._set_pinned(message, self._syncing))
+                elif message.get("type") == "finish":
+                    self._syncing = self._spawn(self._set_done(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") == "report":
@@ -917,44 +922,47 @@ class _Connection:
             await self._push_sessions()
             await asyncio.sleep(SESSION_POLL_SECONDS)
 
-    async def _set_unread(self, message: dict, previous: asyncio.Task | None) -> None:
-        """Apply a phone's read/unread choice in order, push the updated list, then reply."""
+    async def _apply(
+        self, message: dict, previous: asyncio.Task | None, what: str, change: Callable[[], bool]
+    ) -> None:
+        """Make a phone's `change` in order, push the updated list, then reply."""
         if previous is not None:
             await asyncio.wait([previous])
         error = ""
         try:
-            identity = str(message.get("session", ""))
-            unread = message.get("unread") is True
-            mark = message.get("mark")
-            if await asyncio.to_thread(self._index.set_unread, identity, unread, mark):
+            if await asyncio.to_thread(change):
                 await self._push_sessions()
             else:
                 error = "This session isn't saved yet."
         except ConnectionClosed:
             raise
         except Exception:
-            logger.exception("Could not update unread state for %s", message.get("session"))
-            error = "Your Mac could not update unread state."
+            logger.exception("Could not update %s state for %s", what, message.get("session"))
+            error = f"Your Mac could not update {what} state."
         await self.send(type="done", tag=str(message.get("tag", "")), error=error)
 
-    async def _set_pinned(self, message: dict, previous: asyncio.Task | None) -> None:
-        """Apply a phone's pin/unpin choice in order, push the updated list, then reply."""
-        if previous is not None:
-            await asyncio.wait([previous])
-        error = ""
-        try:
-            identity = str(message.get("session", ""))
-            pinned = message.get("pinned") is True
-            if await asyncio.to_thread(self._index.set_pinned, identity, pinned):
-                await self._push_sessions()
-            else:
-                error = "This session isn't saved yet."
-        except ConnectionClosed:
-            raise
-        except Exception:
-            logger.exception("Could not update pin state for %s", message.get("session"))
-            error = "Your Mac could not update pin state."
-        await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+    def _set_unread(self, message: dict, previous: asyncio.Task | None) -> Coroutine:
+        identity, unread = str(message.get("session", "")), message.get("unread") is True
+        return self._apply(
+            message, previous, "unread",
+            lambda: self._index.set_unread(identity, unread, message.get("mark")),
+        )  # fmt: skip
+
+    def _set_pinned(self, message: dict, previous: asyncio.Task | None) -> Coroutine:
+        identity, pinned = str(message.get("session", "")), message.get("pinned") is True
+        return self._apply(
+            message, previous, "pin", lambda: self._index.set_pinned(identity, pinned)
+        )
+
+    def _set_done(self, message: dict, previous: asyncio.Task | None) -> Coroutine:
+        named = message.get("sessions")
+        marks = {
+            str(item.get("session", "")): item.get("mark")
+            for item in (named if isinstance(named, list) else ())
+            if isinstance(item, dict)
+        }
+        done = message.get("done") is True
+        return self._apply(message, previous, "done", lambda: self._index.set_done(marks, done))
 
     async def _follow(self, identity: str) -> None:
         """Send session `identity`'s transcript, then what changes, for as long as it is

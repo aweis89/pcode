@@ -45,8 +45,8 @@ struct GeneralSettingsPane: View {
                 } label: {
                     SettingLabel(
                         "Move to Done after",
-                        detail: "How long a session goes without activity before the sidebar's To Do view "
-                            + "counts it as done.")
+                        detail: "How long a session goes without activity before To Do counts it as done. "
+                            + "Never keeps it there until you mark it.")
                 }
                 .settingsAnchor("general.doneAfter")
                 .onChange(of: doneAfterDays) { _, next in

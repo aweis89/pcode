@@ -203,6 +203,7 @@ final class Workspace: ObservableObject {
         set {
             resources.reviewItems = newValue
             resources.sessionHistory.reviewed(newValue.values)
+            shareWorkNeedingAction()
             let actionable = Set(newValue.compactMap { $0.value.snapshot.status.needsAction ? $0.key : nil })
             if actionable != resources.actionableReviewIDs {
                 resources.actionableReviewIDs = actionable
@@ -525,7 +526,6 @@ final class Workspace: ObservableObject {
                 guard let self else { return }
                 self.resources.hostsKnown = true
                 self.shareUnreadOnceKnown()
-                self.presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
             }
         resources.taskBoard.start(
             isSettledRun: { [weak self] in self?.isSettledScheduleRun($0) ?? false },
@@ -635,6 +635,7 @@ final class Workspace: ObservableObject {
         }
         if resources.sessionHistory.hasLoaded {
             resources.sessionHistory.pollMobilePinned()
+            resources.sessionHistory.doneShare?.poll()
         }
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
         // reloads when it shows again. Keep polling while unhosted CLI locks are
@@ -1378,7 +1379,8 @@ final class Workspace: ObservableObject {
         }
         shareUnreadOnceKnown()
         sharePinnedOnceLoaded()
-        presentations.first { $0.sidebarList.groupMode == .todo }?.sidebarList.startToDoIfNeeded()
+        resources.sessionHistory.keepQuietDone()
+        shareDoneOnceLoaded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
         resources.taskBoard.archiveSettledScheduleRuns()

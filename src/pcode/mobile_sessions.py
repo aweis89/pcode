@@ -1,8 +1,9 @@
 """Every session a phone can open, for `pcode mobile`: the running ones and the saved ones.
 
-They come in the groups of Pcode.app's Status view, worked out from what is on disk. A host
-only knows that nobody was attached when it finished, and the app is attached to every
-session it has open, so what is unread comes from the app (`_Unread`). A phone also gets a
+They come in the groups of Pcode.app's Status view, worked out from what is on disk, and say
+whether they are done, for its To Do view (`_Done`). A host only knows that nobody was attached
+when it finished, and the app is attached to every session it has open, so what is unread comes
+from the app (`_Unread`). A phone also gets a
 `mark` that changes with each turn, and remembers itself which of them it has seen.
 """
 
@@ -24,12 +25,15 @@ from pcode.worktree import DETACHED
 
 # The newest sessions a phone gets; what needs the user or runs comes on top of it.
 SESSION_LIMIT = 100
+# As many older ones come too while they are still to do.
+TODO_LIMIT = 300
 # A failure older than this is no longer news.
 FAILURE_SECONDS = 3 * 86400.0
-# Cap saved phone read/unread and pin overrides so the shared files stay small.
-_MOBILE_STATE_LIMIT = 1000
-_mobile_unread_lock = threading.Lock()
-_mobile_pinned_lock = threading.Lock()
+# Days without activity after which a session counts as done where Pcode.app never said
+# which are, so that a phone doesn't list years of them.
+QUIET_DAYS = 3
+# Cap saved phone choices so the shared files stay small.
+_PHONE_CHOICE_LIMIT = 1000
 
 NEEDS, UNREAD, RUNNING, READ = "needs", "unread", "running", "read"
 
@@ -45,70 +49,84 @@ class Found:
     def directory(self) -> Path:
         return session_root() / self.info.id
 
+    @property
+    def session(self) -> str:
+        """Its session's ID, empty when it has none yet."""
+        return self.info.id if self.info else self.entry.session_id if self.entry else ""
+
+    @property
+    def turns(self) -> int:
+        """The session's turns rather than its host's, which differ after a /tree rewind."""
+        return self.info.turns if self.info else self.entry.turns if self.entry else 0
+
 
 @dataclass(frozen=True)
-class _MobileMark:
-    """A read or unread choice sent by a phone, waiting for Pcode.app to absorb it."""
+class _Choice:
+    """A choice sent by a phone, waiting for Pcode.app to absorb it."""
 
-    unread: bool
+    value: bool
     updated: float
-    turns: int
+    turns: int = 0
 
 
-def _mobile_unread_path() -> Path:
-    return session_root().parent / "mobile-unread.json"
+class _PhoneChoices:
+    """What phones chose for sessions, in a file of its own beside the app's: `mobile-unread.json`
+    says which they marked read or unread, and so on."""
 
+    def __init__(self, name: str, key: str) -> None:
+        self._name, self._key = name, key
+        self._lock = threading.Lock()
 
-def _load_mobile_unread() -> dict[str, _MobileMark]:
-    try:
-        saved = json.loads(_mobile_unread_path().read_text())
-        sessions = saved["sessions"]
-        if not isinstance(sessions, dict):
+    @property
+    def _path(self) -> Path:
+        return session_root().parent / self._name
+
+    def load(self) -> dict[str, _Choice]:
+        try:
+            sessions = json.loads(self._path.read_text())["sessions"]
+        except OSError, ValueError, KeyError, TypeError:
             return {}
-        marks: dict[str, _MobileMark] = {}
-        for session_id, item in sessions.items():
-            if (
-                isinstance(session_id, str)
-                and isinstance(item, dict)
-                and isinstance(item.get("unread"), bool)
-            ):
+        choices: dict[str, _Choice] = {}
+        for session, item in sessions.items() if isinstance(sessions, dict) else ():
+            if isinstance(item, dict) and isinstance(item.get(self._key), bool):
                 try:
-                    marks[session_id] = _MobileMark(
-                        unread=item["unread"],
-                        updated=float(item["updated"]),
-                        turns=int(item.get("turns", 0)),
+                    choices[session] = _Choice(
+                        item[self._key], float(item["updated"]), int(item.get("turns", 0))
                     )
                 except KeyError, TypeError, ValueError:
                     continue
-        return marks
-    except OSError, ValueError, KeyError, TypeError:
-        return {}
+        return choices
 
-
-def _record_mobile_unread(session_id: str, unread: bool, turns: int) -> None:
-    """Persist a phone's read/unread change for Pcode.app and every connected phone."""
-    path = _mobile_unread_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(f".{path.name}.lock")
-    with _mobile_unread_lock, open(lock_path, "a+") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        marks = _load_mobile_unread()
-        newest = max((mark.updated for mark in marks.values()), default=0.0)
-        # Strictly monotonic so Pcode.app can track absorbed marks with one high-water timestamp.
-        updated = max(time.time(), newest + 0.001)
-        marks[session_id] = _MobileMark(unread=unread, updated=updated, turns=turns)
-        if len(marks) > _MOBILE_STATE_LIMIT:
-            kept = sorted(marks.items(), key=lambda item: item[1].updated, reverse=True)
-            marks = dict(kept[:_MOBILE_STATE_LIMIT])
-        payload = {
-            "sessions": {
-                sid: {"unread": mark.unread, "updated": mark.updated, "turns": mark.turns}
-                for sid, mark in marks.items()
+    def record(self, value: bool, turns: dict[str, int]) -> None:
+        """Save `value` for every session in `turns`, for Pcode.app and every connected phone."""
+        path = self._path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock, open(path.with_name(f".{path.name}.lock"), "a+") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            choices = self.load()
+            newest = max((choice.updated for choice in choices.values()), default=0.0)
+            # Strictly monotonic so Pcode.app can track what it absorbed with one timestamp.
+            updated = max(time.time(), newest + 0.001)
+            choices |= {session: _Choice(value, updated, count) for session, count in turns.items()}
+            kept = sorted(choices.items(), key=lambda item: item[1].updated, reverse=True)
+            payload = {
+                "sessions": {
+                    session: {
+                        self._key: choice.value,
+                        "updated": choice.updated,
+                        "turns": choice.turns,
+                    }
+                    for session, choice in kept[:_PHONE_CHOICE_LIMIT]
+                }
             }
-        }
-        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        temp.write_text(json.dumps(payload, separators=(",", ":")))
-        os.replace(temp, path)
+            temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            temp.write_text(json.dumps(payload, separators=(",", ":")))
+            os.replace(temp, path)
+
+
+_phone_unread = _PhoneChoices("mobile-unread.json", "unread")
+_phone_pinned = _PhoneChoices("mobile-pinned.json", "pinned")
+_phone_done = _PhoneChoices("mobile-done.json", "done")
 
 
 @dataclass(frozen=True)
@@ -119,11 +137,11 @@ class _Unread:
     sessions: frozenset[str] = frozenset()
     updated: float = 0.0
     mobile_applied: float = 0.0
-    mobile: dict[str, _MobileMark] = field(default_factory=dict)
+    mobile: dict[str, _Choice] = field(default_factory=dict)
 
     @classmethod
     def load(cls) -> _Unread:
-        mobile = _load_mobile_unread()
+        mobile = _phone_unread.load()
         try:
             saved = json.loads((session_root().parent / "app-unread.json").read_text())
             return cls(
@@ -141,7 +159,7 @@ class _Unread:
         newer turn finished after the phone read it."""
         mark = self.mobile.get(session)
         if mark is not None and mark.updated > self.mobile_applied:
-            if mark.unread:
+            if mark.value:
                 return True
             if entry and entry.unseen and entry.updated > mark.updated:
                 return True
@@ -153,78 +171,17 @@ class _Unread:
 
 
 @dataclass(frozen=True)
-class _MobilePin:
-    """A pin or unpin choice sent by a phone, waiting for Pcode.app to absorb it."""
-
-    pinned: bool
-    updated: float
-
-
-def _mobile_pinned_path() -> Path:
-    return session_root().parent / "mobile-pinned.json"
-
-
-def _load_mobile_pinned() -> dict[str, _MobilePin]:
-    try:
-        saved = json.loads(_mobile_pinned_path().read_text())
-        sessions = saved["sessions"]
-        if not isinstance(sessions, dict):
-            return {}
-        marks: dict[str, _MobilePin] = {}
-        for session_id, item in sessions.items():
-            if (
-                isinstance(session_id, str)
-                and isinstance(item, dict)
-                and isinstance(item.get("pinned"), bool)
-            ):
-                try:
-                    marks[session_id] = _MobilePin(
-                        pinned=item["pinned"],
-                        updated=float(item["updated"]),
-                    )
-                except KeyError, TypeError, ValueError:
-                    continue
-        return marks
-    except OSError, ValueError, KeyError, TypeError:
-        return {}
-
-
-def _record_mobile_pinned(session_id: str, pinned: bool) -> None:
-    """Persist a phone's pin/unpin change for Pcode.app and every connected phone."""
-    path = _mobile_pinned_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(f".{path.name}.lock")
-    with _mobile_pinned_lock, open(lock_path, "a+") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        marks = _load_mobile_pinned()
-        newest = max((mark.updated for mark in marks.values()), default=0.0)
-        updated = max(time.time(), newest + 0.001)
-        marks[session_id] = _MobilePin(pinned=pinned, updated=updated)
-        if len(marks) > _MOBILE_STATE_LIMIT:
-            kept = sorted(marks.items(), key=lambda item: item[1].updated, reverse=True)
-            marks = dict(kept[:_MOBILE_STATE_LIMIT])
-        payload = {
-            "sessions": {
-                sid: {"pinned": mark.pinned, "updated": mark.updated} for sid, mark in marks.items()
-            }
-        }
-        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        temp.write_text(json.dumps(payload, separators=(",", ":")))
-        os.replace(temp, path)
-
-
-@dataclass(frozen=True)
 class _Pinned:
     """What Pcode.app has pinned (`HistoryStore.SharedPinned`), plus phone changes the app
     has not absorbed yet (`mobile-pinned.json`)."""
 
     sessions: frozenset[str] = frozenset()
     mobile_applied: float = 0.0
-    mobile: dict[str, _MobilePin] = field(default_factory=dict)
+    mobile: dict[str, _Choice] = field(default_factory=dict)
 
     @classmethod
     def load(cls) -> _Pinned:
-        mobile = _load_mobile_pinned()
+        mobile = _phone_pinned.load()
         try:
             saved = json.loads((session_root().parent / "app-pinned.json").read_text())
             return cls(
@@ -238,8 +195,75 @@ class _Pinned:
     def has(self, session: str) -> bool:
         mark = self.mobile.get(session)
         if mark is not None and mark.updated > self.mobile_applied:
-            return mark.pinned
+            return mark.value
         return session in self.sessions
+
+
+@dataclass(frozen=True)
+class _DoneMark:
+    """What was last decided about whether a session is done (`DoneMark` in Pcode.app)."""
+
+    done: bool
+    turns: int
+    at: float
+    automatic: bool = False
+    # Whether its work already needed the user then. None until that is known.
+    needs_action: bool | None = None
+
+
+@dataclass(frozen=True)
+class _Done:
+    """What Pcode.app has as done (`HistoryStore.SharedDone`), plus phone changes the app
+    has not absorbed yet (`mobile-done.json`)."""
+
+    marks: dict[str, _DoneMark] = field(default_factory=dict)
+    after_days: int = QUIET_DAYS
+    # Sessions whose work needs the user, such as a pull request with failed checks.
+    needing_action: frozenset[str] = frozenset()
+
+    @classmethod
+    def load(cls) -> _Done:
+        marks, after_days, applied = {}, QUIET_DAYS, 0.0
+        needing_action: frozenset[str] = frozenset()
+        try:
+            saved = json.loads((session_root().parent / "app-done.json").read_text())
+            marks = {
+                session: _DoneMark(
+                    bool(item["done"]),
+                    int(item["turns"]),
+                    float(item["at"]),
+                    bool(item["automatic"]),
+                    item.get("needs_action"),
+                )
+                for session, item in saved["sessions"].items()
+            }
+            after_days = int(saved["after_days"])
+            needing_action = frozenset(saved.get("needing_action") or ())
+            applied = float(saved.get("mobile_applied") or 0.0)
+        except OSError, ValueError, KeyError, TypeError, AttributeError:
+            pass  # The app never ran here, or is older than this.
+        for session, choice in _phone_done.load().items():
+            if choice.updated > applied:
+                marks[session] = _DoneMark(choice.value, choice.turns, choice.updated)
+        return cls(marks, after_days, needing_action)
+
+    def has(self, session: str, turns: int, *, updated: float, failed: bool, in_use: bool) -> bool:
+        """`SessionDone.isDone` in Pcode.app, for a session with no turn under way. `in_use` ones
+        (pinned, waiting on the user, with a command running) are done only by hand."""
+        mark = self.marks.get(session)
+        marked = mark is not None and mark.done and turns <= mark.turns
+        # A turn that fails is not counted, so only the time tells that it came after the mark.
+        # Pcode.app keeps a session's own time without its microseconds, hence the second.
+        if marked and failed and updated > mark.at + 1:
+            marked = False
+        needs_action = session in self.needing_action
+        # A blocker that came up after the mark brings it back.
+        if marked and not mark.automatic and not (needs_action and mark.needs_action is False):
+            return True
+        if in_use or needs_action:
+            return False
+        last = max(mark.at if mark else 0.0, updated)
+        return marked or (self.after_days > 0 and time.time() - last > self.after_days * 86400)
 
 
 class SessionIndex:
@@ -284,7 +308,7 @@ class SessionIndex:
         """The sessions to list, in the order of Pcode.app within each group (`_place`)."""
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
-            unread, pinned = _Unread.load(), _Pinned.load()
+            unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
             idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
             rows = [
@@ -293,6 +317,7 @@ class SessionIndex:
                     info := infos.get(host.session_id),
                     unread.has(host, host.session_id, info.turns if info is not None else None),
                     pinned.has(host.session_id),
+                    done,
                 )
                 for host in hosts
             ]
@@ -309,61 +334,69 @@ class SessionIndex:
             for number, info in enumerate(stopped):
                 unseen = unread.has(idled.get(info.id), info.id, info.turns)
                 is_pinned = pinned.has(info.id)
-                if number < SESSION_LIMIT or unseen or is_pinned:
-                    rows.append(self._row(None, info, unseen, is_pinned))
+                listed = number < SESSION_LIMIT or unseen or is_pinned
+                if listed or number < SESSION_LIMIT + TODO_LIMIT:
+                    row = self._row(None, info, unseen, is_pinned, done)
+                    if listed or row.get("done") is False:
+                        rows.append(row)
         return sorted(rows, key=_place)
 
     def set_unread(self, identity: str, unread: bool, mark: str | None = None) -> bool:
         """Record that a phone marked `identity` read or unread. False if unknown."""
         found = self.find(identity)
-        session = (
-            found.info.id
-            if found.info is not None
-            else (found.entry.session_id if found.entry is not None else "")
-        )
-        if not session:
+        if not (session := found.session):
             return False
         # A newer reply may have arrived while the read receipt was in flight. Refresh the
         # phone's list without acknowledging a turn the reader never saw. Older clients
         # send no mark; explicitly marking unread is safe even if the turn has changed.
-        if not unread and mark is not None:
-            with self._lock:
-                if self._row(found.entry, found.info, False)["mark"] != mark:
-                    return True
-        # Prefer cumulative session turns over per-host turns (which diverge after /tree rewinds).
-        turns = (
-            found.info.turns
-            if found.info is not None
-            else (found.entry.turns if found.entry is not None else 0)
-        )
-        _record_mobile_unread(session, unread, turns)
+        if unread or mark is None or self._mark(found) == mark:
+            _phone_unread.record(unread, {session: found.turns})
         return True
 
     def set_pinned(self, identity: str, pinned: bool) -> bool:
         """Record that a phone pinned or unpinned `identity`. False if unknown."""
         found = self.find(identity)
-        session = (
-            found.info.id
-            if found.info is not None
-            else (found.entry.session_id if found.entry is not None else "")
-        )
-        if not session:
+        if not (session := found.session):
             return False
-        _record_mobile_pinned(session, pinned)
+        _phone_pinned.record(pinned, {session: found.turns})
         return True
+
+    def set_done(self, marks: dict[str, str | None], done: bool) -> bool:
+        """Record that a phone marked sessions done, which also reads them, or put them back in
+        To Do. `marks` says which turn of each it saw: one that has moved on since stays.
+        False if none is known."""
+        with self._lock:
+            hosts, infos = self._hosts(), self._infos()
+            named = [(self._find(name, hosts, infos), mark) for name, mark in marks.items()]
+        turns = {
+            found.session: found.turns
+            for found, mark in named
+            if found.session and (not done or mark is None or self._mark(found) == mark)
+        }
+        if turns:
+            _phone_done.record(done, turns)
+            if done:
+                _phone_unread.record(False, turns)
+        return any(found.session for found, _ in named)
+
+    def _mark(self, found: Found) -> str:
+        with self._lock:
+            return self._row(found.entry, found.info, False)["mark"]
 
     def find(self, identity: str) -> Found:
         """The session with this session or host ID, neither of which need be running."""
         with self._lock:
-            hosts = self._hosts()
-            session = self._session_of.get(identity, identity)
-            entry = next((h for h in hosts if identity in (h.id, h.session_id)), None) or next(
-                (h for h in hosts if h.session_id == session), None
-            )
-            if entry is not None:
-                session = entry.session_id
-            # Only a listed name becomes a path.
-            return Found(entry, self._infos().get(session))
+            return self._find(identity, self._hosts(), self._infos())
+
+    def _find(self, identity: str, hosts: list[HostEntry], infos: dict[str, SessionInfo]) -> Found:
+        session = self._session_of.get(identity, identity)
+        entry = next((h for h in hosts if identity in (h.id, h.session_id)), None) or next(
+            (h for h in hosts if h.session_id == session), None
+        )
+        if entry is not None:
+            session = entry.session_id
+        # Only a listed name becomes a path.
+        return Found(entry, infos.get(session))
 
     def _row(
         self,
@@ -371,6 +404,7 @@ class SessionIndex:
         info: SessionInfo | None,
         unseen: bool,
         pinned: bool = False,
+        done: _Done | None = None,
     ) -> dict:
         updated = host.updated if host else _timestamp(info.updated)
         status = info.status if info else "new"
@@ -414,6 +448,17 @@ class SessionIndex:
             "pinned": pinned,
             "updated": updated,
         }
+        # Left out while a turn runs or waits on the user, when it can't be decided, and for
+        # a session not saved yet.
+        session = info.id if info else host.session_id
+        if done and session and not working and not (host and host.waiting_for_user):
+            row["done"] = done.has(
+                session,
+                info.turns if info else host.turns,
+                updated=_timestamp(info.updated) if info else host.updated,
+                failed=failed,
+                in_use=pinned or group in (NEEDS, RUNNING),
+            )
         if forked_from:
             row["forked_from"] = forked_from
         if group == RUNNING:

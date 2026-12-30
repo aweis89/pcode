@@ -17,7 +17,7 @@ from test_session_host import Script, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
-from pcode import auto_model, mobile, mobile_reports, mobile_uploads
+from pcode import auto_model, mobile, mobile_reports, mobile_sessions, mobile_uploads
 from pcode.host_protocol import HostEntry, remember_stopped, write_entry
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
@@ -1634,5 +1634,109 @@ def test_prompts_carry_turn_ids_and_a_phone_can_edit_a_sent_prompt(tmp_path, hos
                     assert "nothing to send" in (await receive(socket, "done"))["error"]
         finally:
             await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_phone_done_marks_sync_with_pcode_app(tmp_path, host_dir):
+    old = "2026-01-01T00:00:00+00:00"
+    saved = {
+        name: saved_session(tmp_path, title=name, turns=2, **changes)
+        for name, changes in {
+            "a": {"status": "complete", "updated": now()},
+            "quiet": {"status": "complete", "updated": old},
+            "pinned": {"status": "complete", "updated": old},
+            "failed": {"status": "failed", "updated": now()},
+        }.items()
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    (tmp_path / "app-pinned.json").write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["pinned"]]})
+    )
+    index = mobile.SessionIndex()
+
+    def rows() -> dict[str, dict]:
+        return {row["title"]: row for row in index.rows()}
+
+    def done() -> dict[str, bool]:
+        return {name: row["done"] for name, row in rows().items()}
+
+    def app_says(applied: float = 0, after_days: int = 0, needing=(), **marks) -> None:
+        sessions = {
+            ids[name]: {"done": True, "turns": 2, "at": time.time(), "automatic": False} | mark
+            for name, mark in marks.items()
+        }
+        saved = {"updated": time.time(), "after_days": after_days, "sessions": sessions}
+        saved |= {"mobile_applied": applied, "needing_action": [ids[name] for name in needing]}
+        (tmp_path / "app-done.json").write_text(json.dumps(saved))
+
+    # With no word from Pcode.app, what went quiet is done, unless it is in use.
+    assert done() == {"a": False, "quiet": True, "pinned": False, "failed": False}
+    # The app says whether that rule is on, and what was marked.
+    app_says()
+    assert not any(done().values())
+    app_says(quiet={"automatic": True}, pinned={"automatic": True}, a={"turns": 1})
+    assert done() == {"a": False, "quiet": True, "pinned": False, "failed": False}
+    app_says(pinned={}, failed={})
+    assert done() == {"a": False, "quiet": False, "pinned": True, "failed": True}
+    # A failure isn't a counted turn, so one after the mark shows by its time.
+    app_says(failed={"at": time.time() - 60})
+    assert done()["failed"] is False
+    # The app dates its own marks by the session, which it reads to the millisecond.
+    app_says(failed={"at": int(mobile_sessions._timestamp(saved["failed"].info.updated))})
+    assert done()["failed"] is True
+    # Work that came to need the user after the mark brings a session back.
+    app_says(needing=["a", "quiet"], a={"needs_action": False}, quiet={"automatic": True})
+    assert not done()["a"] and not done()["quiet"]
+    app_says(needing=["a"], a={"needs_action": True})
+    assert done()["a"] is True
+    app_says()
+
+    # A phone's choice holds until the app has it, and reads the session.
+    (tmp_path / "app-unread.json").write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["a"]]})
+    )
+    row = rows()["a"]
+    assert row["group"] == "unread"
+    assert index.set_done({ids["a"]: "1:complete"}, True)  # It has replied since.
+    assert done()["a"] is False
+    assert index.set_done({ids["a"]: row["mark"], ids["quiet"]: None}, True)
+    assert done()["a"] and done()["quiet"] and rows()["a"]["group"] == "read"
+    assert index.set_done({ids["quiet"]: None}, False)
+    assert done()["quiet"] is False
+    chosen = json.loads((tmp_path / "mobile-done.json").read_text())["sessions"]
+    assert chosen[ids["a"]]["done"] is True and chosen[ids["a"]]["turns"] == 2
+    app_says(applied=max(item["updated"] for item in chosen.values()))
+    assert done()["a"] is False
+    assert index.set_done({"no-such-session": None}, True) is False
+
+
+def test_a_session_still_to_do_is_listed_past_the_limit(tmp_path, host_dir, monkeypatch):
+    monkeypatch.setattr(mobile_sessions, "SESSION_LIMIT", 0)
+    marked, open_ = (
+        saved_session(tmp_path, title=title, turns=1, status="complete", updated=now())
+        for title in ("marked", "open")
+    )
+    index = mobile.SessionIndex()
+    assert index.set_done({marked.info.id: None}, True)
+    assert [row["title"] for row in index.rows()] == ["open"]
+
+
+def test_a_phone_marks_several_sessions_done_at_once(tmp_path, host_dir):
+    ids = [
+        saved_session(tmp_path, title=name, turns=1, status="complete", updated=now()).info.id
+        for name in "ab"
+    ]
+
+    async def run():
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
+                assert (await receive(socket, "sessions"))["sessions"][0]["done"] is False
+                sessions = [{"session": name, "mark": "1:complete"} for name in ids]
+                message = {"type": "finish", "sessions": sessions, "done": True, "tag": "f"}
+                await socket.send(json.dumps(message))
+                listed = (await receive(socket, "sessions"))["sessions"]
+                assert [row["done"] for row in listed] == [True, True]
+                assert await receive(socket, "done") == {"type": "done", "tag": "f", "error": ""}
 
     asyncio.run(run())

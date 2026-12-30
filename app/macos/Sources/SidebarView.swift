@@ -174,7 +174,7 @@ private struct SidebarSessionControls: View {
             hideInactive: $list.hideInactiveProjects,
             onSelectGroup: {
                 list.unreadFilterOn = false
-                list.setGroupMode($0)
+                workspace.chooseSidebarView($0)
             },
             onSelectSort: {
                 list.unreadFilterOn = false
@@ -233,7 +233,7 @@ private struct SidebarSessionList: View, Equatable {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("PCodeSidebarDoneCollapsed") private var doneCollapsed = true
-    @AppStorage(SidebarStore.statusNoteKey) private var statusNote = ""
+    @AppStorage(SidebarStore.toDoNoteKey) private var toDoNote = ""
     @AppStorage("PCodeSidebarDoneHeight") private var doneCustomHeight: Double = 0
     @AppStorage(SidebarStore.readCollapsedKey) private var readCollapsed = true
     @AppStorage("PCodeSidebarReadHeight") private var readCustomHeight: Double = 0
@@ -517,13 +517,13 @@ private struct SidebarSessionList: View, Equatable {
                                 .buttonStyle(.plain)
                                 .padding(8)
                         } else if list.groupMode == .status || list.groupMode == .todo {
-                            if list.groupMode == .status, statusNote == "pending" {
-                                StatusNote(
-                                    onUseToDo: {
-                                        statusNote = "seen"
-                                        list.setGroupMode(.todo)
+                            if list.groupMode == .todo, toDoNote == "pending" {
+                                ToDoNote(
+                                    onStartFresh: list.rowsToMarkDone.isEmpty ? nil : {
+                                        toDoNote = "seen"
+                                        workspace.offerFreshStart()
                                     },
-                                    onClose: { statusNote = "seen" })
+                                    onClose: { toDoNote = "seen" })
                             }
                             flatList(now: now)
                         } else if list.groupMode == .none {
@@ -1047,24 +1047,26 @@ private struct SidebarSessionList: View, Equatable {
     }
 }
 
-/// Shown once to people whose sidebar was on To Do only because that was the default.
-private struct StatusNote: View {
+/// Shown once to people whose sidebar was on Status only because that was the default.
+private struct ToDoNote: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    let onUseToDo: () -> Void
+    /// Nil when there is nothing to clear.
+    let onStartFresh: (() -> Void)?
     let onClose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Your sidebar now sorts itself")
+            Text("Your sidebar is a to-do list again")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(surfaceColors.foreground.opacity(0.9))
-            Text("Sessions move to Read, at the bottom, once you've read them. There is nothing to check off.")
+            Text("Sessions stay until you mark them done, also after you read them. Status is still in the "
+                + "Sidebar View menu.")
                 .font(.system(size: 11))
                 .foregroundStyle(surfaceColors.foreground.opacity(0.65))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button("Got It", action: onClose)
-                Button("Use To Do View", action: onUseToDo)
+                if let onStartFresh { Button("Start Fresh…", action: onStartFresh) }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

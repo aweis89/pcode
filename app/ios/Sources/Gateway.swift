@@ -112,6 +112,15 @@ final class Gateway {
     private(set) var syncsRead = false
     /// Whether this Mac syncs pinned sessions both ways.
     private(set) var syncsPins = false
+    /// Whether this Mac syncs which sessions are done.
+    private(set) var syncsDone = false
+    /// The view chosen on this device.
+    var sidebarView: SidebarView {
+        didSet { defaults.set(sidebarView.rawValue, forKey: Self.sidebarViewKey) }
+    }
+    private static let sidebarViewKey = "sidebarView"
+    /// Whether the list is what is left to do. An older Mac only has Status.
+    var listsToDo: Bool { syncsDone && sidebarView == .todo }
     /// Unsent text by session, kept while other screens show and after a session ends.
     var drafts: [String: String] = [:]
     /// What is attached to them.
@@ -138,6 +147,7 @@ final class Gateway {
     /// Optimistic read/unread and pin/unpin changes sent to the Mac and waiting for its updated list.
     private var pendingUnread: [String: PendingToggle] = [:]
     private var pendingPinned: [String: PendingToggle] = [:]
+    private var pendingDone: [String: PendingToggle] = [:]
     /// The `Session.mark` already dealt with for the open transcript, so an explicit Mark as
     /// Unread from the Mac (same mark) is not undone while the transcript stays open.
     private var openReadMark: String?
@@ -215,6 +225,7 @@ final class Gateway {
         self.media = media
         self.defaults = defaults
         self.seen = defaults.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
+        self.sidebarView = defaults.string(forKey: Self.sidebarViewKey).flatMap(SidebarView.init) ?? .todo
         self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
@@ -340,8 +351,10 @@ final class Gateway {
         canEdit = false
         syncsRead = false
         syncsPins = false
+        syncsDone = false
         pendingUnread = [:]
         pendingPinned = [:]
+        pendingDone = [:]
         uploadLimit = nil
         transcript = nil
         media.leave()
@@ -383,8 +396,56 @@ final class Gateway {
         }
     }
 
-    /// Which group `session` is in, given what was read or pinned here.
+    /// Whether an unsent message for `session` waits here.
+    func hasDraft(_ session: String) -> Bool {
+        drafts[session]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            || attachments[session]?.isEmpty == false || quotes[session]?.isEmpty == false
+    }
+
+    /// Whether `session` is done, including optimistic changes.
+    func isDone(_ session: Session) -> Bool {
+        session.done != nil && (pendingDone[session.id]?.value ?? (session.done == true))
+    }
+
+    /// What marking `session` would make it in To Do: done, to do again, or nil when it can't
+    /// be decided now.
+    func doneTarget(_ session: Session) -> Bool? {
+        listsToDo && status == .connected && session.done != nil ? !isDone(session) : nil
+    }
+
+    /// Mark `sessions` done, which also reads them, or put them back in To Do. Gives why it
+    /// failed, or nil.
+    @discardableResult
+    func setDone(_ done: Bool, for sessions: [Session]) -> Task<String?, Never> {
+        let tag = UUID()
+        for session in sessions { pendingDone[session.id] = PendingToggle(value: done, tag: tag) }
+        // Which turn this is about: one with a newer reply by then stays in To Do.
+        let named = sessions.map { session in
+            var item = ["session": session.id]
+            item["mark"] = session.mark
+            return item
+        }
+        deliveries += 1
+        return Task {
+            defer { delivered() }
+            let reply = await request(["type": "finish", "sessions": named, "done": done])
+            for session in sessions where pendingDone[session.id]?.tag == tag {
+                pendingDone.removeValue(forKey: session.id)
+            }
+            return reply.error
+        }
+    }
+
+    /// Which group `session` is in, given the view and what was read, pinned or marked done here.
     func group(of session: Session) -> SessionGroup {
+        let status = statusGroup(of: session)
+        guard listsToDo else { return status }
+        if isDone(session) { return .done }
+        return status == .unread || status == .read ? .todo : status
+    }
+
+    /// Its group in the Status view.
+    func statusGroup(of session: Session) -> SessionGroup {
         let pinned = isPinned(session)
         switch session.group {
         case "needs":
@@ -1189,7 +1250,7 @@ final class Gateway {
     @discardableResult
     func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let reports, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1202,6 +1263,7 @@ final class Gateway {
             canEdit = edit
             syncsRead = readSync
             syncsPins = pinSync
+            syncsDone = doneSync
             takesReports = reports
             hasOfferedReports = false
             learn(addresses)

@@ -117,7 +117,7 @@ Terminal splits and the shell drawer use the same light and dark colors as the r
 
 Choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the transcript, diff viewer, editor, and built-in shell. None of these settings change standalone Ghostty or the CLI. **Settings > Transcript** controls prompt framing, which tool groups open automatically, optional dimmed progress notes (off by default), and streaming reveal pace and effects. See [the transcript](transcript.md).
 
-**Settings > General** controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Move to Done after** (how long the [To Do view](sessions.md#sidebar-views) waits before a quiet session counts as done), **Mark done when delivered** and **Mark done after reading** (both off; more ways for a session to leave To Do), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, and `conductor_profile`).
+**Settings > General** controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Move to Done after** (off unless you choose a number of days; how long the [To Do view](sessions.md#sidebar-views) waits before a quiet session counts as done), **Mark done when delivered** and **Mark done after reading** (both off; more ways for a session to leave To Do), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, and `conductor_profile`).
 
 ## Memory
 
@@ -137,15 +137,19 @@ Click **Show QR Code**, then tap **Scan the Code** in the app or point your devi
 
 ### Working through sessions on iPhone and iPad
 
-The list follows the Mac's [Status view](sessions.md#sidebar-views). Swipe right to pin a session, or left to mark it read or unread. You can also hold a row or tap the title of the open conversation. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
+The list is a [To Do list](sessions.md#sidebar-views), shared with the Mac: a session stays until you mark it done, also after you've read it. Swipe left to mark one done, or tap the checkmark at the top of an open conversation, which takes you back to the list for the next one. **Undo** shows for a few seconds. Done sessions wait in **Done** at the bottom, where a swipe left moves one back, and a new turn brings it back by itself.
 
-Tap **Unread** above the list to see all unread replies, including pins. The folder menu narrows the list to one project. Tap a group heading to fold it. **Read** starts folded, showing the open or last-read session. Search looks inside folded groups.
+Swipe right to pin a session. Hold a row, or tap the title of the open conversation, for everything else, such as marking it unread or forking it. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
+
+Tap **Unread** above the list to see all unread replies, including pins. The folder menu narrows the list to one project. Tap a group heading to fold it. **Done** starts folded. Search looks inside folded groups.
+
+The **⋯** menu above the list switches to **Status**, which files sessions by whether you've read them, as on the Mac. There, a swipe left marks a session read or unread. When you switch back to **To Do**, you can mark everything done to start fresh. The menu's **Mark All Done** does the same at any time. Pinned sessions, drafts and whatever needs you stay. The choice of view belongs to the device, and an older Pcode on your Mac offers only Status.
 
 A reply counts as read after it's been open for a second, so you can glance at a session without clearing its dot. A failure stays in **Needs You** while you read it. You can also clear or restore it on this device from the session menu. In **Running**, a hollow dot means the session's been quiet for a while. An hourglass means the turn ended but a command is still running.
 
 On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff.
 
-With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send from the message box. Return by itself inserts a newline. As on Mac, `⌃⌘U` and `⌃⇧⌘U` go to the next and previous unread replies. `⌥⌘U` toggles the current session's read state.
+With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send from the message box. Return by itself inserts a newline. As on Mac, `⌃⌘U` and `⌃⇧⌘U` go to the next and previous unread replies. `⌥⌘U` toggles the current session's read state, and `⇧⌘D` marks it done.
 
 **Relay** lets your iPhone in from anywhere without Tailscale, also over cellular. Enter the address of a relay and click **Connect**. There is no public one yet; for now you [run your own](https://github.com/aweis89/pcode/blob/master/dev/relay.md) on Cloudflare. Phones you connected before learn of it by themselves the next time they connect. The app uses the direct connection while it works and switches to the relay when it doesn't, and back.
 

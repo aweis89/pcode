@@ -102,7 +102,10 @@ struct TranscriptView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                SessionTitle(session: session)
+                SessionTitle(
+                    session: session,
+                    fork: gateway.canFork && transcript?.ended == nil
+                        ? { startFork(turn: nil, excerpt: nil) } : nil)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let changes = transcript?.changes, !changes.isEmpty {
@@ -110,12 +113,15 @@ struct TranscriptView: View {
                         inspector.show(.changes)
                     }
                 }
-                if gateway.canFork, transcript?.ended == nil {
-                    Button("Fork Session", systemImage: "arrow.triangle.branch") {
-                        startFork(turn: nil, excerpt: nil)
+                if gateway.listsToDo, let row = gateway.sessions.first(where: { $0.isNamed(session) }) {
+                    if gateway.doneTarget(row) == nil {
+                        // Kept in place while a turn runs, so the bar holds still.
+                        Button("Mark Done", systemImage: "checkmark.circle") {}.disabled(true)
+                    } else {
+                        DoneButton(session: row)
+                            .tint(gateway.isDone(row) ? nil : .green)
+                            .accessibilityIdentifier("mark done")
                     }
-                    .disabled(gateway.status != .connected)
-                    .accessibilityIdentifier("fork session")
                 }
             }
         }

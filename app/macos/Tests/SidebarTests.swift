@@ -243,7 +243,7 @@ struct SidebarTests {
         }
     }
 
-    @Test @MainActor func onlyAToDoViewNobodyPickedBecomesStatus() {
+    @Test @MainActor func onlyAStatusViewNobodyPickedBecomesToDo() {
         let scratch = ScratchDefaults("sidebar-status")
         defer { scratch.remove() }
         let defaults = scratch.defaults
@@ -252,17 +252,17 @@ struct SidebarTests {
         }
         #expect(restored(nil) == nil)
         #expect(restored("folders") == .project)
-        #expect(restored("flat") == .status)
-        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == nil)
-
-        #expect(restored("todo") == .status)
-        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == "pending")
-        defaults.set("seen", forKey: SidebarStore.statusNoteKey)
-        #expect(restored("todo") == .status)
-        #expect(defaults.string(forKey: SidebarStore.statusNoteKey) == "seen")
-
-        defaults.set("todo", forKey: "PCodeWorkspaceSidebarLayoutMode")
         #expect(restored("todo") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == nil)
+
+        #expect(restored("flat") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "pending")
+        defaults.set("seen", forKey: SidebarStore.toDoNoteKey)
+        #expect(restored("flat") == .todo)
+        #expect(defaults.string(forKey: SidebarStore.toDoNoteKey) == "seen")
+
+        defaults.set("flat", forKey: "PCodeWorkspaceSidebarLayoutMode")
+        #expect(restored("flat") == .status)
     }
 
     @Test func displayTitlePrefersLiveTitleOverSavedAndHandlesPlaceholders() {
