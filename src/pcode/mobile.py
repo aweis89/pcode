@@ -23,6 +23,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "pin_sync": true,                                  # and syncs pinned sessions with the Mac
      "done_sync": true,                                 # and which sessions are done
      "reports": true,                                   # and takes a "report"
+     "questions": true,                                 # and pushes/dismisses `ask_user` questions
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -41,6 +42,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
     {"type": "changes", "session": id, "added": int, "removed": int, "count": int,
      "state": str, "base": str, "files": [...], "pulls": [...]}     # `pcode.mobile_changes`,
                                                         # and again as that changes
+    {"type": "question", "session": id, "question": {...} | null}   # open `ask_user` card
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
                                                         # for a start or fork, "session": id too
                                                         # (and "draft": str if a running turn's
@@ -87,6 +89,7 @@ From the app:
                                                         # mark them done, or to do again
     {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
                                                         # sent as an "upload" without a name
+    {"type": "dismiss_question", "session": id, "id": str, "tag": str}  # clear open `ask_user`
 
 Files stay on the Mac until the phone asks for them. A finished `answer` showing files
 or a `prompt` with pasted pictures has `media`, one entry for each:
@@ -143,7 +146,7 @@ from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
 from pcode.mobile_phones import Phones
-from pcode.mobile_sessions import Found, SessionIndex
+from pcode.mobile_sessions import Found, SessionIndex, follow_question
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
 from pcode.mobile_usage import UsageReader
@@ -591,6 +594,7 @@ class _Connection:
         # What the open session changed, once that was looked up.
         self._changes: SessionChanges | None = None
         self._following_changes: asyncio.Task | None = None
+        self._following_question: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
         self._syncing: asyncio.Task | None = None
@@ -628,7 +632,7 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
-            reports=True, addresses=self._addresses,
+            reports=True, questions=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -655,6 +659,7 @@ class _Connection:
                     self._asked = time.monotonic()
                     self._following = self._spawn(self._follow(identity))
                     self._following_changes = self._spawn(self._follow_changes(identity))
+                    self._following_question = self._spawn(self._follow_question(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, projects))
                 elif message.get("type") == "fork":
@@ -673,6 +678,8 @@ class _Connection:
                     self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "finish":
                     self._syncing = self._spawn(self._set_done(message, self._syncing))
+                elif message.get("type") == "dismiss_question":
+                    self._syncing = self._spawn(self._dismiss_question(message, self._syncing))
                 elif message.get("type") == "upload":
                     await self._receive_file(message)
                 elif message.get("type") == "report":
@@ -900,11 +907,15 @@ class _Connection:
         return ""
 
     async def _stop_following(self) -> None:
-        tasks = [task for task in (self._following, self._following_changes) if task is not None]
+        tasks = [
+            task
+            for task in (self._following, self._following_changes, self._following_question)
+            if task is not None
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self._following = self._following_changes = self._changes = None
+        self._following = self._following_changes = self._following_question = self._changes = None
         self._files = AnswerFiles("")
         # Slow files of the session left must not hold up those of the next.
         for look in self._looks:
@@ -963,6 +974,27 @@ class _Connection:
         }
         done = message.get("done") is True
         return self._apply(message, previous, "done", lambda: self._index.set_done(marks, done))
+
+    def _dismiss_question(self, message: dict, previous: asyncio.Task | None) -> Coroutine:
+        identity = str(message.get("session", ""))
+        question_id = str(message.get("id", ""))
+        return self._apply(
+            message,
+            previous,
+            "question",
+            lambda: self._index.dismiss_question(identity, question_id),
+        )
+
+    async def _follow_question(self, identity: str) -> None:
+        async def send(question: dict | None) -> None:
+            await self.send(type="question", session=identity, question=question)
+
+        try:
+            await follow_question(self._index, identity, send)
+        except ConnectionClosed:
+            raise
+        except Exception:
+            logger.exception("Could not follow the question of session %s", identity)
 
     async def _follow(self, identity: str) -> None:
         """Send session `identity`'s transcript, then what changes, for as long as it is

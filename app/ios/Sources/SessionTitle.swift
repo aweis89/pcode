@@ -98,6 +98,8 @@ struct SessionTitle: View {
                         if row.group == "needs", gateway.group(of: row) == .needs {
                             if row.state == "failed" {
                                 Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                            } else if gateway.question(for: session) != nil {
+                                Label("Question", systemImage: "questionmark.circle.fill").foregroundStyle(Color.accentColor)
                             } else {
                                 Label("Needs You", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
                             }

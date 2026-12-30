@@ -287,6 +287,10 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   uses, which needs no connection and doesn't say who asks. They are blue, not green:
   they can be reached, but are not the one being controlled. "Last seen" is the last
   such proof.
+- **Open `ask_user` questions sync live across Mac and phone** (`questions` in `hello`,
+  `question` on session rows and as a live message for the open session, and
+  `dismiss_question`). Answering sends the same shared `AnsweredQuestion.format` plain-text
+  reply as Pcode.app so both devices render the styled Q&A bubble and the first answer wins.
 - **No Wake button.** Wake on LAN is a broadcast on the local network, which Tailscale
   doesn't carry and iOS allows only with an entitlement. Another awake Mac on the same
   network could send it one day. Until then the app says to keep the Mac awake.
@@ -299,8 +303,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 
 ## Next
 
-1. Approvals and questions, asked of every device at once with the first answer
-   winning.
+1. Approvals, asked of every device at once with the first answer winning.
 2. The relay for everyone, in place of Tailscale: a prototype is in [relay.md](relay.md).
 3. Push notifications (needs a paid developer account).
 4. A stop that does nothing once the turn is over: tapped just too late, it now

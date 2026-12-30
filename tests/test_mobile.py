@@ -1740,3 +1740,107 @@ def test_a_phone_marks_several_sessions_done_at_once(tmp_path, host_dir):
                 assert await receive(socket, "done") == {"type": "done", "tag": "f", "error": ""}
 
     asyncio.run(run())
+
+
+def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, monkeypatch):
+    from pcode import notifications as notif
+
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(tmp_path / "notifications"))
+    saved = saved_session(
+        tmp_path, title="Cache redesign", turns=1, status="complete", updated=now()
+    )
+    sroot = tmp_path / "sessions"
+    first = notif.publish(
+        session_dir=sroot,
+        session_id=saved.info.id,
+        kind="question",
+        message="Need your call before changing the cache",
+        questions=(
+            notif.AskedQuestion(
+                question="Which store should the cache use?",
+                header="Store",
+                options=(
+                    notif.QuestionOption("SQLite", "One local file", recommended=True),
+                    notif.QuestionOption("Postgres", "Shared service"),
+                ),
+            ),
+            notif.AskedQuestion(
+                question="Which checks should run?",
+                header="Checks",
+                options=(
+                    notif.QuestionOption("Lint"),
+                    notif.QuestionOption("Tests"),
+                ),
+                multi_select=True,
+            ),
+        ),
+    )
+
+    # Also check legacy single-question fallback without `questions` list.
+    legacy = saved_session(tmp_path, title="Legacy ask", turns=1, status="complete", updated=now())
+    notif.publish(
+        session_dir=sroot,
+        session_id=legacy.info.id,
+        kind="question",
+        message="Deploy now?",
+        question="Deploy now?",
+        options=("Yes", "Wait"),
+    )
+
+    async def run():
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
+                rows = {row["id"]: row for row in (await receive(socket, "sessions"))["sessions"]}
+                row = rows[saved.info.id]
+                assert row["group"] == "needs" and row["state"] == "waiting"
+                assert row["question"]["id"] == first.id
+                assert row["question"]["context"] == "Need your call before changing the cache"
+                assert [q["header"] for q in row["question"]["questions"]] == ["Store", "Checks"]
+                assert row["question"]["questions"][0]["options"][0] == {
+                    "label": "SQLite",
+                    "description": "One local file",
+                    "recommended": True,
+                }
+                assert row["question"]["questions"][1]["multi_select"] is True
+
+                legacy_q = rows[legacy.info.id]["question"]
+                assert legacy_q["context"] == ""
+                assert legacy_q["questions"][0]["question"] == "Deploy now?"
+                assert [o["label"] for o in legacy_q["questions"][0]["options"]] == ["Yes", "Wait"]
+
+                await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+                pushed = await receive(socket, "question")
+                assert pushed["session"] == saved.info.id
+                assert pushed["question"]["id"] == first.id
+
+                # Mismatched question ID must not clear the active question.
+                await socket.send(
+                    json.dumps(
+                        {
+                            "type": "dismiss_question",
+                            "session": saved.info.id,
+                            "id": "wrong-id",
+                            "tag": "d1",
+                        }
+                    )
+                )
+                assert await receive(socket, "done") == {"type": "done", "tag": "d1", "error": ""}
+                assert notif.load_attention(sroot, saved.info.id).id == first.id
+
+                # Matching question ID clears attention.json and pushes null live.
+                await socket.send(
+                    json.dumps(
+                        {
+                            "type": "dismiss_question",
+                            "session": saved.info.id,
+                            "id": first.id,
+                            "tag": "d2",
+                        }
+                    )
+                )
+                assert await receive(socket, "done") == {"type": "done", "tag": "d2", "error": ""}
+                assert notif.load_attention(sroot, saved.info.id) is None
+                cleared = await receive(socket, "question")
+                assert cleared == {"type": "question", "session": saved.info.id, "question": None}
+
+    asyncio.run(run())

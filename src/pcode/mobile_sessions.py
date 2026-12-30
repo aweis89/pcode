@@ -9,17 +9,28 @@ from the app (`_Unread`). A phone also gets a
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import os
 import threading
 import time
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from pcode import session_changes
 from pcode.host_protocol import HostEntry, list_hosts, list_stopped
+from pcode.notifications import (
+    ATTENTION_KINDS,
+    AskedQuestion,
+    QuestionOption,
+    SessionNotification,
+    attention_path,
+    clear_attention,
+    load_attention,
+)
 from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, read_info, session_root
 from pcode.worktree import DETACHED
 
@@ -274,6 +285,7 @@ class SessionIndex:
         self._saved: dict[str, tuple[int, SessionInfo | None]] = {}
         self._prompts: dict[str, str] = {}
         self._branches: dict[str, tuple[int, str]] = {}
+        self._attentions: dict[str, tuple[int, SessionNotification | None]] = {}
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
 
@@ -379,6 +391,63 @@ class SessionIndex:
                 _phone_unread.record(False, turns)
         return any(found.session for found, _ in named)
 
+    def question(self, identity: str) -> dict | None:
+        """The open `ask_user` question waiting on `identity`, or None."""
+        with self._lock:
+            session = self._session_id(identity)
+            if not session:
+                return None
+            return _question_payload(self._attention(session))
+
+    def dismiss_question(self, identity: str, question_id: str = "") -> bool:
+        """Clear an open `ask_user` question if it still matches `question_id`.
+
+        Idempotent if another device already answered or dismissed it; False only if the
+        session itself is unknown.
+        """
+        with self._lock:
+            found = self._find(identity, self._hosts(), self._infos())
+            session = found.session
+            if not session:
+                return False
+            flag = load_attention(session_root(), session)
+            if flag is not None and flag.kind == "question":
+                if not question_id or flag.id == question_id:
+                    clear_attention(session_root(), session)
+            self._attentions.pop(session, None)
+            return True
+
+    def _session_id(self, identity: str) -> str:
+        """Resolve a host or session ID to its session directory name in O(1) when known."""
+        if not identity:
+            return ""
+        if mapped := self._session_of.get(identity):
+            return mapped
+        path = attention_path(session_root(), identity)
+        if path is not None and path.parent.is_dir():
+            return identity
+        hosts = self._hosts()
+        if mapped := self._session_of.get(identity):
+            return mapped
+        entry = next((h for h in hosts if identity in (h.id, h.session_id)), None)
+        return entry.session_id if entry and entry.session_id else ""
+
+    def _attention(self, session: str) -> SessionNotification | None:
+        """Read `attention.json` for `session`, cached by file mtime."""
+        path = attention_path(session_root(), session)
+        if path is None:
+            return None
+        try:
+            changed = path.stat().st_mtime_ns
+        except OSError:
+            self._attentions.pop(session, None)
+            return None
+        known = self._attentions.get(session)
+        if known is None or known[0] != changed:
+            known = changed, load_attention(session_root(), session)
+            self._attentions[session] = known
+        return known[1]
+
     def _mark(self, found: Found) -> str:
         with self._lock:
             return self._row(found.entry, found.info, False)["mark"]
@@ -415,7 +484,10 @@ class SessionIndex:
         failed = not working and (
             status in ("failed", "interrupted") or (status == "running" and host is None)
         )
-        if (host and host.waiting_for_user) or (info and _asks(info)):
+        session = info.id if info else host.session_id
+        flag = self._attention(session) if session else None
+        needs_attention = flag is not None and flag.kind in ATTENTION_KINDS
+        if (host and host.waiting_for_user) or needs_attention:
             group = NEEDS
         elif failed and time.time() - updated < FAILURE_SECONDS:
             group = NEEDS  # Even with a command still running, as in Pcode.app.
@@ -450,7 +522,6 @@ class SessionIndex:
         }
         # Left out while a turn runs or waits on the user, when it can't be decided, and for
         # a session not saved yet.
-        session = info.id if info else host.session_id
         if done and session and not working and not (host and host.waiting_for_user):
             row["done"] = done.has(
                 session,
@@ -468,6 +539,8 @@ class SessionIndex:
                 row["activity"] = "quiet" if host and host.quiet_since else "active"
         if info and (branch := self._branch(info.id)):
             row["branch"] = branch
+        if question := _question_payload(flag):
+            row["question"] = question
         return row
 
     def _branch(self, session: str) -> str:
@@ -532,9 +605,54 @@ def _timestamp(value: str) -> float:
         return 0.0
 
 
-def _asks(info: SessionInfo) -> bool:
-    """Whether it stopped to ask the user something, or to say it is stuck."""
-    from pcode.notifications import ATTENTION_KINDS, load_attention
+def _question_payload(flag: SessionNotification | None) -> dict | None:
+    """Wire payload for an open `ask_user` question, matching macOS `SessionAttention.asks`."""
+    if flag is None or flag.kind != "question":
+        return None
+    asks = flag.questions or (
+        AskedQuestion(
+            question=flag.question or flag.message,
+            options=tuple(QuestionOption(label) for label in flag.options),
+        ),
+    )
+    topics = ", ".join(item.header or item.question for item in asks)
+    repeats = len(asks) == 1 and asks[0].question.startswith(flag.message)
+    context = "" if (not flag.message or flag.message == topics or repeats) else flag.message
+    return {
+        "id": flag.id,
+        "context": context,
+        "created_at": flag.created_at,
+        "questions": [
+            {
+                "question": item.question,
+                "header": item.header,
+                "multi_select": item.multi_select,
+                "options": [
+                    {
+                        "label": opt.label,
+                        "description": opt.description,
+                        "recommended": opt.recommended,
+                    }
+                    for opt in item.options
+                ],
+            }
+            for item in asks
+        ],
+    }
 
-    flag = load_attention(session_root(), info.id)
-    return flag is not None and flag.kind in ATTENTION_KINDS
+
+async def follow_question(
+    index: SessionIndex,
+    identity: str,
+    send: Callable[[dict | None], Coroutine],
+    poll_seconds: float = 0.5,
+) -> None:
+    """Push `identity`'s active `ask_user` question on open and whenever it changes."""
+    sentinel = object()
+    sent: object = sentinel
+    while True:
+        current = await asyncio.to_thread(index.question, identity)
+        if current != sent:
+            await send(current)
+            sent = current
+        await asyncio.sleep(poll_seconds)

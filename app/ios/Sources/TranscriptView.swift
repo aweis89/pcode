@@ -162,6 +162,12 @@ struct TranscriptView: View {
         }
     }
 
+    private var hasExpandedQuestion: Bool {
+        guard let transcript, transcript.isLoaded, transcript.ended == nil,
+              let pending = gateway.question(for: session) else { return false }
+        return !gateway.questionDraft(for: pending, in: session, startFolded: isTyping).folded
+    }
+
     private func conversation(_ items: [TranscriptItem]) -> some View {
         let reading = TranscriptItem.reading(of: items)
         let first = firstLaidOut(of: items)
@@ -334,7 +340,7 @@ struct TranscriptView: View {
         .overlay(alignment: .bottom) {
             // Animated here alone: on the page it would also animate `keepPlace`.
             ZStack {
-                if !isAtEnd, !isFollowing, hasLanded {
+                if !isAtEnd, !isFollowing, hasLanded, !hasExpandedQuestion {
                     Button("Latest", systemImage: "arrow.down", action: followToEnd)
                         .font(.footnote.weight(.medium))
                         .padding(.horizontal, 14)
@@ -355,11 +361,34 @@ struct TranscriptView: View {
         // A bar, so text fades out behind it.
         .safeAreaBar(edge: .bottom) {
             if let transcript, transcript.isLoaded {
-                Composer(
-                    session: session, isWorking: transcript.isWorking,
-                    hasEnded: transcript.ended != nil, choice: transcript.choice,
-                    isTyping: $isTyping, onSent: followToEnd)
+                if transcript.ended == nil, let pending = gateway.question(for: session) {
+                    let draft = gateway.questionDraft(for: pending, in: session, startFolded: isTyping)
+                    SessionQuestionDock(
+                        session: session,
+                        pending: pending,
+                        draft: draft,
+                        isWorking: transcript.isWorking,
+                        hasEnded: false,
+                        choice: transcript.choice,
+                        isTyping: $isTyping,
+                        onSent: followToEnd,
+                        onSubmitAnswer: { text in
+                            gateway.answerQuestion(text, questionID: pending.id, in: session)
+                            followToEnd()
+                        },
+                        onDismiss: {
+                            gateway.dismissQuestion(pending.id, in: session)
+                        }
+                    )
+                    .id(pending.id)
                     .frame(maxWidth: 760)
+                } else {
+                    Composer(
+                        session: session, isWorking: transcript.isWorking,
+                        hasEnded: transcript.ended != nil, choice: transcript.choice,
+                        isTyping: $isTyping, onSent: followToEnd)
+                        .frame(maxWidth: 760)
+                }
             }
         }
     }

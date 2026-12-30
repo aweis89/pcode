@@ -30,10 +30,12 @@ struct Session: Decodable, Identifiable, Hashable {
     var branch: String? = nil
     /// Its project's folder, the same as `Project.path`. Nil from an older pcode.
     var projectPath: String? = nil
+    /// An open `ask_user` question waiting on the user, if any. Nil from an older pcode.
+    var question: PendingQuestion? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done
-        case activity, branch
+        case activity, branch, question
         case forkedFrom = "forked_from"
         case projectPath = "project_path"
     }
@@ -185,6 +187,46 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
     var readAt: Date? { at > 0 ? Date(timeIntervalSince1970: at) : nil }
 }
 
+/// An open `ask_user` request on a session (`src/pcode/mobile_sessions.py`).
+struct PendingQuestion: Decodable, Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let context: String
+    let createdAt: String
+    let questions: [AskedQuestion]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, context, questions
+        case createdAt = "created_at"
+    }
+
+    init(
+        id: String,
+        context: String = "",
+        createdAt: String = "",
+        questions: [AskedQuestion]
+    ) {
+        self.id = id
+        self.context = context
+        self.createdAt = createdAt
+        self.questions = questions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        questions = try c.decodeIfPresent([AskedQuestion].self, forKey: .questions) ?? []
+    }
+
+    var summaryHeader: String { questions.first?.header ?? "" }
+    var summaryQuestion: String { questions.first?.question ?? context }
+    var questionContext: String? {
+        let trimmed = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
@@ -196,7 +238,8 @@ enum ServerMessage: Decodable, Equatable {
     case hello(
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
-        doneSync: Bool = false, reports: Bool = false, addresses: [String] = [])
+        doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
+        addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
@@ -215,6 +258,7 @@ enum ServerMessage: Decodable, Equatable {
         piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
         draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil)
     case changes(session: String, Changes)
+    case question(session: String, PendingQuestion?)
     case unknown
 
     /// A file's diff, `cut` when there is more of it.
@@ -232,7 +276,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case usage, plans, fork, edit, draft, profile, profiles, reports
+        case usage, plans, fork, edit, draft, profile, profiles, reports, question, questions
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -254,6 +298,7 @@ enum ServerMessage: Decodable, Equatable {
                 pinSync: try values.decodeIfPresent(Bool.self, forKey: .pinSync) ?? false,
                 doneSync: try values.decodeIfPresent(Bool.self, forKey: .doneSync) ?? false,
                 reports: try values.decodeIfPresent(Bool.self, forKey: .reports) ?? false,
+                questions: try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
@@ -305,6 +350,10 @@ enum ServerMessage: Decodable, Equatable {
         case "changes":
             self = .changes(
                 session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))
+        case "question":
+            self = .question(
+                session: try values.decode(String.self, forKey: .session),
+                try values.decodeIfPresent(PendingQuestion.self, forKey: .question))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),
@@ -328,6 +377,9 @@ struct Transcript: Equatable {
     private(set) var choice: ModelChoice?
     /// Nil until the Mac says, and with a pcode too old to.
     private(set) var changes: Changes?
+    /// Active `ask_user` question for this open session, once synced.
+    private(set) var question: PendingQuestion?
+    private(set) var hasQuestionSync = false
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
 
@@ -360,6 +412,9 @@ struct Transcript: Equatable {
             self.choice = choice
         case .changes(session, let changes):
             self.changes = changes
+        case .question(session, let pending):
+            question = pending
+            hasQuestionSync = true
         case .ended(session, let message):
             ended = message
             isWorking = false
