@@ -22,6 +22,12 @@ selected path. Press `Ctrl+/` for all keys.
 - Press **Tab** to focus the Conversation pane, or **Escape** / **Ctrl+C** to
   close without changing context or your draft.
 
+In Pcode.app you can also edit from the transcript: click the pencil beside any
+prompt you sent. It opens in the message box, and everything below it folds into
+a chip, so you see what the edit continues from. Click the chip to look at those
+turns again, or press **Escape** to cancel and put everything back. Nothing is
+replaced until you send, and the earlier branch stays in the tree.
+
 Indentation only increases where a conversation forks, and existing descendants
 are never deleted when you branch from an ancestor:
 

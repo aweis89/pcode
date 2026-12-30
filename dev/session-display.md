@@ -135,6 +135,14 @@ An answer that ends "CI is still running" is soon wrong, and nothing corrects it
 
 The agent finishing is not the work finishing. A turn can end while checks run; an idle session can need you; a worker can need input while its parent keeps going. No surface may collapse these three into one status.
 
+## Editing a sent prompt
+
+While a sent prompt is in the composer, the rows below it are folded into one chip (`EditFold`, `TranscriptEditFold.swift`), which puts the prompt right above the composer: the two are one place, and what sending leaves behind is out of the way.
+
+- **It is the reader's own fold**, so it may move the answer. It never starts while a turn runs, and a turn that starts by itself opens it with the prompt staying where it is.
+- **Sent, the rows stay away** until the new branch replaces them, so the old answer doesn't flash back.
+- **The rows move as one sheet**, glued under the prompt on the same curve. Shrinking each row by itself was tried: their text piled up on the way.
+
 ## Where the reader lands
 
 | Event | Behaviour |
