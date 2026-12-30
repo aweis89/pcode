@@ -599,7 +599,7 @@ struct TitleBarGlyph: View {
     }
 }
 
-/// What the panel switcher's names add up to, reported whether or not they are showing.
+/// What the panel switcher's names and the attachments' word add up to, reported whether or not they are showing.
 struct TitleBarLabelWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
@@ -712,8 +712,8 @@ private struct TitleBarLayout: Layout {
     }
 }
 
-/// The three zones, with the panel switcher's tabs named (`PanelSegmentLabel`) while there
-/// is room. The controls are drawn once and keep their identity when the names come and go,
+/// The three zones, with the panel switcher's tabs (`PanelSegmentLabel`) and the attachments
+/// named while there is room. The controls are drawn once and keep their identity when the names come and go,
 /// so a card open on one stays open.
 struct LabellingTitleBar<Zones: View>: View {
     let leadingInset: CGFloat
@@ -1084,9 +1084,9 @@ private struct ActiveSessionTitleContent: View {
     }
 
     /// The project, its branch's pull request, then what came out of the session: its changes and
-    /// attachments. Without room for all, the branch's name shortens first, then the attachments
-    /// and the files drop their word, then the status its own, then the link goes: the changes'
-    /// card has it too.
+    /// attachments. Without room for all, the branch's name shortens first, then the files drop
+    /// their word, then the status its own, then the link goes: the changes' card has it too. The
+    /// attachments say their word only while the panel's tabs have room for theirs.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1106,11 +1106,7 @@ private struct ActiveSessionTitleContent: View {
                     SteadyIdealWidth(minIdeal: 246, leaving: namesKeep) {
                         WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
                     }
-                    // Takes its words first.
-                    .layoutPriority(1)
-                    SteadyIdealWidth(minIdeal: 0, leaving: namesKeep) {
-                        SessionAssetsButton(workspace: workspace, pane: pane)
-                    }
+                    SessionAssetsButton(workspace: workspace, pane: pane)
                 }
                 .layoutPriority(1)
             }
@@ -1123,7 +1119,7 @@ private struct ActiveSessionTitleContent: View {
         return 166 + (pane.sessionAssets.isEmpty ? 0 : 48) + ((watch.glance?.otherPullRequests ?? 0) > 0 ? 16 : 0)
     }
 
-    /// What the project and branch keep before the status drops its words. Short names need
+    /// What the project and branch keep before the changes drop their words. Short names need
     /// less, and must not cost it the words in a wide window: counting only their text stays
     /// under what they take.
     private var namesKeep: CGFloat {

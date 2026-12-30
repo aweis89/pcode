@@ -111,10 +111,13 @@ enum SessionAssets {
 struct SessionAssetsButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var pane: SessionPane
-    /// Off where the word would take its room from the session's name.
-    var showsWords = true
+    /// Whether to say "attachments". Nil follows the title bar's labels (`LabellingTitleBar`).
+    var showsWord: Bool?
+    @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
     @State private var hovered = false
     @State private var isLit = false
+
+    private static let noun = "attachment"
 
     var body: some View {
         let count = pane.sessionAssets.count
@@ -129,35 +132,19 @@ struct SessionAssetsButton: View {
             if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
             pane.openSessionAssets()
         } label: {
-            SessionAssetsLabel(count: count, showsWords: showsWords, isLit: isLit, isActive: hovered)
+            // Mostly pictures the agent made, which a paperclip doesn't say.
+            OutputCounter(
+                symbol: "photo.on.rectangle", total: count, noun: showsWord ?? showsLabels ? Self.noun : nil, isLit: isLit
+            )
+            .modifier(SessionOutputPill(isActive: hovered, padding: .init()))
         }
         .buttonStyle(.plain)
+        .preference(key: TitleBarLabelWidthKey.self, value: OutputCounter.width(of: Self.noun, total: count))
         .focusable(false)
         .onHover { hovered = $0 }
         .help("Open \(count) image\(count == 1 ? "" : "s") or attachment\(count == 1 ? "" : "s") from this session")
         .accessibilityLabel("Session attachments")
         .accessibilityValue(count == 1 ? "1 item" : "\(count) items")
-    }
-}
-
-/// The total, with its word where that fits.
-struct SessionAssetsLabel: View {
-    let count: Int
-    var showsWords = true
-    var isLit = false
-    var isActive = false
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            if showsWords { counter(noun: "attachment") }
-            counter(noun: nil)
-        }
-    }
-
-    private func counter(noun: String?) -> some View {
-        // Mostly pictures the agent made, which a paperclip doesn't say.
-        OutputCounter(symbol: "photo.on.rectangle", total: count, noun: noun, isLit: isLit)
-            .modifier(SessionOutputPill(isActive: isActive, padding: .init()))
     }
 }
 

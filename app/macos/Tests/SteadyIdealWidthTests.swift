@@ -23,14 +23,14 @@ struct SteadyIdealWidthTests {
         #expect(width(offered: 60) == 90)
     }
 
-    @Test func theAttachmentsNameThemselvesOnlyWhereThatFits() {
-        func width(offered: CGFloat, showsWords: Bool = true) -> CGFloat {
-            NSHostingController(rootView: SessionAssetsLabel(count: 3, showsWords: showsWords))
-                .sizeThatFits(in: CGSize(width: offered, height: 20)).width
+    /// The title bar makes room for the word before showing it, from this width.
+    @Test(arguments: [1, 3]) func namingATotalTakesTheWidthItReports(total: Int) {
+        func width(noun: String?) -> CGFloat {
+            let counter = OutputCounter(symbol: "photo.on.rectangle", total: total, noun: noun, isLit: false)
+                .modifier(SessionOutputPill(isActive: false, padding: .init()))
+            return NSHostingController(rootView: counter).sizeThatFits(in: CGSize(width: 400, height: 20)).width
         }
-        let named = width(offered: 300)
-        let bare = width(offered: 300, showsWords: false)
-        #expect(named > bare)
-        #expect(width(offered: named - 1) == bare)
+        let added = width(noun: "attachment") - width(noun: nil)
+        #expect(abs(added - OutputCounter.width(of: "attachment", total: total)) <= 1)
     }
 }

@@ -12,12 +12,12 @@ struct OutputCounter: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: Self.spacing) {
             Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
             Text(verbatim: "\(total)")
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(total)))
             if let noun {
-                Text(verbatim: total == 1 ? noun : "\(noun)s").fontWeight(.medium).opacity(0.8)
+                Text(verbatim: Self.word(noun, total: total)).fontWeight(.medium).opacity(0.8)
             }
         }
         .fontWeight(.semibold)
@@ -40,6 +40,16 @@ struct OutputCounter: View {
         .animation(Motion.outputCount(reduceMotion: reduceMotion), value: total)
         // Lifted, it lies over what follows it in the pill.
         .zIndex(1)
+    }
+
+    private static let spacing: CGFloat = 3
+
+    private static func word(_ noun: String, total: Int) -> String { total == 1 ? noun : "\(noun)s" }
+
+    /// What naming the total adds to the counter.
+    static func width(of noun: String, total: Int) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        return ceil((word(noun, total: total) as NSString).size(withAttributes: [.font: font]).width) + spacing
     }
 
     /// Dark enough for white text, or pale enough for black.
