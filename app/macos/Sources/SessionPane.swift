@@ -1141,6 +1141,16 @@ final class SessionPane: ObservableObject, Identifiable {
         activeAgentsUI.select(ActiveAgents.mainID)
     }
 
+    /// Uncover the main composer before something is put in its draft.
+    @MainActor
+    func revealComposer() {
+        let overview = agentsStore.overview
+        if overview.mode == .expanded { overview.toggleExpanded() }
+        if overview.hidesComposerWhenDocked { overview.setComposerVisibleWhileDocked(true) }
+        if inspectorState.isExpanded { inspectorState.isExpanded = false }
+        showActivityForReveal()
+    }
+
     /// Show `agentID`'s stream (e.g. clicking a worker-question cue in the status strip).
     @MainActor
     func showActiveAgent(_ agentID: String) {

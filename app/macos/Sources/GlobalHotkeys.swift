@@ -34,14 +34,17 @@ enum GlobalAction: Hashable, CaseIterable {
     case space(WorkspaceSurface)
     /// Open the waiting question, or fold it again (`QuestionShortcut`).
     case question
+    /// Take a screenshot into the open session's draft (`ScreenshotShortcut`).
+    case screenshot
 
-    static let allCases = WorkspaceSurface.allCases.map(Self.space) + [.question]
+    static let allCases = WorkspaceSurface.allCases.map(Self.space) + [.question, .screenshot]
 
     /// Its key in the saved hotkeys.
     var id: String {
         switch self {
         case .space(let space): space.rawValue
         case .question: "question"
+        case .screenshot: "screenshot"
         }
     }
 
@@ -49,14 +52,17 @@ enum GlobalAction: Hashable, CaseIterable {
         switch self {
         case .space(let space): "Show \(space.rawValue.capitalized)"
         case .question: "Answer Question"
+        case .screenshot: "Take Screenshot"
         }
     }
 
     /// Return, because it is the same physical key on every layout. ⌃⌘Return is Merge & Complete.
+    /// The screenshot is macOS's own ⇧⌘4 with ⌥.
     var defaultHotkey: GlobalHotkey? {
         switch self {
         case .space: nil
         case .question: GlobalHotkey(shortcut: Shortcut(Shortcut.returnKey, [.command, .option]), keyCode: 36)
+        case .screenshot: GlobalHotkey(shortcut: Shortcut("4", [.command, .option, .shift]), keyCode: 21)
         }
     }
 
@@ -99,6 +105,7 @@ final class GlobalHotkeys: ObservableObject {
     var suspended = false {
         didSet { if suspended != oldValue { apply() } }
     }
+    private static let isTestLaunch = ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil
     private var handler: EventHandlerRef?
     private var extensionsObserver: AnyCancellable?
     /// Overridable for tests.
@@ -106,6 +113,7 @@ final class GlobalHotkeys: ObservableObject {
         switch action {
         case .space(let space): SystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!)
         case .question: QuestionShortcut.shared.press()
+        case .screenshot: ScreenshotShortcut.shared.press()
         }
     }
 
@@ -210,8 +218,9 @@ final class GlobalHotkeys: ObservableObject {
                 refused.insert(action)
                 continue
             }
-            if action == .question, !questionWaiting {
-                // Only tried, so Settings can say it is taken before a question finds out.
+            if (action == .question && !questionWaiting) || (action == .screenshot && Self.isTestLaunch) {
+                // Only tried, so Settings can say it is taken before a question finds out, and a
+                // build an agent launched never holds the user's screenshot keys.
                 UnregisterEventHotKey(ref)
             } else {
                 refs[action] = ref
