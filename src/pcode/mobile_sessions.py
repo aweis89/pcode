@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 SESSION_LIMIT = 100
 # As many older ones come too while they are still to do.
 TODO_LIMIT = 300
+# Sessions marked done this recently come too, however old, to be found where they went.
+JUST_DONE_SECONDS = 3 * 86400.0
 # A failure older than this is no longer news.
 FAILURE_SECONDS = 3 * 86400.0
 # Days without activity after which a session counts as done where Pcode.app never said
@@ -305,6 +307,11 @@ class _Done:
         quiet = self.after_days > 0 and time.time() - last > self.after_days * 86400
         return quiet and not held()
 
+    def since(self, session: str, turns: int, *, used: float) -> float:
+        """When a done session was marked so, or else last used (`doneDate` in Pcode.app)."""
+        mark = self.marks.get(session)
+        return mark.at if mark and mark.done and turns <= mark.turns else used
+
 
 class SessionIndex:
     """The sessions on this Mac, read again only where they changed."""
@@ -384,7 +391,9 @@ class SessionIndex:
             for number, info in enumerate(stopped):
                 unseen = unread.has(idled.get(info.id), info.id, info.turns)
                 is_pinned = pinned.has(info.id)
-                listed = number < SESSION_LIMIT or unseen or is_pinned
+                done_at = done.since(info.id, info.turns, used=0.0)
+                just_done = time.time() - done_at < JUST_DONE_SECONDS
+                listed = number < SESSION_LIMIT or unseen or is_pinned or just_done
                 if listed or number < SESSION_LIMIT + TODO_LIMIT:
                     row = self._row(None, info, unseen, is_pinned, done, unread.read_at(info.id))
                     if listed or row.get("done") is False:
@@ -622,16 +631,19 @@ class SessionIndex:
         # a session not saved yet.
         if done and session and not working and not (host and host.waiting_for_user):
             saved = _timestamp(info.updated) if info else host.updated
+            turns = info.turns if info else host.turns
             in_use = group in (NEEDS, RUNNING)
             row["done"] = done.has(
                 session,
-                info.turns if info else host.turns,
+                turns,
                 updated=saved,
                 used=max(saved, read_at),
                 failed=failed,
                 in_use=pinned or in_use,
                 held=lambda: unseen or bool(self._hold(session, info, done)),
             )
+            if row["done"]:
+                row["done_at"] = done.since(session, turns, used=saved)
             mark = done.marks.get(session)
             if row["done"] and not (mark and mark.done):
                 row["quiet"] = True  # By itself, so a draft on the phone holds it back.
