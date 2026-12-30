@@ -24,10 +24,10 @@ struct SessionTitles: Equatable {
 
     /// A name with less room than this gets a row above its session instead. It fits the
     /// change counts, the attachments and the split's buttons beside a short name.
-    static let minTitleWidth: CGFloat = 255
+    static let minTitleWidth: CGFloat = 289
     /// With less than this, the changes beside a name drop their words. The focused
     /// session's controls fold into one button rather than leave a long name less.
-    static let comfortableTitleWidth: CGFloat = 385
+    static let comfortableTitleWidth: CGFloat = 419
     /// Between a name and the controls after it.
     static let controlsGap: CGFloat = 10
 
@@ -235,6 +235,8 @@ struct SessionColumnTitle: View {
                 changes
                 SessionAssetsButton(workspace: workspace, pane: pane)
             }
+            // The column can change session, whose totals are not a rise of the last one's.
+            .id(pane.id)
             .layoutPriority(1)
         }
         .padding(.horizontal, 8)

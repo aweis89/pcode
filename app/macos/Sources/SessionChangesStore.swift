@@ -20,7 +20,7 @@ final class SessionChangesStore: ObservableObject {
     }
     /// When the edits so far were replayed. They carry that time, not the one they were made at.
     private var replayedAt = Date.distantPast
-    private var isTurnRunning = false {
+    private(set) var isTurnRunning = false {
         didSet { sessionScopeFiles = nil }
     }
     /// `files(for: .session)`, kept until one of its inputs changes.

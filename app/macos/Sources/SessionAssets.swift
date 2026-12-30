@@ -112,30 +112,31 @@ struct SessionAssetsButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var pane: SessionPane
     @State private var hovered = false
+    @State private var isLit = false
 
     var body: some View {
         let count = pane.sessionAssets.count
-        if count > 0 {
-            Button {
-                if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
-                pane.openSessionAssets()
-            } label: {
-                HStack(spacing: 4) {
-                    // Mostly pictures the agent made, which a paperclip doesn't say.
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text("\(count)")
-                }
-                .foregroundStyle(.primary.opacity(0.75))
-                .modifier(SessionOutputPill(isActive: hovered))
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .onHover { hovered = $0 }
-            .help("Open \(count) image\(count == 1 ? "" : "s") or attachment\(count == 1 ? "" : "s") from this session")
-            .accessibilityLabel("Session attachments")
-            .accessibilityValue(count == 1 ? "1 item" : "\(count) items")
+        ZStack {
+            if count > 0 { button(count) }
         }
+        .background { OutputRiseWatcher(pane: pane, total: count, isLit: $isLit) }
+    }
+
+    private func button(_ count: Int) -> some View {
+        Button {
+            if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
+            pane.openSessionAssets()
+        } label: {
+            // Mostly pictures the agent made, which a paperclip doesn't say.
+            OutputCounter(symbol: "photo.on.rectangle", total: count, isLit: isLit)
+                .modifier(SessionOutputPill(isActive: hovered, padding: .init()))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovered = $0 }
+        .help("Open \(count) image\(count == 1 ? "" : "s") or attachment\(count == 1 ? "" : "s") from this session")
+        .accessibilityLabel("Session attachments")
+        .accessibilityValue(count == 1 ? "1 item" : "\(count) items")
     }
 }
 
