@@ -1102,7 +1102,7 @@ private struct ActiveSessionTitleContent: View {
                     .layoutPriority(0.5)
                 }
                 HStack(spacing: SessionOutputPill.spacing) {
-                    SteadyIdealWidth(minIdeal: 184, leaving: namesKeep) {
+                    SteadyIdealWidth(minIdeal: 218, leaving: namesKeep) {
                         WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
                     }
                     SessionAssetsButton(workspace: workspace, pane: pane)
@@ -1115,7 +1115,7 @@ private struct ActiveSessionTitleContent: View {
     /// Enough for the change counts and their mark, and for the attachments when there are any.
     private var leadingKeeps: CGFloat {
         guard !workspace.namesPanes else { return 120 }
-        return 132 + (pane.sessionAssets.isEmpty ? 0 : 48) + ((watch.glance?.otherPullRequests ?? 0) > 0 ? 16 : 0)
+        return 166 + (pane.sessionAssets.isEmpty ? 0 : 48) + ((watch.glance?.otherPullRequests ?? 0) > 0 ? 16 : 0)
     }
 
     /// What the project and branch keep before the status drops its words. Short names need
