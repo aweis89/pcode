@@ -86,6 +86,60 @@ extension ComposerSession {
     func insertScreenshots(_ shots: [PastedImage.Pasted]) {
         let textView = editor.textView
         textView.setSelectedRange(NSRange(location: NSMaxRange(textView.selectedRange()), length: 0))
+        let start = textView.selectedRange().location
         insertPasted(shots)
+        let end = textView.selectedRange().location
+        guard end > start, let image = textView.images.last(where: {
+            $0.range.location >= start && NSMaxRange($0.range) <= end
+        }) else { return }
+        // Several shots may have waited for the first session. Only the latest gets ⌘N.
+        let location = shots.count == 1 ? start : image.range.location
+        freshScreenshot = NSRange(location: location, length: end - location)
+    }
+
+    /// Verify the range against the live draft, including after a programmatic replacement.
+    var movableScreenshot: PromptImages.Reference? {
+        guard let range = freshScreenshot, let textView,
+              NSMaxRange(range) <= (textView.string as NSString).length else { return nil }
+        return textView.images.first { image in
+            guard NSIntersectionRange(range, image.range) == image.range else { return false }
+            let text = textView.string as NSString
+            return text.substring(with: range).trimmingCharacters(in: .whitespaces) == text.substring(with: image.range)
+        }
+    }
+}
+
+extension Workspace {
+    /// Only the focused draft can change what File > New Session does.
+    @MainActor
+    func moveFreshScreenshot() -> Bool {
+        guard spaceLayout.focused == .sessions, !showingDirectoryPicker,
+              let source = selectedPane?.composer, let editor = source.textView,
+              window?.firstResponder === editor, !editor.hasMarkedText(),
+              let image = source.movableScreenshot else { return false }
+        moveImage(image, from: source)
+        return true
+    }
+
+    @MainActor
+    func moveImage(_ image: PromptImages.Reference, from source: ComposerSession) {
+        guard selectedPane?.composer === source, !source.isSubmitting, let editor = source.textView,
+              editor.images.contains(image) else { return }
+        let insertion = source.movableScreenshot == image ? source.freshScreenshot : nil
+        // Create the destination first. A missing project or a failed launch must keep the picture.
+        guard let target = newSession(reuseDraft: false), target.composer !== source,
+              !target.composer.hasDraft, !target.composer.isSubmitting else { return }
+        target.revealComposer()
+        let item = PastedImage.Pasted(reference: PastedImage.reference(image.file), savedPath: image.file, unsendable: nil)
+        target.composer.insertPasted([item])
+        guard target.composer.editor.textView.images.contains(where: { $0.file == image.file }) else { return }
+        if let insertion {
+            editor.insertText("", replacementRange: insertion)
+        } else {
+            editor.removeImage(image)
+        }
+        // select() saved the draft before the move.
+        source.saveDrafts()
+        target.composer.focus()
     }
 }

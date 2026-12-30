@@ -98,7 +98,11 @@ final class AppHooksImpl: NSObject, AppHooks {
         let controller = WorkspaceController.shared(ghostty)
         let wasVisible = controller.window?.isVisible == true
         if wasVisible || !controller.workspace.panes.isEmpty || !controller.workspace.dormant.isEmpty {
-            controller.workspace.newSession()
+            MainActor.assumeIsolated {
+                if controller.window?.isKeyWindow != true || !controller.workspace.moveFreshScreenshot() {
+                    controller.workspace.newSession()
+                }
+            }
         }
         WorkspaceController.show(ghostty)
     }

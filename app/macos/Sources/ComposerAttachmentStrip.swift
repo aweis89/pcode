@@ -6,6 +6,7 @@ struct ComposerAttachmentStrip: View {
     @ObservedObject var session: ComposerSession
     let theme: TranscriptTheme
     let openLines: (LineReference) -> Void
+    @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @State private var width: CGFloat = 0
 
@@ -19,6 +20,7 @@ struct ComposerAttachmentStrip: View {
     var body: some View {
         let images = images
         let height = height
+        let fresh = session.movableScreenshot
         let widths = images.map { imageWidth($0, height: height) }
         let overhang = images.isEmpty ? 0 : Self.overhang
         ScrollView(.horizontal, showsIndicators: false) {
@@ -28,6 +30,11 @@ struct ComposerAttachmentStrip: View {
                 }
                 ForEach(Array(zip(images, widths)), id: \.0.file) { image, width in
                     picture(image, among: images.map(\.file)).frame(width: width, height: height)
+                    if let workspace, workspace.selectedPane?.composer === session {
+                        let shot = fresh.flatMap { $0.file == image.file ? $0 : nil }
+                        moveButton(shot ?? image, in: workspace, fresh: shot != nil, single: images.count == 1)
+                            .frame(height: height)
+                    }
                 }
             }
             .padding(.top, overhang)
@@ -37,6 +44,25 @@ struct ComposerAttachmentStrip: View {
         .frame(height: height + overhang)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private func moveButton(_ image: PromptImages.Reference, in workspace: Workspace, fresh: Bool, single: Bool) -> some View {
+        Button {
+            workspace.moveImage(image, from: session)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.right")
+                if single || fresh { Text("Move to new session") }
+                if fresh { Text("⌘N").foregroundStyle(.secondary) }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.accentColor)
+        .help("Move \(image.label) to a new session in this project")
+        .accessibilityLabel("Move \(image.label) to a new session")
     }
 
     private var images: [PromptImages.Reference] {
