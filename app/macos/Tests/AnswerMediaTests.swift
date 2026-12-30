@@ -376,6 +376,31 @@ import WebKit
         #expect(viewer.handles(shortcut))
     }
 
+    /// The window's own key monitor runs before the large view's, and would size the text under it.
+    @Test func theSizeKeysLeaveTheTextUnderTheLargeViewAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let controller = WorkspaceController(workspace: Workspace(ghostty: ghostty))
+        let window = try #require(controller.window), content = try #require(window.contentView)
+        let size = Typography.shared.size
+        defer { Typography.shared.size = size }
+        #expect(WorkspacePreview.showMedia([try png("a.png", width: 600, height: 300)], at: 0, from: content))
+        let viewer = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
+        for _ in 0..<500 where viewer.resizer.isHidden || viewer.resizer.content.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            viewer.layoutSubtreeIfNeeded()
+        }
+        let opened = viewer.resizer.content.width
+        #expect(opened > 0)
+        // Sent by the app, so both monitors run in their real order.
+        let smaller = try Self.key("-", code: 27, modifiers: .command, in: window)
+        NSApp.sendEvent(smaller)
+        #expect(viewer.resizer.content.width < opened && Typography.shared.size == size)
+        #expect(WorkspacePreview.dismissActive(in: window))
+        NSApp.sendEvent(smaller)
+        #expect(Typography.shared.size < size)
+    }
+
     /// A phone's page, taller than the window: it scrolls, so it can still grow wider.
     @Test func aPageTallerThanTheWindowStillGrows() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
