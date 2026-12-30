@@ -20,6 +20,9 @@ struct Session: Decodable, Identifiable, Hashable {
     /// Whether it is done, for To Do. Nil while a turn runs or waits on the user, when that
     /// can't be decided, and from an older pcode.
     var done: Bool? = nil
+    /// When it was marked done, or last used if it is done by itself. Nil while it isn't done,
+    /// and from an older pcode.
+    var doneAt: Double? = nil
     /// Done by itself, as it went unused for the days chosen on the Mac.
     var quiet: Bool? = nil
     /// Why one still to do may need the user, such as changes that aren't merged.
@@ -40,6 +43,7 @@ struct Session: Decodable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done, quiet, held
         case activity, branch, question
+        case doneAt = "done_at"
         case forkedFrom = "forked_from"
         case projectPath = "project_path"
     }
@@ -87,8 +91,10 @@ struct SessionSection: Identifiable, Equatable {
 
     var id: SessionGroup { group }
 
+    /// Sessions keep the order they came in, but for Done, which has the last one done first.
     static func sections(
-        from sessions: [Session], matching search: String = "", group: (Session) -> SessionGroup
+        from sessions: [Session], matching search: String = "", group: (Session) -> SessionGroup,
+        doneAt: (Session) -> Double = { $0.doneAt ?? $0.updated }
     ) -> [SessionSection] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = query.isEmpty ? sessions : sessions.filter {
@@ -97,7 +103,12 @@ struct SessionSection: Identifiable, Equatable {
         }
         let grouped = Dictionary(grouping: matches, by: group)
         return SessionGroup.allCases.compactMap { kind in
-            guard let items = grouped[kind], !items.isEmpty else { return nil }
+            guard var items = grouped[kind], !items.isEmpty else { return nil }
+            if kind == .done {
+                items = items.enumerated().map { (offset: $0.offset, date: doneAt($0.element), session: $0.element) }
+                    .sorted { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }
+                    .map(\.session)
+            }
             return SessionSection(group: kind, sessions: items)
         }
     }

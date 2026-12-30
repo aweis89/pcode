@@ -139,6 +139,13 @@ struct ForkFamilyTests {
         ] {
             #expect(sections.flatMap { $0.entries.map(\.row.sessionID) } == ["fork", "other", "parent"])
         }
+        // Done has the last one marked first, however long ago it was used.
+        var done = facts
+        for (id, ago) in ["fork": 30.0, "other": 20, "parent": 10] {
+            done.doneMarks[id] = DoneMark(done: true, at: now.addingTimeInterval(-ago), turns: 1)
+        }
+        let last = SidebarRowList.todoSections([group], facts: done, now: now).last
+        #expect(last?.kind == .done && last?.entries.map(\.row.sessionID) == ["parent", "other", "fork"])
     }
 }
 

@@ -886,12 +886,15 @@ final class HistoryStore: ObservableObject {
     }
 
     /// Decide many sessions by hand at once: every change to `doneMarks` saves and publishes.
-    /// `needingAction` holds those that already need the user.
-    func setDone(_ decided: [String: Bool], needingAction: Set<String> = [], now: Date = Date()) {
+    /// `needingAction` holds those that already need the user, `dates` when those not decided
+    /// just now were.
+    func setDone(
+        _ decided: [String: Bool], needingAction: Set<String> = [], dates: [String: Date] = [:], now: Date = Date()
+    ) {
         var marks = doneMarks
         for (id, done) in decided {
             marks[id] = DoneMark(
-                done: done, at: now, turns: savedTurns(id), automatic: false,
+                done: done, at: dates[id] ?? now, turns: savedTurns(id), automatic: false,
                 needsAction: needingAction.contains(id), delivery: marks[id]?.delivery)
         }
         doneMarks = marks
