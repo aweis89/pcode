@@ -59,7 +59,10 @@ final class MobileQuestionDraft {
 
     var multiSelect: Bool { current.multiSelect || widened.contains(step) }
     /// Only a pick-one question needs the switch: a pick-any one takes a single answer too.
-    var canSwitchMode: Bool { !current.multiSelect && current.options.count > 1 }
+    var showsModeSwitch: Bool { !current.multiSelect && current.options.count > 1 }
+    var canSwitchMode: Bool {
+        showsModeSwitch && (answer.picked.isEmpty || (answer.picked.count == 1 && answer.trimmed.isEmpty))
+    }
 
     var isComplete: Bool { !answers.isEmpty && !answers.contains { $0.isEmpty } }
     var isStarted: Bool { answers.contains { !$0.isEmpty } }
@@ -105,12 +108,7 @@ final class MobileQuestionDraft {
     func switchMode() {
         guard canSwitchMode, !isBusy, answers.indices.contains(step) else { return }
         selectionHaptic += 1
-        if widened.remove(step) == nil {
-            widened.insert(step)
-        } else if answer.picked.count > 1 || !answer.trimmed.isEmpty {
-            // More than a pick-one answer can hold.
-            answers[step].picked = []
-        }
+        widened.formSymmetricDifference([step])
     }
 
     func pick(
@@ -562,7 +560,7 @@ private struct QuestionStepBody: View {
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                if draft.multiSelect || draft.canSwitchMode { mode }
+                if draft.multiSelect || draft.showsModeSwitch { mode }
             }
             VStack(spacing: 0) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
@@ -605,7 +603,7 @@ private struct QuestionStepBody: View {
             if draft.multiSelect {
                 Text("Pick any that apply").foregroundStyle(.secondary)
             }
-            if draft.canSwitchMode {
+            if draft.showsModeSwitch {
                 Button { draft.switchMode() } label: {
                     Text(draft.multiSelect ? "Pick One" : "Pick Several")
                         .fontWeight(.medium)
@@ -614,8 +612,12 @@ private struct QuestionStepBody: View {
                         .contentShape(Rectangle().inset(by: -6))
                 }
                 .buttonStyle(.plain)
+                .disabled(!draft.canSwitchMode)
+                .opacity(draft.canSwitchMode ? 1 : 0.45)
                 .accessibilityHint(
-                    draft.multiSelect ? "Answers with one tap" : "Lets you choose more than one answer")
+                    draft.canSwitchMode
+                        ? (draft.multiSelect ? "Answers with one tap" : "Lets you choose more than one answer")
+                        : "Keep just one answer to switch back")
                 .accessibilityIdentifier("switch question mode")
             }
         }

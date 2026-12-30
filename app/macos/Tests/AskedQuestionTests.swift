@@ -170,7 +170,7 @@ struct AskedQuestionTests {
         #expect(draft.multiSelect)
     }
 
-    @Test func goingBackToPickOneKeepsOnlyWhatFits() {
+    @Test func goingBackToPickOneNeverDropsAnswers() {
         let (draft, sent) = draft([store, checks])
         draft.switchMode()
         draft.pick(1)
@@ -184,14 +184,21 @@ struct AskedQuestionTests {
         #expect(!draft.handle(.several))
         draft.show(0)
         #expect(draft.multiSelect)
+        #expect(!draft.canSwitchMode)
+        #expect(!draft.handle(.several))
         draft.switchMode()
-        #expect(draft.answer.picked.isEmpty)
-        draft.switchMode()
-        draft.pick(0)
+        #expect(draft.multiSelect)
+        #expect(draft.answer.picked == [0, 1])
+        draft.pick(1)
         draft.type("DuckDB")
         draft.switchMode()
-        #expect(draft.answer.picked.isEmpty)
+        #expect(draft.multiSelect)
+        #expect(draft.answer.picked == [0])
         #expect(draft.answer.typed == "DuckDB")
+        draft.type("")
+        #expect(draft.handle(.several))
+        #expect(!draft.multiSelect)
+        #expect(draft.answer.picked == [0])
         #expect(sent.texts.isEmpty)
     }
 

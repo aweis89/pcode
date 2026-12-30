@@ -188,13 +188,16 @@ struct QuestionTests {
         draft.pick(0, immediate: true) { submitted.append($0) }
         draft.pick(1, immediate: true) { submitted.append($0) }
         #expect(submitted.isEmpty)
-        // Going back drops what one answer can't hold, and sends nothing.
+        #expect(!draft.canSwitchMode)
         draft.switchMode()
-        #expect(draft.answer.isEmpty)
+        #expect(draft.multiSelect)
+        #expect(draft.answer.picked == [0, 1])
         #expect(submitted.isEmpty)
-
-        draft.switchMode()
-        draft.pick(0, immediate: true) { submitted.append($0) }
+        draft.pick(1, immediate: true) { submitted.append($0) }
+        #expect(draft.canSwitchMode)
+        draft.type("DuckDB")
+        #expect(!draft.canSwitchMode)
+        draft.type("")
         draft.pick(1, immediate: true) { submitted.append($0) }
         draft.pressButton { submitted.append($0) }
         #expect(submitted == ["[Store] Which store should the cache use?\n→ ✓ SQLite\n→ ✓ Postgres"])

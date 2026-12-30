@@ -71,7 +71,10 @@ final class QuestionDraft: ObservableObject {
     var answer: Answer { answers[step] }
     var multiSelect: Bool { current.multiSelect || widened.contains(step) }
     /// Only a pick-one question needs the switch: a pick-any one takes a single answer too.
-    var canSwitchMode: Bool { !current.multiSelect && current.options.count > 1 }
+    var showsModeSwitch: Bool { !current.multiSelect && current.options.count > 1 }
+    var canSwitchMode: Bool {
+        showsModeSwitch && (answer.picked.isEmpty || (answer.picked.count == 1 && answer.trimmed.isEmpty))
+    }
     var isLast: Bool { step == questions.count - 1 }
     var isComplete: Bool { !answers.contains { $0.isEmpty } }
     var isStarted: Bool { answers.contains { !$0.isEmpty } }
@@ -114,12 +117,7 @@ final class QuestionDraft: ObservableObject {
     func switchMode() {
         guard canSwitchMode, !isBusy else { return }
         if phase == .failed { phase = .answering }
-        if widened.remove(step) == nil {
-            widened.insert(step)
-        } else if answer.picked.count > 1 || !answer.trimmed.isEmpty {
-            // More than a pick-one answer can hold.
-            answers[step].picked = []
-        }
+        widened.formSymmetricDifference([step])
     }
 
     func pick(_ index: Int) {
@@ -304,7 +302,7 @@ struct QuestionForm<FooterLeading: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
-                    if draft.multiSelect || draft.canSwitchMode { mode }
+                    if draft.multiSelect || draft.showsModeSwitch { mode }
                 }
                 ScrollView {
                     VStack(spacing: 0) {
@@ -366,7 +364,7 @@ struct QuestionForm<FooterLeading: View>: View {
             if draft.multiSelect {
                 Text("Pick any that apply").foregroundStyle(.secondary)
             }
-            if draft.canSwitchMode {
+            if draft.showsModeSwitch {
                 Button { draft.switchMode() } label: {
                     HStack(spacing: 5) {
                         if keysLive { QuickKeycap(key: "m", size: .small) }
@@ -377,7 +375,11 @@ struct QuestionForm<FooterLeading: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(draft.multiSelect ? "Answer with one click" : "Choose more than one answer")
+                .disabled(!draft.canSwitchMode)
+                .opacity(draft.canSwitchMode ? 1 : 0.45)
+                .help(draft.canSwitchMode
+                    ? (draft.multiSelect ? "Answer with one click" : "Choose more than one answer")
+                    : "Keep just one answer to switch back")
             }
         }
         .font(.system(size: 11.5))
