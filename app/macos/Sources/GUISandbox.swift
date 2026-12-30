@@ -395,9 +395,11 @@ final class GUISandbox: ObservableObject {
         case "record": return await startRecording(
             target.session, displayID: target.displayID, isSmooth: params["smooth"] as? Bool == true)
         case "tree": return target.tree(params)
-        case "click": return target.click(params)
+        case "click": return await target.click(params)
         case "type": return await target.type(params)
-        case "press": return target.press(params)
+        case "press": return await target.press(params)
+        case "perform": return target.perform(params)
+        case "paste": return await target.paste(params)
         case "scroll": return target.scroll(params)
         default: return Self.failure(.badArgs, "Unknown GUI Sandbox action \"\(action)\".")
         }

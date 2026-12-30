@@ -911,6 +911,7 @@ enum DebugCommands {
 
     static func activate(_ args: [String: Any], _ reply: Reply) throws {
         let window = try self.window(args)
+        MainActor.assumeIsolated { HiddenWindows.mayActivate = true }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         reply(["window": window.windowNumber])

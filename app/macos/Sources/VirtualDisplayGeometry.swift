@@ -17,6 +17,14 @@ enum VirtualDisplayGeometry {
         return CGPoint(x: union.maxX, y: union.maxY)
     }
 
+    /// Where on `displays` a pointer at `point` belongs: the closest place, a little in from the edge
+    /// so that it shows.
+    static func nearest(to point: CGPoint, on displays: [CGRect]) -> CGPoint? {
+        displays
+            .map { clamp(point, to: $0.insetBy(dx: 8, dy: 8)) }
+            .min { hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y) }
+    }
+
     /// An agent-space point as a global point on `display`, or nil when it lies outside
     /// the agent space. The result is always strictly inside the display.
     static func global(fromAgent point: CGPoint, display: CGRect, agentSize: CGSize = agentSize) -> CGPoint? {

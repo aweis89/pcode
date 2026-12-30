@@ -137,7 +137,7 @@ fi
 if [ "$mode" = "test" ]; then
     # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
     # the test host. PCODE_TESTS_VISIBLE=1 shows test windows on the main screen
-    # instead of the virtual display (Tests/TestDisplay.swift).
+    # instead of the virtual display (Sources/VirtualDisplayWindows.swift).
     if [ -n "${PCODE_TESTS_VISIBLE:-}" ]; then
         export TEST_RUNNER_PCODE_TESTS_VISIBLE="$PCODE_TESTS_VISIBLE"
     fi

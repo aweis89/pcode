@@ -28,9 +28,12 @@ INSTRUCTIONS = """\
 The GUI Sandbox runs macOS apps you launch on a private virtual display owned by \
 Pcode.app, so you can test them without touching the user's screen. Start an app \
 with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
-element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
+element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press`, `gui_paste` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
-changes. The user can use the apps too, or take them over: your actions then wait \
+changes. Where the tree lists `actions=` for an element, `gui_click` with its ref and \
+`action` does that to exactly that element: surer than a menu or a shortcut. Attach files \
+with `gui_paste`, never by changing the clipboard yourself: it is the user's. \
+The user can use the apps too, or take them over: your actions then wait \
 until they hand them back. Taking over also ends a recording. For a changed look, take \
 `gui_screenshot` with `close_up` before and after, with the app in the same state. For a \
 user flow, record it: `gui_record` with `start`, act it out, then `stop`. \
@@ -49,7 +52,7 @@ MaxNodes = Annotated[int, Field(ge=1, le=400)]
 Clicks = Annotated[int, Field(ge=1, le=3)]
 
 # What acts on the app as the agent last saw it, so never after the user has had it.
-_INPUT = frozenset({"click", "type", "press", "scroll"})
+_INPUT = frozenset({"click", "perform", "type", "paste", "press", "scroll"})
 _LOOKS = frozenset({"tree", "screenshot"})
 _POLL_SECONDS = 0.5
 # How long an attached app has to say whether it runs the session's sandbox apps.
@@ -352,6 +355,7 @@ def gui_sandbox_capability(pcode: Any):
         y: int | None = None,
         button: Button = "left",
         clicks: Clicks = 1,
+        action: str | None = None,
     ) -> str:
         """Click an element by `@gN` ref from the latest `gui_tree`, or at x, y.
 
@@ -363,7 +367,13 @@ def gui_sandbox_capability(pcode: Any):
             y: Vertical pixel in the screenshot.
             button: Mouse button.
             clicks: 1 for a click, 2 for a double click, 3 for a triple click.
+            action: Instead of clicking, do one of the `actions=` that `gui_tree` lists
+                for the ref.
         """
+        if action is not None:
+            if ref is None or x is not None or y is not None:
+                return "Error: an action needs a ref, and no x and y."
+            return await _message(ctx, "perform", "Done.", ref=ref, name=action)
         point = x is not None or y is not None
         if ref is not None and point:
             return "Error: give either ref or x and y, not both."
@@ -394,6 +404,17 @@ def gui_sandbox_capability(pcode: Any):
             modifiers: Modifier keys held during the press.
         """
         return await _message(ctx, "press", "Pressed.", key=key, modifiers=modifiers or [])
+
+    async def gui_paste(ctx: RunContext, paths: list[str], ref: str | None = None) -> str:
+        """Paste files, such as pictures to attach, into the focused element or the ref given.
+
+        The user's clipboard is put back afterwards.
+
+        Args:
+            paths: The files, pasted together.
+            ref: Element ref from the latest `gui_tree` to focus first.
+        """
+        return await _message(ctx, "paste", "Pasted.", paths=paths, ref=ref)
 
     async def gui_scroll(ctx: RunContext, x: int, y: int, dx: int = 0, dy: int = 0) -> str:
         """Scroll at x, y (pixels in the 1440x810 screenshot); positive dy scrolls down.
@@ -426,6 +447,7 @@ def gui_sandbox_capability(pcode: Any):
         gui_click,
         gui_type,
         gui_press,
+        gui_paste,
         gui_scroll,
         gui_close,
     ]

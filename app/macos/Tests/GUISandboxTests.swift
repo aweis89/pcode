@@ -17,6 +17,7 @@ private final class FakeNode: GUIAXNode {
     var isFocused = false
     var children: [GUIAXNode] = []
     var isAlive = true
+    var ownActions: [String] = []
 
     init(pid: pid_t = 100, role: String, title: String = "", frame: CGRect = .null) {
         self.pid = pid
@@ -121,6 +122,14 @@ struct GUISandboxAllowlistTests {
 struct GUISandboxGeometryTests {
     let display = CGRect(x: 1512, y: 982, width: 1920, height: 1080)
 
+    @Test func aStrayPointerGoesBackToTheClosestScreen() {
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let monitor = CGRect(x: -2560, y: 0, width: 2560, height: 1440)
+        let back = VirtualDisplayGeometry.nearest(to: CGPoint(x: 1600, y: 1000), on: [monitor, laptop])
+        #expect(back.map(laptop.insetBy(dx: 4, dy: 4).contains) == true)
+        #expect(VirtualDisplayGeometry.nearest(to: .zero, on: []) == nil)
+    }
+
     @Test func aSecondSessionsWindowGoesBesideTheFirsts() {
         let display = CGRect(x: 1512, y: 982, width: 1920, height: 1080)
         let phone = CGRect(x: 0, y: 0, width: 289, height: 650)
@@ -219,6 +228,69 @@ struct GUISandboxTreeTests {
         button.isFocused = true
         let line = GUIAXTree.line(ref: "@g1", node: button, display: display)
         #expect(line == "@g1 AXButton \"Save\" [720,405 120x36] disabled focused")
+    }
+
+    /// A message is a group and its text, and both offer the same things.
+    @Test func anElementsOwnActionsAreListedOnce() {
+        let text = FakeNode(role: "AXTextArea", frame: CGRect(x: 10, y: 10, width: 200, height: 20))
+        text.ownActions = ["Reply…", "Copy"]
+        let bubble = FakeNode(role: "AXGroup", title: "Hello", frame: text.frame)
+        bubble.ownActions = text.ownActions
+        bubble.children = [text]
+        let window = FakeNode(role: "AXWindow", title: "Chat", frame: display)
+        window.children = [bubble]
+        let lines = GUIAXTree.build(windows: [window], display: display, query: nil, maxNodes: 50).lines
+        #expect(lines.map { $0.contains("actions=") } == [false, true, false])
+        #expect(lines[1].hasSuffix("actions=\"Reply…\",\"Copy\""))
+    }
+
+    @Test func aSubmenuIsListedOnceItIsOpen() {
+        let item = FakeNode(role: "AXMenuItem", title: "Bold")
+        let submenu = FakeNode(role: "AXMenu")
+        submenu.children = [item]
+        let font = FakeNode(role: "AXMenuItem", title: "Font", frame: CGRect(x: 10, y: 10, width: 100, height: 20))
+        font.children = [submenu]
+        let tree = { GUIAXTree.build(windows: [font], display: self.display, query: nil, maxNodes: 50).text }
+        #expect(!tree().contains("Bold"))
+        submenu.frame = CGRect(x: 110, y: 10, width: 100, height: 20)
+        #expect(tree().contains("Bold"))
+    }
+
+    @Test func anActionIsFoundByWhatItIsCalled() {
+        let reply = "Name:Reply…\nTarget:0x0\nSelector:(null)", copy = "Name:Copy\nTarget:0x0\nSelector:(null)"
+        let actions = ["AXPress", "AXShowMenu", reply, copy]
+        #expect(actions.compactMap(AXElement.ownName) == ["Reply…", "Copy"])
+        #expect(AXElement.action(named: "Reply…", in: actions) == reply)
+        #expect(AXElement.action(named: "reply", in: actions) == reply)
+        #expect(AXElement.action(named: "Rep", in: actions) == nil)
+        #expect(AXElement.action(named: "AXPress", in: actions) == nil)
+    }
+
+    @Test func textThatWentMissingIsNoticed() {
+        #expect(GUIGuards.holds("Old text. Here’s what it looks like — nice…", typed: "here's what it looks like -- nice..."))
+        #expect(!GUIGuards.holds("and looks like after", typed: "Here's what Surf & Sand looks like after"))
+        #expect(!GUIGuards.holds("", typed: "hi"))
+    }
+
+    @Test @MainActor func pastingGivesTheClipboardBack() throws {
+        let board = NSPasteboard(name: .init("pcode-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/etc/hosts") as NSURL
+        board.clearContents()
+        board.setString("mine", forType: .string)
+        let clipboard = GUIClipboard(board)
+        #expect(clipboard.lend([file]))
+        #expect(board.string(forType: .fileURL) != nil)
+        clipboard.giveBack()
+        #expect(board.string(forType: .string) == "mine")
+        #expect(board.string(forType: .fileURL) == nil)
+
+        let another = GUIClipboard(board)
+        #expect(another.lend([file]))
+        board.clearContents()
+        board.setString("copied meanwhile", forType: .string)
+        another.giveBack()
+        #expect(board.string(forType: .string) == "copied meanwhile")
     }
 
     @Test func treeIsBoundedAndSaysSo() {
@@ -672,12 +744,12 @@ struct GUISandboxLifecycleTests {
         #expect(asked.map { if case .app(let id, _) = $0 { id } else { "" } } == ["com.apple.TextEdit", "com.apple.calculator"])
     }
 
-    @Test @MainActor func withoutFullAccessOnlyPostedInputIsRefused() {
+    @Test @MainActor func withoutFullAccessOnlyPostedInputIsRefused() async {
         let session = GUISandboxSession(id: "s", directory: "/tmp")
         session.admit(4_000_000, name: "Gone")
         let target = GUIActionTarget(
             session: session, displayID: 0, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080), posts: false)
-        let reply = target.press(["key": "tab"])
+        let reply = await target.press(["key": "tab"])
         #expect(reply["needs_input"] as? Bool == true)
         #expect(reply["code"] as? String == "permission")
         #expect(reply["permission"] as? String == "accessibility")

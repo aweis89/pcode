@@ -13,7 +13,7 @@
 | `notify` | On | `ask_user` for questions with answers to pick from, and `notify_user` for blockers and notices, in Pcode.app | `/extensions off notify` |
 | `share_secret` | On | `request_secret` and `secret_request`, to use a password or key [without showing it to the model](guide/sharing-secrets.md) | `/extensions off share_secret` |
 | `browser` | On (idle until enabled) | Use a [Chrome you share](app/browser.md) in Pcode.app, or one of your own from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
-| `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
+| `gui_sandbox` | On (macOS; Pcode.app asks before each session uses it, see [GUI Sandbox](app/gui-sandbox.md)) | `gui_launch`, `gui_screenshot`, `gui_tree`, `gui_click`, `gui_type`, `gui_press`, `gui_paste`, `gui_scroll`, `gui_close` to test dev apps on a virtual display owned by Pcode.app | Settings > Agents > GUI Sandbox in Pcode.app · `/extensions off gui_sandbox` |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Loaded, enforcement off by default | Write policy, OS shell sandbox, `/allow-writes`, and `run_unsandboxed` | `/sandbox on\|off` (or `/sandbox default on\|off`, `--sandbox`) |

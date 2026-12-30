@@ -36,7 +36,8 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
     `TEST_RUNNER_PCODE_TESTS_VISIBLE=1` skips the display entirely.
 - Its origin sits diagonally off the bottom-right corner of the union of the
   physical displays, so the pointer can only reach it through a single corner
-  point.
+  point. People do flick it into that corner, and it was gone, so the process that made the
+  display puts the pointer back (`VirtualDisplayFence`).
 - To check for churn: `log show --last 1h --predicate 'process == "WindowServer"
   AND eventMessage CONTAINS "DisplayProductName: Pcode"'` should list few
   creates; each is followed by ~70 reconfigure timeouts machine-wide.
@@ -178,6 +179,22 @@ full access once.
 A new `CGEvent` starts with the modifiers the user is holding, so every event made for the
 agent sets its `flags`; else a held ⌃ (dictation) turns its click into a right click.
 
+Catalyst apps (Messages) in the background have traps of their own, measured on macOS 27.3:
+
+- **The key press after a ⌘ shortcut on the same key is dropped.** AppKit keeps the key's release
+  from the app while ⌘ is down, so UIKit takes it as still held. Typed text goes as key 0, which
+  is A, so after ⌘A its first event (20 characters) vanished every time. `GUIInput.letGo` posts
+  the release again without ⌘.
+- **`AXFocused` can be set and do nothing.** `focus` then presses the field.
+- **A posted right click sometimes opens no menu in Messages**, where `AXShowMenu` does. `openMenu`
+  tries both and says whether a window appeared. A message partly out of sight opens none either way.
+- **What the app offers for an element** (`UIAccessibilityCustomAction`) is an AX action named
+  `Name:Reply…\nTarget:0x0\nSelector:(null)`. The tree lists these, and `perform` runs one.
+
+`type` reads the field back and doesn't press Return when text is missing: Return may send it.
+`paste` lends the files the general pasteboard for two seconds, since an app reads them only after
+⌘V, and marks them transient so clipboard managers leave them out.
+
 ## Device Hub
 
 `GUISandboxDeviceHub.swift`. Xcode 27 has no Simulator.app; Device Hub (`com.apple.dt.Devices`)
@@ -230,6 +247,8 @@ window onto the virtual display brings it to a Space that shows.
 | `record` | `on: bool` (false collects the recording, even one that already ended), `smooth?: bool` (60 fps) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
+| `perform` | `ref, name`: one of the element's own actions; an action of its own, so that an older app refuses it instead of clicking | `message` |
+| `paste` | `paths: [str], ref?` (relative to the session's directory) | `message` |
 | `type` | `text, ref?, submit: bool`; a ref to a single-line field replaces its text | `message` |
 | `press` | `key: str, modifiers: [cmd/shift/option/control/fn]` | `message` |
 | `scroll` | `x, y, dx, dy` (agent pixels; positive dy scrolls down) | `message` |
@@ -239,7 +258,8 @@ window onto the virtual display brings it to a Space that shows.
 numbered on from one `tree` to the next in a session and never reused.
 
 `tree` lines look like `@g3 AXButton "Save" [120,40 80x24] focused` (bounds in
-agent pixels; `disabled`/`focused` flags only when set). Secure text fields
+agent pixels; `disabled`/`focused` flags only when set, then `actions="Reply…","Copy"` if the app offers any
+that the listed element around it doesn't). Secure text fields
 show `value=[REDACTED]`.
 
 `launch.target` is an `.app` path, an executable path, a bundle id, or

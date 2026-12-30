@@ -157,6 +157,11 @@ class AppDelegate: NSObject,
     // MARK: - NSApplicationDelegate
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Before the first window: an agent's copy of the app stays off the user's screen.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["PCODE_BACKGROUND_LAUNCH"] != nil, environment["XCTestConfigurationFilePath"] == nil {
+            HiddenWindows.installForApp()
+        }
         #if DEBUG
         if
             let suite = UserDefaults.ghosttySuite,
