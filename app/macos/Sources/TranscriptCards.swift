@@ -145,6 +145,14 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         return hugRect
     }
 
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        if lastIsExpanded {
+            setCurtainMask(progress, effect: effect, params: params)
+        } else {
+            setOneLineRevealProgress(progress)
+        }
+    }
+
     func resetForTranscriptReuse() {
         lastHovered = false
         lastIsExpanded = false
@@ -347,7 +355,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 
         // The same edit going from preview to applied: fade between the two looks.
         if !payload.isPreview, previewingCallID == payload.callID {
-            Motion.crossfadeSettle(self)
+            Motion.crossfadeSettle(self, duration: Motion.callSettleDuration)
         }
         previewingCallID = payload.isPreview ? payload.callID : nil
 

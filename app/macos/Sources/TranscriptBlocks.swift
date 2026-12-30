@@ -82,6 +82,23 @@ extension TranscriptRowHosting {
     }
 
     func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        setCurtainMask(progress, effect: effect, params: params)
+    }
+
+    /// The reveal of a one-line row. A wipe down a single line reads as the text popping in, so
+    /// it stays hidden until its turn comes, then rises and fades in whole.
+    func setOneLineRevealProgress(_ progress: CGFloat?) {
+        if let progress, progress <= 0 {
+            return setCurtainMask(0, effect: .feather, params: RevealEffectParams())
+        }
+        let wasHidden = layer?.mask != nil
+        setCurtainMask(nil, effect: .feather, params: RevealEffectParams())
+        if wasHidden, window != nil {
+            layer?.playRowArrival(reduceMotion: Motion.appKitReduceMotion)
+        }
+    }
+
+    func setCurtainMask(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
         guard let layer else { return }
         guard let progress else {
             // Decorations only exist while the mask is set, so this stays one check per frame.
@@ -96,7 +113,7 @@ extension TranscriptRowHosting {
 
         let clamped = min(max(0, progress), 1)
         if clamped >= 1 {
-            setCurtainRevealProgress(nil)
+            setCurtainMask(nil, effect: effect, params: params)
             return
         }
 

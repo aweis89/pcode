@@ -275,12 +275,24 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: RevealEffect, params: RevealEffectParams) {
+        if lastIsExpanded {
+            setCurtainMask(progress, effect: effect, params: params)
+        } else {
+            setOneLineRevealProgress(progress)
+        }
+    }
+
     func resetForTranscriptReuse() {
         lastHovered = false
         relayout = nil
         liveClockCharCount = 0
         clockNow = nil
-        textView.layer?.removeAnimation(forKey: "pcode.row.settle")
+        for view in [textView, glyphView, elapsedLabel, metaLabel] {
+            view.layer?.removeAnimation(forKey: "pcode.row.settle")
+        }
+        for view in [pictures, elapsedLabel] { view.layer?.removeAllAnimations() }
+        textView.setWipeIn(from: nil)
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
@@ -687,6 +699,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.lastIsExpanded = isExpanded
         // The same call going from running to settled: fade between the two looks.
         let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
+        let isSameCall = currentCall?.id == call.id
         self.currentCall = call
         if isExpanded {
             self.textToCopy = CommandCard.applies(to: call)
@@ -701,8 +714,18 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.agentCard = agentCard
         showsCopy = isExpanded && !textToCopy.isEmpty
         let running = Self.isEffectivelyRunning(call)
-        if settlesInPlace && !running {
-            Motion.crossfadeSettle(self)
+        // Only what changes: the text dims as its result comes in after it, and a dot turns into
+        // a chevron. A sub-agent's or an opened call's row trades most of what it shows.
+        let settles = settlesInPlace && !running
+        let settlesLine = settles && !isExpanded && !call.isDelegate
+        let runningTextWidth = settlesLine ? header.usedWidth(of: textView) : 0
+        if settlesLine {
+            textView.setWipeIn(from: nil)
+            for view in [textView, glyphView, elapsedLabel, metaLabel] {
+                Motion.crossfadeSettle(view, duration: Motion.callSettleDuration)
+            }
+        } else if settles {
+            Motion.crossfadeSettle(self, duration: Motion.callSettleDuration)
         }
 
         // A call held in its running look after it finished shows the time it took.
@@ -873,6 +896,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             header.styleDuration(
                 elapsedLabel,
                 color: running ? header.runningDurationColor(theme) : header.durationColor(theme))
+            if elapsedLabel.isHidden, isSameCall, window != nil { elapsedLabel.layer?.fadeInPart() }
             elapsedLabel.isHidden = false
         } else {
             elapsedLabel.isHidden = true
@@ -884,6 +908,11 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         var controlsX = header.controlsStartX(
             layout: layout, rowWidth: width - picturesWidth, controlsWidth: controlsWidth) + picturesWidth
         pictures.show(picturesWidth > 0 ? [call.picture] : [], beside: layout.hugRect)
+        if settlesLine {
+            let gained = header.usedWidth(of: textView) - runningTextWidth
+            if gained > 1 { textView.setWipeIn(from: runningTextWidth) }
+            if picturesWidth > 0 { pictures.layer?.fadeInPart(after: 0.08) }
+        }
         var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -1640,7 +1669,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     /// The heading has moved on: the row's own line comes up once the heading's has gone.
     private func takeOverLine() {
         guard window != nil, !Motion.appKitReduceMotion else { return }
-        for view in [textView, glyphView] {
+        for view in [textView, glyphView, pictures] {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0
             fade.toValue = 1

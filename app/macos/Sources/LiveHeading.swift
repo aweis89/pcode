@@ -320,9 +320,34 @@ struct LiveHeadingView: View {
 }
 
 extension CALayer {
+    static let rowArrivalKey = "pcode.row.arrival"
+
+    /// Bring in a one-line row that just started. With Reduce Motion it only fades.
+    func playRowArrival(reduceMotion: Bool) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.scaled(Motion.rowArrivalFadeDuration)
+        fade.timingFunction = Motion.easeOut
+        let arrival = CAAnimationGroup()
+        arrival.animations = [fade]
+        if !reduceMotion {
+            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = Motion.rowArrivalRise
+            rise.toValue = 0
+            rise.duration = Motion.scaled(Motion.rowArrivalDuration)
+            rise.timingFunction = Motion.easeOutCubic
+            arrival.animations?.append(rise)
+        }
+        arrival.duration = Motion.scaled(Motion.rowArrivalDuration)
+        // Set, so that a view taking the row over (`replaceItem`) can go on from here.
+        arrival.beginTime = convertTime(CACurrentMediaTime(), from: nil)
+        add(arrival, forKey: Self.rowArrivalKey)
+    }
+
     /// Slide a transcript row, or the heading over one, to its new place from `shift` points
     /// away. Shifts of `limit` or more jump.
-    func glideRow(from shift: CGFloat, limit: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    func glideRow(from shift: CGFloat, limit: CGFloat, _ motion: Motion.Glide) {
         guard abs(shift) > 1, abs(shift) < limit else {
             // A row that now stays put must not keep sliding toward a stale target.
             return removeAnimation(forKey: "pcode.row.shift")
@@ -330,19 +355,19 @@ extension CALayer {
         let glide = CABasicAnimation(keyPath: "transform.translation.y")
         glide.fromValue = shift
         glide.toValue = 0
-        glide.duration = duration
-        glide.timingFunction = timing
+        glide.duration = motion.duration
+        glide.timingFunction = motion.timing
         add(glide, forKey: "pcode.row.shift")
     }
 
     /// Slide a row that stepped in or out as the live heading over it came or went.
-    func stepRow(from shift: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    func stepRow(from shift: CGFloat, _ motion: Motion.Glide) {
         guard abs(shift) == TranscriptItem.depthIndent else { return }
         let step = CABasicAnimation(keyPath: "transform.translation.x")
         step.fromValue = shift
         step.toValue = 0
-        step.duration = duration
-        step.timingFunction = timing
+        step.duration = motion.duration
+        step.timingFunction = motion.timing
         add(step, forKey: "pcode.row.step")
     }
 }

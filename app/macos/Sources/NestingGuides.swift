@@ -109,7 +109,14 @@ enum NestingGuides {
 final class NestingGuideLayer: CALayer {
     /// The lines on screen at some moment, for a later one to move from.
     struct Drawn {
-        fileprivate let lines: [String: (top: CGFloat, path: CGPath)]
+        fileprivate struct Line {
+            let x: CGFloat
+            let top: CGFloat
+            let path: CGPath
+            let color: CGColor?
+        }
+
+        fileprivate let lines: [String: Line]
     }
 
     private(set) var guides: [NestingGuides.Guide] = []
@@ -150,37 +157,53 @@ final class NestingGuideLayer: CALayer {
     }
 
     private func addLine(id: String) -> CAShapeLayer {
-        let line = CAShapeLayer()
-        line.fillColor = nil
-        line.lineWidth = NestingGuides.lineWidth
-        line.lineCap = .round
-        line.lineJoin = .round
+        let line = Self.makeLine()
         addSublayer(line)
         lines[id] = line
         return line
     }
 
+    private static func makeLine() -> CAShapeLayer {
+        let line = CAShapeLayer()
+        line.fillColor = nil
+        line.lineWidth = NestingGuides.lineWidth
+        line.lineCap = .round
+        line.lineJoin = .round
+        return line
+    }
+
     var drawn: Drawn {
-        var drawn: [String: (top: CGFloat, path: CGPath)] = [:]
+        var drawn: [String: Drawn.Line] = [:]
         for guide in guides {
             guard let line = lines[guide.id], let path = line.path else { continue }
             // Partway through a glide the screen lags the model. Before its first frame there
             // is nothing on screen to go by.
             let gliding = line.animation(forKey: Self.glideKey) == nil ? nil : line.presentation()?.path
-            drawn[guide.id] = (guide.top, gliding.flatMap { $0.isEmpty ? nil : $0 } ?? path)
+            drawn[guide.id] = .init(
+                x: guide.x, top: guide.top, path: gliding.flatMap { $0.isEmpty ? nil : $0 } ?? path,
+                color: line.strokeColor)
         }
         return Drawn(lines: drawn)
     }
 
     /// Move from the lines `start`, in step with the rows' own glide (`glideRow`) when they
     /// slide from `shift` points away. With none, the rows stay put on screen and each line only
-    /// grows or shrinks from its parent. New lines fade in.
-    func glide(
-        from start: Drawn, shift: CGFloat?, limit: CGFloat, duration: CFTimeInterval, timing: CAMediaTimingFunction
-    ) {
+    /// grows or shrinks from its parent. New lines fade in, and lines with no rows left fade out.
+    ///
+    /// The live heading's row is replaced by a group when its first call folds. The guide hangs
+    /// from the same spot, so it is the same line to the reader and goes on from where it was.
+    func glide(from start: Drawn, shift: CGFloat?, limit: CGFloat, _ motion: Motion.Glide) {
+        var gone = start.lines.filter { lines[$0.key] == nil }
+        let (duration, timing) = (motion.duration, motion.timing)
         for guide in guides {
             guard let line = lines[guide.id] else { continue }
-            guard let before = start.lines[guide.id] else {
+            let before = start.lines[guide.id] ?? {
+                let same = gone.first {
+                    abs($0.value.x - guide.x) < 0.5 && abs($0.value.top + (shift ?? 0) - guide.top) < 1
+                }
+                return same.flatMap { gone.removeValue(forKey: $0.key) }
+            }()
+            guard let before else {
                 line.animate("opacity", from: 0, to: 1, duration: duration, timing: timing, key: "pcode.guide.fade")
                 continue
             }
@@ -191,6 +214,23 @@ final class NestingGuideLayer: CALayer {
             else { continue }
             line.animate("path", from: from, to: line.path, duration: duration, timing: timing, key: Self.glideKey)
         }
+        for line in gone.values where abs(shift ?? 0) < limit { fadeOut(line, shift: shift ?? 0, motion) }
+    }
+
+    /// Draw a line that is no longer in `lines` once more, going.
+    private func fadeOut(_ line: Drawn.Line, shift: CGFloat, _ motion: Motion.Glide) {
+        var offset = CGAffineTransform(translationX: 0, y: shift)
+        let ghost = Self.makeLine()
+        ghost.strokeColor = line.color
+        ghost.contentsScale = contentsScale
+        ghost.path = line.path.copy(using: &offset)
+        ghost.opacity = 0
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ghost.removeFromSuperlayer() }
+        addSublayer(ghost)
+        ghost.animate(
+            "opacity", from: 1, to: 0, duration: motion.fadeDuration, timing: Motion.easeOut, key: "pcode.guide.fade")
+        CATransaction.commit()
     }
 
     static let glideKey = "pcode.guide.glide"
