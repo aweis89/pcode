@@ -298,6 +298,13 @@ struct WorkspaceView: View {
     @ObservedObject private var quickKeys = QuickKeysStore.shared
     @ObservedObject private var memory = MemoryCenter.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
+    @AppStorage(NotificationSettings.positionKey) private var notificationPosition = NotificationSettings.Position.topRight
+
+    @ViewBuilder private var notifications: some View {
+        if WorkspaceController.existing?.workspace === workspace {
+            InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher, position: notificationPosition)
+        }
+    }
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
     /// Where the content card starts, for the title bar above it.
@@ -422,9 +429,8 @@ struct WorkspaceView: View {
                                         conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
-                                if WorkspaceController.existing?.workspace === workspace {
-                                    InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher)
-                                        .padding(.trailing, ChromeStyle.panelOuterInset)
+                                if notificationPosition != .topRight {
+                                    notifications.padding(.trailing, ChromeStyle.panelOuterInset)
                                 }
                             }
                             .modifier(SlidingLeadingEdge(inset: detailLeadingInset))
@@ -584,6 +590,8 @@ struct WorkspaceView: View {
                     .zIndex(30)
             }
         }
+        // Cover the title bar before covering prose. Other corners stay inside the detail pane.
+        .overlay { if notificationPosition == .topRight { notifications } }
         .overlay { QuickClickOverlay(workspace: workspace) }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.

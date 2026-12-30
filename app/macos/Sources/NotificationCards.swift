@@ -3,7 +3,12 @@ import SwiftUI
 struct InAppNotificationOverlay: View {
     @ObservedObject var watcher: NotificationWatcher
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @AppStorage(NotificationSettings.positionKey) private var position = NotificationSettings.Position.topRight
+    let position: NotificationSettings.Position
+    private var insets: EdgeInsets {
+        position == .topRight
+            ? EdgeInsets(top: 4, leading: 14, bottom: 12, trailing: 4)
+            : EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+    }
     @State private var hovering = false
     @State private var editing: Set<String> = []
     @State private var paused: Set<String> = []
@@ -50,12 +55,12 @@ struct InAppNotificationOverlay: View {
                             }
                             if !bottom { overflow }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .padding(insets)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(width: min(418, proxy.size.width), height: min(height, proxy.size.height))
+                    .frame(width: min(390 + insets.leading + insets.trailing, proxy.size.width),
+                           height: min(height, proxy.size.height))
                     .contentShape(Rectangle())
                     .onHover { hovering = $0 }
                     .onChange(of: height) {
