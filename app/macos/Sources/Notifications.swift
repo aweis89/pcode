@@ -977,21 +977,27 @@ struct SessionAttentionBanner: View {
                     .fill(attention.tintColor)
                     .frame(width: 7, height: 7)
                     .padding(.top, 5.5)
-                    .accessibilityLabel(attention.label)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     let status = Text(verbatim: attention.label)
                         .fontWeight(.semibold)
                         .foregroundStyle(attention.tintColor)
-                    let dot = Text(" · ")
-                        .foregroundStyle(Color.secondary.opacity(0.6))
-                    let body = Text(verbatim: headline)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.primary)
-                    Text("\(status)\(dot)\(body)")
-                        .font(.system(size: 13))
-                        .lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Group {
+                        if !headline.isEmpty {
+                            let dot = Text(" · ")
+                                .foregroundStyle(Color.secondary.opacity(0.6))
+                            let body = Text(verbatim: headline)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                            Text("\(status)\(dot)\(body)")
+                        } else {
+                            status
+                        }
+                    }
+                    .font(.system(size: 13))
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
                     if !attention.question.isEmpty && attention.question != attention.message {
                         Text(attention.message)
                             .font(.system(size: 12))
@@ -1035,6 +1041,7 @@ struct SessionAttentionBanner: View {
                 .fill(attention.tintColor.opacity(isDark ? 0.24 : 0.18))
                 .frame(height: 1)
         }
+        .environment(\.colorScheme, isDark ? .dark : .light)
     }
 }
 
@@ -1101,7 +1108,7 @@ private struct OptionChipWrap: View {
     var body: some View {
         ChipFlowLayout(spacing: 6) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                BannerOptionChip(option: option, tint: tint, isDark: isDark) {
+                ActionOptionChip(label: option, tint: tint, isDark: isDark) {
                     onSelect(option)
                 }
             }
@@ -1109,37 +1116,52 @@ private struct OptionChipWrap: View {
     }
 }
 
-private struct BannerOptionChip: View {
-    let option: String
+/// Shared 8pt rounded option chip used by notification cards and session attention banners,
+/// with pressed feedback and disabled-state gating.
+struct ActionOptionChip: View {
+    let label: String
     let tint: Color
     let isDark: Bool
     let action: () -> Void
     @State private var hovering = false
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
-            Text(verbatim: option)
+            Text(verbatim: label)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4.5)
-                .background(
-                    tint.opacity(hovering ? (isDark ? 0.24 : 0.16) : (isDark ? 0.14 : 0.09)),
-                    in: shape
-                )
-                .overlay(
-                    shape.strokeBorder(
-                        tint.opacity(hovering ? (isDark ? 0.42 : 0.34) : (isDark ? 0.26 : 0.20)),
-                        lineWidth: 1
-                    )
-                )
-                .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .help("Reply with \"\(option)\"")
+        .buttonStyle(ActionOptionChipStyle(tint: tint, isDark: isDark, hovering: hovering && isEnabled))
+        .help("Reply with “\(label)”")
         .onHover { hovering = $0 }
+    }
+}
+
+private struct ActionOptionChipStyle: ButtonStyle {
+    let tint: Color
+    let isDark: Bool
+    let hovering: Bool
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = hovering || configuration.isPressed
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                tint.opacity(active ? (isDark ? 0.24 : 0.16) : (isDark ? 0.14 : 0.09)),
+                in: shape
+            )
+            .overlay(
+                shape.strokeBorder(
+                    tint.opacity(active ? (isDark ? 0.42 : 0.34) : (isDark ? 0.26 : 0.20)),
+                    lineWidth: 1
+                )
+            )
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .contentShape(shape)
     }
 }

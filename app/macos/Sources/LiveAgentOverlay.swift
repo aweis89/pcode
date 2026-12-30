@@ -319,53 +319,53 @@ struct LiveAgentCaption: View {
 /// Over a conversation whose agent waits in a browser that isn't on screen.
 struct LiveHandoverBanner: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var inspector: InspectorState
     let reason: String
     let show: () -> Void
 
+    private var isDark: Bool { !NSColor(surfaceColors.background).isLightColor }
+
     var body: some View {
         if !(inspector.isOpen && inspector.activeTab == .live) {
-            HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .fill(Color.pcodeAttention)
                     .frame(width: 7, height: 7)
+                    .padding(.top, 5.5)
                     .accessibilityHidden(true)
                 let label = Text("Your turn in the browser")
                     .fontWeight(.semibold)
                     .foregroundStyle(Color.pcodeAttention)
-                let dot = Text(" · ")
-                    .foregroundStyle(Color.secondary.opacity(0.6))
-                let detail = Text(verbatim: reason)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.primary)
-                Text("\(label)\(dot)\(detail)")
-                    .font(.system(size: 13))
-                    .lineLimit(3)
-                Spacer(minLength: 8)
-                Button(action: show) {
-                    Text("Show Browser")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.pcodeOnAccent)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Color.pcodeAttention, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Group {
+                    if !reason.isEmpty {
+                        let dot = Text(" · ")
+                            .foregroundStyle(Color.secondary.opacity(0.6))
+                        let detail = Text(verbatim: reason)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                        Text("\(label)\(dot)\(detail)")
+                    } else {
+                        label
+                    }
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
+                .font(.system(size: 13))
+                .lineSpacing(1.5)
+                .lineLimit(3)
+                Spacer(minLength: 8)
+                NoticeActionButton(title: "Show Browser", prominent: true, tint: .pcodeAttention, action: show)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(
                 surfaceColors.background
-                    .overlay(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.085 : 0.05))
+                    .overlay(Color.pcodeAttention.opacity(isDark ? 0.085 : 0.05))
             )
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color.pcodeAttention.opacity(colorScheme == .dark ? 0.24 : 0.18))
+                    .fill(Color.pcodeAttention.opacity(isDark ? 0.24 : 0.18))
                     .frame(height: 1)
             }
+            .environment(\.colorScheme, isDark ? .dark : .light)
         }
     }
 }

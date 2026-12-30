@@ -3,13 +3,14 @@ import SwiftUI
 struct InAppNotificationOverlay: View {
     @ObservedObject var watcher: NotificationWatcher
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(NotificationSettings.positionKey) private var position = NotificationSettings.Position.topRight
     @State private var hovering = false
     @State private var editing: Set<String> = []
     @State private var paused: Set<String> = []
     @State private var height: CGFloat = 1
 
+    private var surfaceIsDark: Bool { !NSColor(surfaceColors.background).isLightColor }
+    private var surfaceColorScheme: ColorScheme { surfaceIsDark ? .dark : .light }
     private var bottom: Bool { position == .bottomLeft || position == .bottomRight }
     private var alignment: Alignment {
         switch position {
@@ -49,11 +50,12 @@ struct InAppNotificationOverlay: View {
                             }
                             if !bottom { overflow }
                         }
-                        .padding(10)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(width: min(410, proxy.size.width), height: min(height, proxy.size.height))
+                    .frame(width: min(418, proxy.size.width), height: min(height, proxy.size.height))
                     .contentShape(Rectangle())
                     .onHover { hovering = $0 }
                     .onChange(of: height) {
@@ -64,7 +66,8 @@ struct InAppNotificationOverlay: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                 }
             }
-            .padding(6)
+            .padding(4)
+            .environment(\.colorScheme, surfaceColorScheme)
             .onChange(of: pausedIDs) { _, ids in
                 for id in paused.symmetricDifference(ids) {
                     watcher.setToastHovered(id: id, hovered: ids.contains(id))
@@ -91,9 +94,9 @@ struct InAppNotificationOverlay: View {
         return ForEach((0..<backCount).reversed(), id: \.self) { index in
             shape
                 .fill(surfaceColors.background)
-                .overlay(shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.06 : 0.035)))
+                .overlay(shape.fill(Color.accentColor.opacity(surfaceIsDark ? 0.06 : 0.035)))
                 .frame(height: 36)
-                .overlay(shape.strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 1))
+                .overlay(shape.strokeBorder(Color.accentColor.opacity(surfaceIsDark ? 0.22 : 0.16), lineWidth: 1))
                 .padding(.horizontal, CGFloat(index + 1) * 10)
                 .offset(y: CGFloat(index + 1) * (bottom ? -7 : 7))
         }
@@ -102,22 +105,25 @@ struct InAppNotificationOverlay: View {
     @ViewBuilder private var overflow: some View {
         let extra = watcher.activeToasts.count - 3
         if extra > 0 {
-            Button("+\(extra) more") {
+            Button {
                 if let workspace = WorkspaceController.existing?.workspace {
                     watcher.setHistoryPresented(true, by: workspace)
                 }
+            } label: {
+                Text("+\(extra) more")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(surfaceColors.background)
+                            .overlay(Capsule().fill(Color.accentColor.opacity(surfaceIsDark ? 0.08 : 0.045)))
+                    )
+                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(surfaceIsDark ? 0.22 : 0.16), lineWidth: 1))
+                    .contentShape(Capsule())
             }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(surfaceColors.background)
-                        .overlay(Capsule().fill(Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.045)))
-                )
-                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 1))
-                .help("Open notification history")
+            .buttonStyle(.plain)
+            .help("Open notification history")
         }
     }
 }
@@ -138,24 +144,28 @@ private struct NotificationCard: View {
     @FocusState private var focused: Bool
 
     private var resolved: Bool { watcher.resolvedIDs.contains(event.id) }
+    private var isReplying: Bool { watcher.replyingIDs.contains(event.id) }
     // Projection-only rows have no notification to mark read or cancel a reminder for.
     private var liveOnly: Bool { event.id.hasPrefix("live:") }
     private var muted: Bool { watcher.mutedSessions.contains(event.sessionID) }
+    private var isUnread: Bool { !toast && !liveOnly && !watcher.readIDs.contains(event.id) }
     private var source: String {
         let label = watcher.sessionLabel?(event.sessionID)
         return event.cardSource(project: label?.project, sessionTitle: label?.title)
+    }
+    private var isDark: Bool {
+        toast ? !NSColor(surfaceColors.background).isLightColor : (colorScheme == .dark)
     }
     private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     private var cardTint: Color {
         switch event.kind {
         case "blocked", "failed": return .pcodeError
         case "completed": return .pcodeSuccess
-        case "incomplete": return event.tintColor
-        case SessionAttention.handover, "approval": return .pcodeAttention
-        default: return .accentColor
+        case "question", "info": return .accentColor
+        default: return event.tintColor
         }
     }
-    private var hairline: Color { cardTint.opacity(colorScheme == .dark ? 0.18 : 0.14) }
+    private var hairline: Color { cardTint.opacity(isDark ? 0.18 : 0.14) }
     private var canSnooze: Bool {
         !resolved && !liveOnly && event.kind != "completed" && event.kind != "info"
     }
@@ -217,42 +227,54 @@ private struct NotificationCard: View {
                             drafting = answers.contains { !$0.isEmpty }
                         }
                 } else if event.isPersistentAttention, event.kind != SessionAttention.handover {  // Answered in the browser.
-                    replyControls.disabled(watcher.replyingIDs.contains(event.id))
+                    replyControls
+                        .disabled(isReplying)
+                        .opacity(isReplying ? 0.55 : 1)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 8)
 
-            Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)).frame(height: 1)
+            Rectangle().fill(Color.primary.opacity(isDark ? 0.08 : 0.06)).frame(height: 1)
                 .padding(.horizontal, 14)
 
             actions
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
         }
         .font(.system(size: 12))
-        .background(
-            cardShape
-                .fill(surfaceColors.background)
-                .overlay(cardShape.fill(cardTint.opacity(colorScheme == .dark ? 0.075 : 0.04)))
-        )
+        .background(cardBackground)
         .clipShape(cardShape)
         .overlay(
             cardShape.strokeBorder(
-                cardTint.opacity(colorScheme == .dark ? 0.28 : 0.20),
+                cardTint.opacity(isDark ? 0.28 : 0.20),
                 lineWidth: 1
             )
         )
         .shadow(
-            color: .black.opacity(toast ? (colorScheme == .dark ? 0.30 : 0.09) : 0),
-            radius: toast ? 12 : 0,
+            color: .black.opacity(toast ? (isDark ? 0.28 : 0.09) : 0),
+            radius: toast ? 8 : 0,
             x: 0,
-            y: toast ? 4 : 0
+            y: toast ? 3 : 0
         )
+        .environment(\.colorScheme, isDark ? .dark : .light)
         .onHover { hovering = $0 }
         .onChange(of: !resolved && (focused || drafting || typing || !answer.isEmpty)) { _, active in editingChanged(active) }
         .onDisappear { editingChanged(false) }
+    }
+
+    @ViewBuilder
+    private var cardBackground: some View {
+        if toast {
+            cardShape
+                .fill(surfaceColors.background)
+                .overlay(cardShape.fill(cardTint.opacity(isDark ? 0.075 : 0.04)))
+        } else {
+            cardShape
+                .fill(Color.primary.opacity(isDark ? 0.045 : 0.025))
+                .overlay(cardShape.fill(cardTint.opacity(isDark ? 0.075 : 0.04)))
+        }
     }
 
     private var header: some View {
@@ -260,13 +282,7 @@ private struct NotificationCard: View {
             Circle()
                 .fill(cardTint)
                 .frame(width: 7, height: 7)
-                .accessibilityLabel(event.label)
-            if !toast && !liveOnly && !watcher.readIDs.contains(event.id) {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 5, height: 5)
-                    .accessibilityLabel("Unread")
-            }
+                .accessibilityHidden(true)
             Group {
                 if !source.isEmpty {
                     let status = Text(verbatim: event.label)
@@ -288,6 +304,18 @@ private struct NotificationCard: View {
             .truncationMode(.middle)
             .help(source)
             Spacer(minLength: 4)
+            if isUnread {
+                Text("New")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Color.accentColor.opacity(isDark ? 0.20 : 0.12),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .accessibilityLabel("Unread")
+            }
             if let date = TimeFormat.parseISO8601(event.createdAt) {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     Text(TimeFormat.relative(date, now: context.date) ?? "now")
@@ -317,13 +345,13 @@ private struct NotificationCard: View {
     }
 
     private var replyControls: some View {
-        let canSend = !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !isReplying && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let inputShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             if !event.options.isEmpty {
                 ChipFlowLayout(spacing: 6) {
                     ForEach(Array(event.options.enumerated()), id: \.offset) { _, option in
-                        NotificationOptionChip(label: option, tint: cardTint) { send(option) }
+                        ActionOptionChip(label: option, tint: cardTint, isDark: isDark) { send(option) }
                     }
                 }
             }
@@ -339,7 +367,7 @@ private struct NotificationCard: View {
                         .foregroundStyle(canSend ? Color.pcodeOnAccent : Color.secondary.opacity(0.6))
                         .frame(width: 22, height: 22)
                         .background(
-                            canSend ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06),
+                            canSend ? Color.accentColor : Color.primary.opacity(isDark ? 0.08 : 0.06),
                             in: Circle()
                         )
                 }
@@ -352,17 +380,19 @@ private struct NotificationCard: View {
             .padding(.trailing, 5)
             .padding(.vertical, 5)
             .background(
-                Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03),
+                Color.primary.opacity(isDark ? 0.045 : 0.03),
                 in: inputShape
             )
             .overlay(
                 inputShape.strokeBorder(
                     (focused || canSend)
                         ? Color.accentColor.opacity(0.5)
-                        : cardTint.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                        : cardTint.opacity(isDark ? 0.22 : 0.16),
                     lineWidth: 1
                 )
             )
+            .contentShape(inputShape)
+            .onTapGesture { if !isReplying { focused = true } }
             if failed {
                 Text("Couldn’t send. Try again or open the session.")
                     .font(.system(size: 11.5))
@@ -385,13 +415,13 @@ private struct NotificationCard: View {
 
     private var actions: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
+            HStack(spacing: 4) {
                 NotificationQuietAction("Peek") { watcher.peek(event) }
                 NotificationQuietAction("Open") { watcher.open(event) }
                 Spacer(minLength: 8)
                 secondaryActions
             }
-            ChipFlowLayout(spacing: 10) {
+            ChipFlowLayout(spacing: 6) {
                 NotificationQuietAction("Peek") { watcher.peek(event) }
                 NotificationQuietAction("Open") { watcher.open(event) }
                 secondaryActions
@@ -412,6 +442,8 @@ private struct NotificationCard: View {
                 Text("Snooze")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -422,7 +454,7 @@ private struct NotificationCard: View {
                 Image(systemName: muted ? "bell.slash.fill" : "bell")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -434,41 +466,6 @@ private struct NotificationCard: View {
 
     private var muteLabel: String {
         "\(muted ? "Unmute" : "Mute") nonessential notifications for this session"
-    }
-}
-
-private struct NotificationOptionChip: View {
-    let label: String
-    let tint: Color
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
-
-    var body: some View {
-        Button(action: action) {
-            Text(verbatim: label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    tint.opacity(hovering ? (colorScheme == .dark ? 0.24 : 0.16) : (colorScheme == .dark ? 0.14 : 0.09)),
-                    in: shape
-                )
-                .overlay(
-                    shape.strokeBorder(
-                        tint.opacity(hovering ? (colorScheme == .dark ? 0.42 : 0.34) : (colorScheme == .dark ? 0.26 : 0.20)),
-                        lineWidth: 1
-                    )
-                )
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .help("Reply with “\(label)”")
-        .onHover { hovering = $0 }
     }
 }
 
@@ -486,7 +483,8 @@ private struct NotificationQuietAction: View {
         Button(action: action) {
             Text(verbatim: title)
                 .foregroundStyle(hovering ? Color.primary : Color.secondary)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -615,7 +613,6 @@ struct NotificationBell: View {
 }
 
 private struct InboxWorkCard: View {
-    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.colorScheme) private var colorScheme
     let item: ReviewItem
     let open: () -> Void
@@ -644,7 +641,7 @@ private struct InboxWorkCard: View {
         .padding(14)
         .background(
             cardShape
-                .fill(surfaceColors.background)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.025))
                 .overlay(cardShape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.06 : 0.035)))
         )
         .clipShape(cardShape)

@@ -36,13 +36,8 @@ struct ComposerNotice: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if !actions.isEmpty {
                     ChipFlowLayout(spacing: 6) {
-                        ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
-                            NoticeActionButton(
-                                title: action.0,
-                                prominent: index == 0 && actions.count > 1,
-                                tint: isError ? tint : Color.accentColor,
-                                action: action.1
-                            )
+                        ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
+                            NoticeActionButton(title: action.0, action: action.1)
                         }
                     }
                 }
@@ -61,8 +56,9 @@ struct ComposerNotice: View {
     }
 }
 
-/// Clean rounded action button shared by inline composer notices and approval cards, matching
-/// the question card's 8pt geometry and staying crisp even in inactive windows.
+/// Clean rounded action button shared by inline composer notices, handover banners, and
+/// approval cards, matching the question card's 8pt geometry and staying crisp even in
+/// inactive windows.
 struct NoticeActionButton: View {
     let title: String
     var prominent = false
@@ -70,34 +66,53 @@ struct NoticeActionButton: View {
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
             Text(verbatim: title)
                 .font(.system(size: 12, weight: prominent ? .semibold : .medium))
                 .foregroundStyle(prominent ? Color.pcodeOnAccent : Color.primary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .background(fill, in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        prominent ? Color.clear : Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.12),
-                        lineWidth: 1
-                    )
-                )
-                .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NoticeActionButtonStyle(
+            prominent: prominent,
+            tint: tint,
+            hovering: hovering && isEnabled,
+            isDark: colorScheme == .dark
+        ))
         .fixedSize()
         .onHover { hovering = $0 }
     }
+}
 
-    private var fill: Color {
-        if prominent {
-            return tint.opacity(hovering ? 0.88 : 1)
-        }
-        return Color.primary.opacity(hovering ? (colorScheme == .dark ? 0.11 : 0.08) : (colorScheme == .dark ? 0.06 : 0.04))
+private struct NoticeActionButtonStyle: ButtonStyle {
+    let prominent: Bool
+    let tint: Color
+    let hovering: Bool
+    let isDark: Bool
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = hovering || configuration.isPressed
+        configuration.label
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background {
+                if prominent {
+                    shape.fill(tint)
+                        .overlay(shape.fill((isDark ? Color.white : Color.black).opacity(active ? 0.10 : 0)))
+                } else {
+                    shape.fill(Color.primary.opacity(active ? (isDark ? 0.11 : 0.08) : (isDark ? 0.06 : 0.04)))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    prominent ? Color.clear : Color.primary.opacity(isDark ? 0.14 : 0.12),
+                    lineWidth: 1
+                )
+            )
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .contentShape(shape)
     }
 }
