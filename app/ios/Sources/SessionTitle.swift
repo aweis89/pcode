@@ -100,7 +100,7 @@ struct SessionTitle: View {
                                 Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
                             } else if gateway.question(for: session) != nil {
                                 Label("Question", systemImage: "questionmark.circle.fill").foregroundStyle(Color.accentColor)
-                            } else {
+                            } else if !gateway.isQuestionSettled(row) {
                                 Label("Needs You", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
                             }
                         }

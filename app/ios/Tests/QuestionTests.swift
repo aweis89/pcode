@@ -27,10 +27,20 @@ struct QuestionTests {
         multiSelect: true
     )
 
+    private static let freeTextQuestion = AskedQuestion(
+        "What should the branch be named?",
+        header: "Branch",
+        options: []
+    )
+
     @Test func decodesHelloSessionsAndQuestionMessages() throws {
         #expect(
             try Self.decode(#"{"type": "hello", "version": 2, "questions": true}"#)
                 == .hello(version: 2, questions: true)
+        )
+        #expect(
+            try Self.decode(#"{"type": "hello", "version": 2}"#)
+                == .hello(version: 2, questions: false)
         )
 
         let questionJSON = #"""
@@ -82,6 +92,10 @@ struct QuestionTests {
                 "id": "q-123", "context": "", "created_at": "",
                 "questions": [{"question": "Which store?", "header": "Store", "options": [{"label": "SQLite"}]}]
               }
+            },
+            {
+              "id": "s2", "title": "Legacy", "project": "pcode", "model": "opus",
+              "state": "idle", "unseen": false, "updated": 90, "group": "read"
             }
           ]
         }
@@ -90,8 +104,9 @@ struct QuestionTests {
             Issue.record("Expected .sessions message")
             return
         }
-        #expect(sessions.first?.question?.id == "q-123")
-        #expect(sessions.first?.question?.summaryHeader == "Store")
+        #expect(sessions[0].question?.id == "q-123")
+        #expect(sessions[0].question?.summaryHeader == "Store")
+        #expect(sessions[1].question == nil)
     }
 
     @Test @MainActor func singleSelectDraftFormatsAndSubmitsImmediately() {
@@ -102,6 +117,32 @@ struct QuestionTests {
         draft.pick(0, immediate: true) { submitted.append($0) }
         #expect(draft.hasSubmitted)
         #expect(submitted == ["[Store] Which store should the cache use?\n→ ✓ SQLite"])
+    }
+
+    @Test @MainActor func delayedSingleSelectPickCanBeCancelledBeforeSubmit() async {
+        let pending = PendingQuestion(id: "q-delay", questions: [Self.storeQuestion])
+        let draft = MobileQuestionDraft(pending)
+        var submitted: [String] = []
+
+        draft.pick(0, immediate: false) { submitted.append($0) }
+        #expect(draft.isAdvancing)
+        draft.cancelAdvance()
+        #expect(!draft.isAdvancing)
+        try? await Task.sleep(for: .milliseconds(220))
+        #expect(submitted.isEmpty)
+        #expect(!draft.hasSubmitted)
+    }
+
+    @Test @MainActor func freeTextOnlyQuestionSubmitsTypedProse() {
+        let pending = PendingQuestion(id: "q-free", questions: [Self.freeTextQuestion])
+        let draft = MobileQuestionDraft(pending)
+        var submitted: [String] = []
+
+        #expect(draft.buttonTitle == "Skip")
+        draft.type("feat/ios-questions")
+        #expect(draft.buttonTitle == "Send")
+        draft.pressButton { submitted.append($0) }
+        #expect(submitted == ["[Branch] What should the branch be named?\n→ feat/ios-questions"])
     }
 
     @Test @MainActor func multiStepDraftHandlesMultiSelectTypingRevisitAndSkip() {
@@ -115,20 +156,17 @@ struct QuestionTests {
         #expect(draft.step == 0)
         #expect(draft.buttonTitle == "Skip")
 
-        // Pick first step -> advances to step 1 without submitting yet.
         draft.pick(1, immediate: true) { submitted.append($0) }
         #expect(draft.step == 1)
         #expect(submitted.isEmpty)
         #expect(draft.answeredCount == 1)
 
-        // Multi-select allows toggling multiple options + custom prose.
         draft.pick(0, immediate: true) { submitted.append($0) }
         draft.pick(2, immediate: true) { submitted.append($0) }
         draft.type("also smoke test")
         #expect(draft.step == 1)
         #expect(draft.buttonTitle == "Send")
 
-        // Revisit step 0 and replace pick with custom text.
         draft.show(0)
         draft.type("DuckDB")
         #expect(draft.answer.picked.isEmpty)
@@ -152,28 +190,37 @@ struct QuestionTests {
         #expect(submitted == ["[Store] Which store should the cache use?\n→ \(AnsweredQuestion.skippedText)"])
     }
 
-    @Test @MainActor func gatewayTracksOptimisticAnswerDismissAndDraftMigration() {
+    @Test @MainActor func gatewayAnswerDismissSendDraftHostMigrationAndForget() {
         let gateway = Gateway(defaults: UserDefaults(suiteName: "QuestionTests-\(UUID())")!)
         gateway.receive(.hello(version: Gateway.version, questions: true))
         #expect(gateway.hasQuestions)
 
         let pending = PendingQuestion(id: "q-live", questions: [Self.storeQuestion, Self.checksQuestion])
+        // Start with host-only ID before the session gets its saved ID, then migrate host -> session.
+        let initial = Session(
+            id: "h1", title: "Cache", project: "pcode", model: "opus",
+            state: "waiting", unseen: false, updated: 99, host: "h1",
+            group: "needs", question: pending
+        )
+        gateway.receive(.sessions([initial]))
+        let migratedDraft = gateway.questionDraft(for: pending, in: "h1")
+        migratedDraft.pick(0, immediate: true) { _ in }
+        #expect(migratedDraft.step == 1)
+
         let listed = Session(
             id: "s1", title: "Cache", project: "pcode", model: "opus",
             state: "waiting", unseen: false, updated: 100, host: "h1",
             group: "needs", question: pending
         )
         gateway.receive(.sessions([listed]))
-
-        // Before transcript question sync arrives, falls back to the listed session's question.
+        #expect(gateway.questionDraft(for: pending, in: "s1") === migratedDraft)
         #expect(gateway.question(for: "s1")?.id == "q-live")
         #expect(gateway.sessionQuestion(listed)?.id == "q-live")
+        #expect(!gateway.isQuestionSettled(listed))
 
-        // Draft preserves partial answers and migrates across host->session ID.
-        let draft = gateway.questionDraft(for: pending, in: "s1")
-        draft.pick(0, immediate: true) { _ in }
-        #expect(gateway.questionDraft(for: pending, in: "s1") === draft)
-        #expect(draft.step == 1)
+        // Folding helper folds active draft.
+        gateway.foldQuestion(in: "s1")
+        #expect(migratedDraft.folded)
 
         // Answering preserves an unrelated composer draft and hides the question optimistically.
         gateway.drafts["s1"] = "Keep my draft"
@@ -181,25 +228,68 @@ struct QuestionTests {
         #expect(gateway.drafts["s1"] == "Keep my draft")
         #expect(gateway.question(for: "s1") == nil)
         #expect(gateway.sessionQuestion(listed) == nil)
+        #expect(gateway.isQuestionSettled(listed))
+        #expect(gateway.outgoing(to: "s1").count == 1)
+
+        // Duplicate answer for the same question ID is ignored.
+        gateway.answerQuestion("duplicate", questionID: "q-live", in: "s1")
         #expect(gateway.outgoing(to: "s1").count == 1)
 
         // Even if a stale sessions poll still includes q-live, it stays hidden.
         gateway.receive(.sessions([listed]))
         #expect(gateway.question(for: "s1") == nil)
 
-        // Once the server clears q-live and sends a new question, the new one shows cleanly.
-        let next = PendingQuestion(id: "q-next", questions: [Self.storeQuestion])
-        let updated = Session(
+        // sendDraft also settles an open question.
+        let second = PendingQuestion(id: "q-send", questions: [Self.storeQuestion])
+        let listed2 = Session(
             id: "s1", title: "Cache", project: "pcode", model: "opus",
             state: "waiting", unseen: false, updated: 101, host: "h1",
-            group: "needs", question: next
+            group: "needs", question: second
         )
-        gateway.receive(.sessions([updated]))
-        #expect(gateway.question(for: "s1")?.id == "q-next")
+        gateway.receive(.sessions([listed2]))
+        #expect(gateway.question(for: "s1")?.id == "q-send")
+        gateway.drafts["s1"] = "My normal reply"
+        gateway.sendDraft(to: "s1")
+        #expect(gateway.question(for: "s1") == nil)
 
-        // Server pushing question: nil on the open transcript clears it immediately (answered on Mac).
+        // Server pushing question: nil on the open transcript clears the question and prunes its draft.
+        let third = PendingQuestion(id: "q-remote", questions: [Self.storeQuestion])
+        let listed3 = Session(
+            id: "s1", title: "Cache", project: "pcode", model: "opus",
+            state: "waiting", unseen: false, updated: 102, host: "h1",
+            group: "needs", question: third
+        )
+        gateway.receive(.sessions([listed3]))
         gateway.open("s1")
+        let draft3 = gateway.questionDraft(for: third, in: "s1")
         gateway.receive(.question(session: "s1", nil))
         #expect(gateway.question(for: "s1") == nil)
+        // Re-introducing the same question creates a fresh draft because the old one was pruned.
+        gateway.receive(.question(session: "s1", third))
+        #expect(gateway.questionDraft(for: third, in: "s1") !== draft3)
+
+        // Dismiss while connected hides optimistically.
+        gateway.dismissQuestion("q-remote", in: "s1")
+        #expect(gateway.question(for: "s1") == nil)
+
+        // forget() clears question capability and cached state cleanly.
+        gateway.forget()
+        #expect(!gateway.hasQuestions)
+        #expect(gateway.question(for: "s1") == nil)
+    }
+
+    @Test @MainActor func dismissOfflineDoesNotSilentlyHideQuestion() {
+        let gateway = Gateway(defaults: UserDefaults(suiteName: "QuestionTests-\(UUID())")!)
+        let pending = PendingQuestion(id: "q-off", questions: [Self.storeQuestion])
+        let listed = Session(
+            id: "s1", title: "Cache", project: "pcode", model: "opus",
+            state: "waiting", unseen: false, updated: 100, host: "",
+            group: "needs", question: pending
+        )
+        gateway.receive(.sessions([listed]))
+        // Disconnected: dismiss refuses instead of silently hiding out of sync with Mac.
+        gateway.dismissQuestion("q-off", in: "s1")
+        #expect(gateway.question(for: "s1")?.id == "q-off")
+        #expect(gateway.problems["s1"] != nil)
     }
 }

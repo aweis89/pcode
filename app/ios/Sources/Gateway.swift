@@ -119,8 +119,11 @@ final class Gateway {
     /// In-progress question answers, keyed by `"\(sessionKey)|\(questionID)"`, so partial
     /// multi-question answers survive folding or switching sessions.
     @ObservationIgnored private var questionDrafts: [String: MobileQuestionDraft] = [:]
-    /// Question IDs answered or dismissed on this phone, hiding them until the Mac clears them.
-    private var settledQuestions: Set<String> = []
+    /// Question IDs answered or dismissed on this phone, with when they were settled so a
+    /// stale 2s `sessions` poll captured before a live `.question` frame never resurfaces them.
+    private var settledQuestions: [String: ContinuousClock.Instant] = [:]
+    /// Dismiss requests currently in flight, so they are never pruned before the Mac replies.
+    private var pendingDismissals: Set<String> = []
     /// The view chosen on this device.
     var sidebarView: SidebarView {
         didSet { defaults.set(sidebarView.rawValue, forKey: Self.sidebarViewKey) }
@@ -360,8 +363,10 @@ final class Gateway {
         syncsPins = false
         syncsDone = false
         hasQuestions = false
+        for draft in questionDrafts.values { draft.cancelAdvance() }
         questionDrafts = [:]
-        settledQuestions = []
+        settledQuestions = [:]
+        pendingDismissals = []
         pendingUnread = [:]
         pendingPinned = [:]
         pendingDone = [:]
@@ -739,6 +744,12 @@ final class Gateway {
         return false
     }
 
+    private func questionKey(_ pending: PendingQuestion, in session: String) -> String {
+        let sessionKey = key(session)
+        let id = pending.id.isEmpty ? "question:\(sessionKey)" : pending.id
+        return "\(sessionKey)|\(id)"
+    }
+
     /// The active `ask_user` question waiting on `session`, if any and not already settled here.
     func question(for session: String) -> PendingQuestion? {
         let pending: PendingQuestion?
@@ -747,17 +758,25 @@ final class Gateway {
         } else {
             pending = sessions.first { $0.isNamed(session) }?.question
         }
-        guard let pending, !pending.questions.isEmpty, !settledQuestions.contains(pending.id) else {
-            return nil
-        }
+        guard let pending, !pending.questions.isEmpty else { return nil }
+        let settledKey = questionKey(pending, in: session)
+        guard settledQuestions[settledKey] == nil else { return nil }
         return pending
     }
 
     /// The open question on a listed session row, hiding ones already settled on this phone.
     func sessionQuestion(_ session: Session) -> PendingQuestion? {
-        guard let pending = session.question, !pending.questions.isEmpty,
-              !settledQuestions.contains(pending.id) else { return nil }
+        guard let pending = session.question, !pending.questions.isEmpty else { return nil }
+        let settledKey = questionKey(pending, in: session.id)
+        guard settledQuestions[settledKey] == nil else { return nil }
         return pending
+    }
+
+    /// True when `session`'s listed question was already answered or dismissed on this phone
+    /// and we're waiting for the next `sessions` poll to move it out of `Needs You`.
+    func isQuestionSettled(_ session: Session) -> Bool {
+        guard let pending = session.question, !pending.questions.isEmpty else { return false }
+        return settledQuestions[questionKey(pending, in: session.id)] != nil
     }
 
     /// Shared in-progress draft for `pending` in `session`.
@@ -765,37 +784,68 @@ final class Gateway {
         for pending: PendingQuestion, in session: String, startFolded: Bool = false
     ) -> MobileQuestionDraft {
         let sessionKey = key(session)
-        let draftKey = "\(sessionKey)|\(pending.id)"
+        let draftKey = questionKey(pending, in: sessionKey)
         if let existing = questionDrafts[draftKey] { return existing }
-        // Drop drafts for older questions on the same session.
+        // Cancel and drop drafts for older questions on the same session.
         let prefix = "\(sessionKey)|"
-        questionDrafts = questionDrafts.filter { !$0.key.hasPrefix(prefix) }
+        for (existingKey, existingDraft) in questionDrafts where existingKey.hasPrefix(prefix) {
+            existingDraft.cancelAdvance()
+            questionDrafts.removeValue(forKey: existingKey)
+        }
         let draft = MobileQuestionDraft(pending, folded: startFolded)
         questionDrafts[draftKey] = draft
         return draft
     }
 
+    /// Fold any open question card in `session` (e.g. when starting Edit Prompt or quoting).
+    func foldQuestion(in session: String) {
+        let prefix = "\(key(session))|"
+        for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(prefix) {
+            draft.cancelAdvance()
+            draft.folded = true
+        }
+    }
+
     /// Send a formatted `ask_user` answer via `outbox` without touching the regular composer draft.
     func answerQuestion(_ text: String, questionID: String, in session: String) {
         let sessionKey = key(session)
-        if !questionID.isEmpty { settledQuestions.insert(questionID) }
-        questionDrafts.removeValue(forKey: "\(sessionKey)|\(questionID)")
+        let canonicalID = questionID.isEmpty ? "question:\(sessionKey)" : questionID
+        let settledKey = "\(sessionKey)|\(canonicalID)"
+        guard settledQuestions[settledKey] == nil else { return }
+        settledQuestions[settledKey] = .now
+        questionDrafts.removeValue(forKey: settledKey)?.cancelAdvance()
         outbox[sessionKey, default: []].append(Outgoing(
-            text: text, files: [], server: server?.id, quotes: []))
+            text: text, files: [], server: server?.id, quotes: [], questionID: canonicalID))
         problems[sessionKey] = nil
         deliver(to: sessionKey)
     }
 
     /// Dismiss an open `ask_user` question without answering, syncing to the Mac.
+    /// Rolls back optimistic hiding if the Mac refuses or the connection drops.
     func dismissQuestion(_ questionID: String, in session: String) {
         let sessionKey = key(session)
-        if !questionID.isEmpty { settledQuestions.insert(questionID) }
-        questionDrafts.removeValue(forKey: "\(sessionKey)|\(questionID)")
-        guard hasQuestions, status == .connected else { return }
+        let canonicalID = questionID.isEmpty ? "question:\(sessionKey)" : questionID
+        let settledKey = "\(sessionKey)|\(canonicalID)"
+        guard hasQuestions, status == .connected else {
+            problems[sessionKey] = "Connect to your Mac to dismiss this question."
+            return
+        }
+        settledQuestions[settledKey] = .now
+        pendingDismissals.insert(settledKey)
+        questionDrafts.removeValue(forKey: settledKey)?.cancelAdvance()
         deliveries += 1
         Task {
-            defer { delivered() }
-            _ = await request(["type": "dismiss_question", "session": sessionKey, "id": questionID])
+            defer {
+                pendingDismissals.remove(settledKey)
+                delivered()
+            }
+            let reply = await request([
+                "type": "dismiss_question", "session": sessionKey, "id": canonicalID,
+            ])
+            if let error = reply.error {
+                settledQuestions.removeValue(forKey: settledKey)
+                problems[key(session)] = error
+            }
         }
     }
 
@@ -804,13 +854,17 @@ final class Gateway {
     func sendDraft(to session: String) {
         let key = key(session)
         // Replying through the regular composer also answers and clears any open question.
-        if let pending = question(for: session), !pending.id.isEmpty {
-            settledQuestions.insert(pending.id)
-            questionDrafts.removeValue(forKey: "\(key)|\(pending.id)")
+        var answeredQuestionID: String?
+        if let pending = question(for: session) {
+            let settledKey = questionKey(pending, in: key)
+            let canonicalID = pending.id.isEmpty ? "question:\(key)" : pending.id
+            settledQuestions[settledKey] = .now
+            questionDrafts.removeValue(forKey: settledKey)?.cancelAdvance()
+            answeredQuestionID = canonicalID
         }
         outbox[key, default: []].append(Outgoing(
             text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id,
-            quotes: quotes.removeValue(forKey: key) ?? []))
+            quotes: quotes.removeValue(forKey: key) ?? [], questionID: answeredQuestionID))
         drafts[key] = ""
         attachments[key] = []
         problems[key] = nil
@@ -1352,26 +1406,49 @@ final class Gateway {
             self.sessions = sessions
             isListCurrent = true
             // One opened as it started went by its host, and now has an ID of its own.
-            for session in sessions {
-                guard let host = session.host, host != session.id else { continue }
-                if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
-                if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
-                if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
-                if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
-                if let edit = editing.removeValue(forKey: host) { editing[session.id] = edit }
-                if submittingEdit.remove(host) != nil { submittingEdit.insert(session.id) }
-                if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
-                let hostPrefix = "\(host)|"
-                for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(hostPrefix) {
-                    questionDrafts.removeValue(forKey: draftKey)
-                    questionDrafts["\(session.id)|\(draftKey.dropFirst(hostPrefix.count))"] = draft
-                }
+        for session in sessions {
+            guard let host = session.host, !host.isEmpty, host != session.id else { continue }
+            if let draft = drafts.removeValue(forKey: host) { drafts[session.id] = draft }
+            if let picked = quotes.removeValue(forKey: host) { quotes[session.id] = picked }
+            if let items = outbox.removeValue(forKey: host) { outbox[session.id, default: []] += items }
+            if let files = attachments.removeValue(forKey: host) { attachments[session.id] = files }
+            if let edit = editing.removeValue(forKey: host) { editing[session.id] = edit }
+            if submittingEdit.remove(host) != nil { submittingEdit.insert(session.id) }
+            if let problem = problems.removeValue(forKey: host) { problems[session.id] = problem }
+            let hostPrefix = "\(host)|"
+            for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(hostPrefix) {
+                questionDrafts.removeValue(forKey: draftKey)
+                questionDrafts["\(session.id)|\(draftKey.dropFirst(hostPrefix.count))"] = draft
             }
-            let liveIDs = Set(sessions.compactMap { $0.question?.id })
-                .union(transcript?.question.map { [$0.id] } ?? [])
-            if !settledQuestions.isEmpty {
-                settledQuestions = settledQuestions.intersection(liveIDs)
+            for (settledKey, when) in settledQuestions where settledKey.hasPrefix(hostPrefix) {
+                settledQuestions.removeValue(forKey: settledKey)
+                settledQuestions["\(session.id)|\(settledKey.dropFirst(hostPrefix.count))"] = when
             }
+        }
+        var liveKeys = Set(sessions.compactMap { session -> String? in
+            guard let pending = session.question, !pending.questions.isEmpty else { return nil }
+            return questionKey(pending, in: session.id)
+        })
+        if let transcript, let pending = transcript.question, !pending.questions.isEmpty {
+            liveKeys.insert(questionKey(pending, in: transcript.session))
+        }
+        let inFlightKeys = Set(outbox.flatMap { sessionKey, items in
+            items.compactMap { $0.questionID.map { "\(sessionKey)|\($0)" } }
+        }).union(pendingDismissals)
+        let now = ContinuousClock.now
+        if !settledQuestions.isEmpty {
+            settledQuestions = settledQuestions.filter { key, settledAt in
+                liveKeys.contains(key)
+                    || inFlightKeys.contains(key)
+                    || settledAt.duration(to: now) < .seconds(5)
+            }
+        }
+        if !questionDrafts.isEmpty {
+            for (draftKey, draft) in questionDrafts where !liveKeys.contains(draftKey) {
+                draft.cancelAdvance()
+                questionDrafts.removeValue(forKey: draftKey)
+            }
+        }
             updateReading(after: watched)
             offerReports()
         case .projects(let projects):
@@ -1397,7 +1474,10 @@ final class Gateway {
                 isTranscriptCurrent = true
             } else if case .question(let session, let pending) = message, pending == nil {
                 let prefix = "\(key(session))|"
-                questionDrafts = questionDrafts.filter { !$0.key.hasPrefix(prefix) }
+                for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(prefix) {
+                    draft.cancelAdvance()
+                    questionDrafts.removeValue(forKey: draftKey)
+                }
             }
             transcript?.apply(message)
             updateReading()

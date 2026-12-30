@@ -18,6 +18,8 @@ struct Outgoing: Identifiable, Equatable {
     let server: UUID?
     /// Keep these separate so Edit can put them back above the draft.
     var quotes: [MessageQuote] = []
+    /// The `ask_user` question this outgoing reply answers, if any.
+    var questionID: String? = nil
     var prompt: String { MessageQuote.prompt(text, about: quotes) }
     var state = State.waiting
     /// What went to the Mac, with its files named.

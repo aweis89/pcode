@@ -976,8 +976,8 @@ class _Connection:
         return self._apply(message, previous, "done", lambda: self._index.set_done(marks, done))
 
     def _dismiss_question(self, message: dict, previous: asyncio.Task | None) -> Coroutine:
-        identity = str(message.get("session", ""))
-        question_id = str(message.get("id", ""))
+        identity = str(message.get("session") or "")
+        question_id = str(message.get("id") or "")
         return self._apply(
             message,
             previous,

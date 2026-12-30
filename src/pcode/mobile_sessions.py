@@ -285,7 +285,7 @@ class SessionIndex:
         self._saved: dict[str, tuple[int, SessionInfo | None]] = {}
         self._prompts: dict[str, str] = {}
         self._branches: dict[str, tuple[int, str]] = {}
-        self._attentions: dict[str, tuple[int, SessionNotification | None]] = {}
+        self._attentions: dict[str, tuple[tuple[int, int, int], SessionNotification | None]] = {}
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
 
@@ -309,6 +309,8 @@ class SessionIndex:
                     known = changed, None
             seen[name] = known
         self._saved = seen
+        if self._attentions:
+            self._attentions = {k: v for k, v in self._attentions.items() if k in seen}
         return {name: info for name, (_, info) in seen.items() if info is not None}
 
     def _hosts(self) -> list[HostEntry]:
@@ -397,7 +399,7 @@ class SessionIndex:
             session = self._session_id(identity)
             if not session:
                 return None
-            return _question_payload(self._attention(session))
+            return _question_payload(self._attention(session), session)
 
     def dismiss_question(self, identity: str, question_id: str = "") -> bool:
         """Clear an open `ask_user` question if it still matches `question_id`.
@@ -412,7 +414,8 @@ class SessionIndex:
                 return False
             flag = load_attention(session_root(), session)
             if flag is not None and flag.kind == "question":
-                if not question_id or flag.id == question_id:
+                expected_id = flag.id or f"question:{session}"
+                if question_id and expected_id == question_id:
                     clear_attention(session_root(), session)
             self._attentions.pop(session, None)
             return True
@@ -425,7 +428,7 @@ class SessionIndex:
             return mapped
         path = attention_path(session_root(), identity)
         if path is not None and path.parent.is_dir():
-            return identity
+            return path.parent.name
         hosts = self._hosts()
         if mapped := self._session_of.get(identity):
             return mapped
@@ -433,18 +436,19 @@ class SessionIndex:
         return entry.session_id if entry and entry.session_id else ""
 
     def _attention(self, session: str) -> SessionNotification | None:
-        """Read `attention.json` for `session`, cached by file mtime."""
+        """Read `attention.json` for `session`, cached by `(mtime_ns, ino, size)`."""
         path = attention_path(session_root(), session)
         if path is None:
             return None
         try:
-            changed = path.stat().st_mtime_ns
+            st = path.lstat()
         except OSError:
             self._attentions.pop(session, None)
             return None
+        key = (st.st_mtime_ns, st.st_ino, st.st_size)
         known = self._attentions.get(session)
-        if known is None or known[0] != changed:
-            known = changed, load_attention(session_root(), session)
+        if known is None or known[0] != key:
+            known = key, load_attention(session_root(), session)
             self._attentions[session] = known
         return known[1]
 
@@ -539,7 +543,7 @@ class SessionIndex:
                 row["activity"] = "quiet" if host and host.quiet_since else "active"
         if info and (branch := self._branch(info.id)):
             row["branch"] = branch
-        if question := _question_payload(flag):
+        if session and (question := _question_payload(flag, session)):
             row["question"] = question
         return row
 
@@ -605,7 +609,7 @@ def _timestamp(value: str) -> float:
         return 0.0
 
 
-def _question_payload(flag: SessionNotification | None) -> dict | None:
+def _question_payload(flag: SessionNotification | None, session: str = "") -> dict | None:
     """Wire payload for an open `ask_user` question, matching macOS `SessionAttention.asks`."""
     if flag is None or flag.kind != "question":
         return None
@@ -619,7 +623,7 @@ def _question_payload(flag: SessionNotification | None) -> dict | None:
     repeats = len(asks) == 1 and asks[0].question.startswith(flag.message)
     context = "" if (not flag.message or flag.message == topics or repeats) else flag.message
     return {
-        "id": flag.id,
+        "id": flag.id or (f"question:{session}" if session else ""),
         "context": context,
         "created_at": flag.created_at,
         "questions": [

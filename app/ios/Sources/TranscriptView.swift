@@ -47,6 +47,7 @@ struct TranscriptView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
     @State private var isTyping = false
+    @State private var isDictating = false
     @State private var inspector = SessionInspector()
     @State private var picked: MessageQuote?
     @State private var forkTarget: ForkTarget?
@@ -145,6 +146,7 @@ struct TranscriptView: View {
             picked = nil
             guard let transcript, transcript.ended == nil else { return }
             gateway.addQuote(quote, to: session)
+            gateway.foldQuestion(in: session)
             inspector.close()
             isTyping = true
         }
@@ -165,7 +167,7 @@ struct TranscriptView: View {
     private var hasExpandedQuestion: Bool {
         guard let transcript, transcript.isLoaded, transcript.ended == nil,
               let pending = gateway.question(for: session) else { return false }
-        return !gateway.questionDraft(for: pending, in: session, startFolded: isTyping).folded
+        return !gateway.questionDraft(for: pending, in: session, startFolded: isTyping || isDictating).folded
     }
 
     private func conversation(_ items: [TranscriptItem]) -> some View {
@@ -194,6 +196,7 @@ struct TranscriptView: View {
                         edit: { row in
                             guard let turn = row.turn, !turn.isEmpty else { return }
                             gateway.beginEdit(turn: turn, prompt: row.text, in: session)
+                            gateway.foldQuestion(in: session)
                             // Context-menu dismissal swallows synchronous focus changes on iOS.
                             Task {
                                 try? await Task.sleep(for: .milliseconds(150))
@@ -203,6 +206,7 @@ struct TranscriptView: View {
                         quote: { text in
                             guard let quote = MessageQuote(text, from: .prompt) else { return }
                             gateway.addQuote(quote, to: session)
+                            gateway.foldQuestion(in: session)
                             Task {
                                 try? await Task.sleep(for: .milliseconds(150))
                                 isTyping = true
@@ -255,7 +259,11 @@ struct TranscriptView: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // Return starts a new line, so the text above the box is what puts the keyboard away.
         .scrollDismissesKeyboard(.interactively)
-        .simultaneousGesture(TapGesture().onEnded { isTyping = false })
+        .simultaneousGesture(TapGesture().onEnded {
+            isTyping = false
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        })
         .onScrollGeometryChange(for: Bool.self) { geometry in
             Self.left(geometry) <= Self.nearEnd
         } action: { _, atEnd in
@@ -352,43 +360,64 @@ struct TranscriptView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: isAtEnd)
+            .animation(.easeOut(duration: 0.15), value: isAtEnd || hasExpandedQuestion)
         }
         .overlay(alignment: .top) {
             // Over the text, not above it: the reader's place must not move.
             if transcript?.isLoaded == true, !gateway.isTranscriptCurrent { staleNotice }
         }
-        // A bar, so text fades out behind it.
+        // A bar, so text fades out behind it. Keep one structurally stable `Composer` when
+        // folded or with no question so arriving/clearing questions never interrupt typing or dictation.
         .safeAreaBar(edge: .bottom) {
             if let transcript, transcript.isLoaded {
-                if transcript.ended == nil, let pending = gateway.question(for: session) {
-                    let draft = gateway.questionDraft(for: pending, in: session, startFolded: isTyping)
-                    SessionQuestionDock(
-                        session: session,
-                        pending: pending,
-                        draft: draft,
-                        isWorking: transcript.isWorking,
-                        hasEnded: false,
-                        choice: transcript.choice,
-                        isTyping: $isTyping,
-                        onSent: followToEnd,
-                        onSubmitAnswer: { text in
-                            gateway.answerQuestion(text, questionID: pending.id, in: session)
-                            followToEnd()
-                        },
-                        onDismiss: {
-                            gateway.dismissQuestion(pending.id, in: session)
-                        }
-                    )
-                    .id(pending.id)
-                    .frame(maxWidth: 760)
-                } else {
-                    Composer(
-                        session: session, isWorking: transcript.isWorking,
-                        hasEnded: transcript.ended != nil, choice: transcript.choice,
-                        isTyping: $isTyping, onSent: followToEnd)
-                        .frame(maxWidth: 760)
+                let pending = transcript.ended == nil ? gateway.question(for: session) : nil
+                let draft = pending.map {
+                    gateway.questionDraft(for: $0, in: session, startFolded: isTyping || isDictating)
                 }
+                VStack(spacing: 8) {
+                    if let pending, let draft {
+                        if !draft.folded {
+                            QuestionCardView(
+                                pending: pending,
+                                draft: draft,
+                                canDismiss: gateway.hasQuestions && gateway.status == .connected,
+                                onFold: {
+                                    draft.cancelAdvance()
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                        draft.folded = true
+                                    }
+                                },
+                                onDismiss: {
+                                    draft.cancelAdvance()
+                                    gateway.dismissQuestion(pending.id, in: session)
+                                },
+                                onSubmit: { text in
+                                    gateway.answerQuestion(text, questionID: pending.id, in: session)
+                                    followToEnd()
+                                }
+                            )
+                            .id(pending.id)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else {
+                            QuestionFoldedBar(pending: pending, draft: draft) {
+                                isTyping = false
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+                                    draft.folded = false
+                                }
+                            }
+                            .id(pending.id)
+                            .padding(.horizontal, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    if draft == nil || draft?.folded == true {
+                        Composer(
+                            session: session, isWorking: transcript.isWorking,
+                            hasEnded: transcript.ended != nil, choice: transcript.choice,
+                            isTyping: $isTyping, isDictating: $isDictating, onSent: followToEnd)
+                    }
+                }
+                .frame(maxWidth: 760)
             }
         }
     }

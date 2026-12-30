@@ -1787,6 +1787,18 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
         options=("Yes", "Wait"),
     )
 
+    # Non-question attention kind must stay in Needs You without a `question` payload
+    # and must never be cleared by `dismiss_question`.
+    blocked = saved_session(
+        tmp_path, title="Blocked task", turns=1, status="complete", updated=now()
+    )
+    notif.publish(
+        session_dir=sroot,
+        session_id=blocked.info.id,
+        kind="blocked",
+        message="Waiting on API credentials",
+    )
+
     async def run():
         async with mobile.listen(0) as server:
             async with phone_connected(server) as socket:
@@ -1808,24 +1820,63 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
                 assert legacy_q["questions"][0]["question"] == "Deploy now?"
                 assert [o["label"] for o in legacy_q["questions"][0]["options"]] == ["Yes", "Wait"]
 
+                assert rows[blocked.info.id]["group"] == "needs"
+                assert "question" not in rows[blocked.info.id]
+
                 await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
                 pushed = await receive(socket, "question")
                 assert pushed["session"] == saved.info.id
                 assert pushed["question"]["id"] == first.id
 
-                # Mismatched question ID must not clear the active question.
+                # Mismatched or empty question ID must not clear the active question.
+                for bad_id, tag in (("wrong-id", "d1"), ("", "d1b"), (None, "d1c")):
+                    await socket.send(
+                        json.dumps(
+                            {
+                                "type": "dismiss_question",
+                                "session": saved.info.id,
+                                "id": bad_id,
+                                "tag": tag,
+                            }
+                        )
+                    )
+                    assert await receive(socket, "done") == {
+                        "type": "done",
+                        "tag": tag,
+                        "error": "",
+                    }
+                    assert notif.load_attention(sroot, saved.info.id).id == first.id
+
+                # Unknown session / path traversal is refused cleanly.
                 await socket.send(
                     json.dumps(
                         {
                             "type": "dismiss_question",
-                            "session": saved.info.id,
-                            "id": "wrong-id",
-                            "tag": "d1",
+                            "session": "../etc",
+                            "id": first.id,
+                            "tag": "d-bad",
                         }
                     )
                 )
-                assert await receive(socket, "done") == {"type": "done", "tag": "d1", "error": ""}
-                assert notif.load_attention(sroot, saved.info.id).id == first.id
+                bad_reply = await receive(socket, "done")
+                assert bad_reply["tag"] == "d-bad" and bad_reply["error"]
+
+                # Replacing attention.json while open pushes the new question live.
+                second = notif.publish(
+                    session_dir=sroot,
+                    session_id=saved.info.id,
+                    kind="question",
+                    message="Follow-up decision",
+                    questions=(
+                        notif.AskedQuestion(
+                            question="Ship today?",
+                            header="Release",
+                            options=(notif.QuestionOption("Yes"), notif.QuestionOption("Wait")),
+                        ),
+                    ),
+                )
+                replaced = await receive(socket, "question")
+                assert replaced["question"]["id"] == second.id
 
                 # Matching question ID clears attention.json and pushes null live.
                 await socket.send(
@@ -1833,7 +1884,7 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
                         {
                             "type": "dismiss_question",
                             "session": saved.info.id,
-                            "id": first.id,
+                            "id": second.id,
                             "tag": "d2",
                         }
                     )
@@ -1842,5 +1893,32 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
                 assert notif.load_attention(sroot, saved.info.id) is None
                 cleared = await receive(socket, "question")
                 assert cleared == {"type": "question", "session": saved.info.id, "question": None}
+
+                # Idempotent dismissal after already cleared still succeeds.
+                await socket.send(
+                    json.dumps(
+                        {
+                            "type": "dismiss_question",
+                            "session": saved.info.id,
+                            "id": second.id,
+                            "tag": "d3",
+                        }
+                    )
+                )
+                assert await receive(socket, "done") == {"type": "done", "tag": "d3", "error": ""}
+
+                # Non-question attention kind is untouched by dismiss_question.
+                await socket.send(
+                    json.dumps(
+                        {
+                            "type": "dismiss_question",
+                            "session": blocked.info.id,
+                            "id": "any",
+                            "tag": "d4",
+                        }
+                    )
+                )
+                assert await receive(socket, "done") == {"type": "done", "tag": "d4", "error": ""}
+                assert notif.load_attention(sroot, blocked.info.id).kind == "blocked"
 
     asyncio.run(run())

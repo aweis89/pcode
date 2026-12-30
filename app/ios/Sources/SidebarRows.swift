@@ -90,6 +90,7 @@ struct SessionRow: View {
     private var model: String { ModelShorthand.name(session.model) }
     private var hasFailed: Bool { session.state == "failed" }
     private var question: PendingQuestion? { gateway.sessionQuestion(session) }
+    private var questionSettled: Bool { gateway.isQuestionSettled(session) }
     /// Read or done.
     private var isPutAway: Bool { group == .read || group == .done }
     private var isEmphasized: Bool { isUnread || group == .needs }
@@ -98,7 +99,8 @@ struct SessionRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if !isPutAway {
                 StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed,
-                          hasQuestion: question != nil, isLive: isLive, activity: session.activity)
+                          hasQuestion: question != nil, questionSettled: questionSettled,
+                          isLive: isLive, activity: session.activity)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title)
@@ -184,7 +186,8 @@ private struct SessionQuestionPreview: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             if question.questions.count > 1 {
-                Text("+\(question.questions.count - 1)")
+                let extra = question.questions.count - 1
+                Text("+\(extra)")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 5)
@@ -194,6 +197,7 @@ private struct SessionQuestionPreview: View {
                         in: Capsule()
                     )
                     .fixedSize()
+                    .accessibilityLabel("\(extra) more \(extra == 1 ? "question" : "questions")")
             }
         }
         .padding(.vertical, 1)
@@ -217,6 +221,7 @@ private struct StateMark: View {
     let isUnread: Bool
     let hasFailed: Bool
     let hasQuestion: Bool
+    var questionSettled = false
     let isLive: Bool
     /// `active`, `quiet` or `command` while running (`Session.activity`).
     let activity: String?
@@ -251,7 +256,8 @@ private struct StateMark: View {
     private var symbol: String {
         switch group {
         case .pinned: "pin.fill"
-        case .needs: hasFailed ? "xmark.circle.fill" : hasQuestion ? "questionmark.circle.fill" : "exclamationmark.circle.fill"
+        case .needs: hasFailed ? "xmark.circle.fill"
+            : (hasQuestion || questionSettled) ? "questionmark.circle.fill" : "exclamationmark.circle.fill"
         case .running: isCommand ? "hourglass" : activity == "quiet" ? "circle" : "circle.fill"
         case .todo, .unread, .read, .done: "circle.fill"
         }
@@ -260,7 +266,8 @@ private struct StateMark: View {
     private var color: Color {
         switch group {
         case .pinned: isUnread ? .accentColor : .secondary
-        case .needs: hasFailed ? .red : hasQuestion ? .accentColor : .orange
+        case .needs: hasFailed ? .red
+            : questionSettled ? .clear : hasQuestion ? .accentColor : .orange
         case .todo: isUnread ? .accentColor : .clear
         case .unread: .accentColor
         case .running: isSpinning ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
@@ -271,7 +278,7 @@ private struct StateMark: View {
     private var label: String {
         switch group {
         case .pinned: isUnread ? "Pinned, not read" : "Pinned"
-        case .needs: hasFailed ? "Failed" : hasQuestion ? "Has a question" : "Waiting for you"
+        case .needs: hasFailed ? "Failed" : questionSettled ? "" : hasQuestion ? "Has a question" : "Waiting for you"
         case .todo: isUnread ? "Finished, not read" : ""
         case .unread: "Finished, not read"
         case .running:

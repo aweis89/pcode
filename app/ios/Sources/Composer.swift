@@ -9,6 +9,7 @@ struct Composer: View {
     /// What it runs on, once known.
     let choice: ModelChoice?
     let isTyping: Binding<Bool>
+    var isDictating: Binding<Bool>? = nil
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
@@ -134,6 +135,9 @@ struct Composer: View {
         .padding(.vertical, 8)
         .onChange(of: session) { voice.cancel() }
         .onChange(of: promptEdit?.turn) { voice.cancel() }
+        .onChange(of: voice.active, initial: true) { _, active in
+            isDictating?.wrappedValue = active
+        }
     }
 
     private func send() {
