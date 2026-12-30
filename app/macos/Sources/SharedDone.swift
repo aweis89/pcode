@@ -149,8 +149,14 @@ extension Workspace {
     func shareWorkNeedingAction() {
         let history = resources.sessionHistory
         let facts = rowFacts
-        let open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.openWork(id).map { (id, $0) } })
-        history.openWork = Set(open.keys)
+        var open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.openWork(id).map { (id, $0) } })
+        // What was known before launch holds until its project has been checked.
+        for (id, reason) in history.openWork where reviewItems[id] == nil {
+            guard let project = history.historyByID[id]?.normalizedProjectPath ?? (history.hasLoaded ? nil : ""),
+                  workMonitor.policies[project] == nil else { continue }
+            open[id] = reason
+        }
+        history.openWork = open
         history.doneShare?.setWork(
             needingAction: Set(reviewItems.keys.filter(facts.workNeedsAction)), open: open,
             marks: history.doneMarks, afterDays: history.doneAfterDays)

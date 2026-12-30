@@ -427,7 +427,10 @@ final class Gateway {
 
     /// Whether `session` is done, including optimistic changes.
     func isDone(_ session: Session) -> Bool {
-        session.done != nil && (pendingDone[session.id]?.value ?? (session.done == true))
+        guard let done = session.done else { return false }
+        if let pending = pendingDone[session.id] { return pending.value }
+        // Done by going quiet, though the Mac can't know of a message waiting here.
+        return done && !(session.quiet == true && hasDraft(session.id))
     }
 
     /// What marking `session` would make it in To Do: done, to do again, or nil when it can't

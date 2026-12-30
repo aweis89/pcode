@@ -40,6 +40,10 @@ struct TidyUpTests {
         #expect(!ClosingQuestion.ends(sessionID: "gone", root: root))
         #expect(try asks(long, question, #"{"kind":"turn_completed"}"#))
         #expect(try !asks(question, #"{"kind":"Message","markdown":"Done."}"#))
+        // A `/btw` leaves the question open.
+        #expect(try asks(
+            question, #"{"kind":"turn_started","run_id":"b","side":{"thread":1}}"#,
+            #"{"kind":"Message","run_id":"b","markdown":"It is port 80."}"#))
         #expect(try !asks(#"{"kind":"Message","markdown":"Done."}"#, #"{"kind":"Message","markdown":"Ok?","parent_call_id":"w"}"#))
     }
 
@@ -66,6 +70,10 @@ struct TidyUpTests {
         #expect(try isDone("marked"))
         #expect(facts.hold(for: .recent(try info("waiting", days: 9))) == "Waiting for GitHub checks")
         #expect(facts.hold(for: .recent(try info("open", days: 9))) == "Pull request is open")
+        #expect(facts.openWork("open", now: now.addingTimeInterval(15 * 86_400)) == nil)
+        // Known from before launch, until it is checked again.
+        facts.savedOpenWork = ["plain": "Checks pending", "merged": "Pull request is open"]
+        #expect(try !isDone("plain") && isDone("merged"))
     }
 
     @Test @MainActor func readingAnOldReplyStartsTheWaitAgain() throws {
@@ -74,7 +82,11 @@ struct TidyUpTests {
         let store = HistoryStore(defaults: scratch.defaults)
         store.allHistory = [try info("old", days: 9), try info("new", days: 0.1), try info("done", days: 9)]
         store.setDone(true, sessionID: "done")
-        for id in ["old", "new", "done", "gone"] { store.noteRead(id, now: now) }
+        store.notesReads = false
+        store.noteRead(["old"], now: now)
+        #expect(store.doneMarks["old"] == nil)
+        store.notesReads = true
+        store.noteRead(["old", "new", "done", "gone"], now: now)
         #expect(Set(store.doneMarks.keys) == ["old", "done"])
         let mark = try #require(store.doneMarks["old"])
         #expect(!mark.done && SessionDone.isRecent(mark: mark, lastActivity: nil, now: now, quietDays: 3))
@@ -90,8 +102,14 @@ struct TidyUpTests {
             listed: saved, archived: [], hosted: [], lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
         store.setAutoDone(true)
         #expect(store.doneAfterDays == SessionDone.tidyDays && store.doneMarks.isEmpty)
-        store.openWork = ["open"]
+        store.openWork = ["open": "Pull request is open"]
         store.setAutoDone(false)
         #expect(store.doneAfterDays == 0 && Array(store.doneMarks.keys) == ["plain"])
+        #expect(HistoryStore(defaults: scratch.defaults).openWork == store.openWork)
+        // The days chosen in Settings come back with it.
+        store.doneAfterDays = 14
+        store.setAutoDone(false)
+        store.setAutoDone(true)
+        #expect(store.doneAfterDays == 14)
     }
 }

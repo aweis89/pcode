@@ -35,15 +35,12 @@ extension SidebarStore {
             let used = facts.recentActivityDate(for: row)
             guard !SessionDone.isRecent(mark: facts.doneMarks[id], lastActivity: used, now: now, quietDays: days),
                   facts.activity(for: row) == .idle, facts.runningCommands(for: row) == 0 else { return nil }
-            var hold = facts.hold(for: row)
-            if case .pane(let pane) = row {
-                if pane.isBlank { return nil }
-                if pane.hasDraft { hold = "Has an unsent message" }
-            }
+            if case .pane(let pane) = row, pane.isBlank { return nil }
             let path = facts.historyByID[id]?.normalizedProjectPath ?? ""
             return .init(
                 id: row.key, title: facts.displayTitle(for: row), project: (path as NSString).lastPathComponent,
-                lastUsed: used, response: facts.responseDate(for: row), hold: hold)
+                lastUsed: used, response: facts.responseDate(for: row),
+                hold: facts.hold(for: row))
         }
         return TidyUp(days: days, items: items)
     }
@@ -56,8 +53,8 @@ extension SidebarStore {
 
 extension Workspace {
     /// Mark the `picked` sessions done. One that has replied since `tidyUp` was made, or can't be
-    /// marked any more, is left alone.
-    func finish(_ tidyUp: TidyUp, picked: Set<String>, automatically: Bool) {
+    /// marked any more, is left alone. `automatically` is nil when the user left that as it was.
+    func finish(_ tidyUp: TidyUp, picked: Set<String>, automatically: Bool?) {
         let facts = rowFacts
         let responses = Dictionary(tidyUp.items.map { ($0.id, $0.response) }, uniquingKeysWith: { first, _ in first })
         let rows = sidebarList.todoRows.filter { row in
@@ -73,7 +70,7 @@ extension Workspace {
         let history = resources.sessionHistory
         history.setDone(
             decided, needingAction: Set(decided.keys.filter { reviewItems[$0]?.snapshot.status.needsAction == true }))
-        if automatically != (history.doneAfterDays > 0) { history.setAutoDone(automatically) }
+        if let automatically { history.setAutoDone(automatically) }
     }
 }
 
@@ -101,13 +98,15 @@ struct TidyUpRow: View {
 
 struct TidyUpSheet: View {
     let tidyUp: TidyUp
-    let finish: (_ picked: Set<String>, _ automatically: Bool) -> Void
+    let wasAutomatic: Bool
+    let finish: (_ picked: Set<String>, _ automatically: Bool?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var picked: Set<String>
     @State private var automatically: Bool
 
-    init(tidyUp: TidyUp, automatically: Bool, finish: @escaping (Set<String>, Bool) -> Void) {
+    init(tidyUp: TidyUp, automatically: Bool, finish: @escaping (Set<String>, Bool?) -> Void) {
         self.tidyUp = tidyUp
+        wasAutomatic = automatically
         self.finish = finish
         _picked = State(initialValue: Set(tidyUp.free.map(\.id)))
         _automatically = State(initialValue: automatically)
@@ -138,7 +137,7 @@ struct TidyUpSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(picked.isEmpty ? "Save" : "Mark \(picked.count) Done") {
                     dismiss()
-                    finish(picked, automatically)
+                    finish(picked, automatically == wasAutomatic ? nil : automatically)
                 }
                 .keyboardShortcut(.defaultAction)
             }

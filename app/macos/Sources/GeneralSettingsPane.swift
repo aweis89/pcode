@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 
@@ -50,6 +51,9 @@ struct GeneralSettingsPane: View {
                             + "until you mark them.")
                 }
                 .settingsAnchor("general.doneAfter")
+                // The sidebar's menu and phones change it too.
+                .onReceive(WorkspaceController.existing?.workspace.resources.sessionHistory.$doneAfterDays
+                    .eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { doneAfterDays = $0 }
                 .onChange(of: doneAfterDays) { _, next in
                     HistoryStore.saveDoneAfterDays(
                         next, open: WorkspaceController.existing?.workspace.resources.sessionHistory)

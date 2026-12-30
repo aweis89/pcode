@@ -40,13 +40,20 @@ def session_ends_asking(directory: Path) -> bool:
             lines = file.read().splitlines()
     except OSError:
         return False
-    for line in reversed(lines):
-        if b'"Message"' not in line:
+    messages, aside = [], set()
+    for line in lines:
+        if b'"Message"' not in line and b'"turn_started"' not in line:
             continue
         try:
             record = json.loads(line)
         except ValueError:
             continue  # Cut off by the start of the tail.
         if record.get("kind") == "Message" and not record.get("parent_call_id"):
+            messages.append(record)
+        elif record.get("kind") == "turn_started" and (record.get("side") or record.get("aside")):
+            aside.add(record.get("run_id"))
+    # A `/btw` answers none of what the conversation asked.
+    for record in reversed(messages):
+        if record.get("run_id") not in aside:
             return ends_asking(str(record.get("markdown") or ""))
     return False

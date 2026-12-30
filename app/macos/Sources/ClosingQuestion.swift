@@ -38,15 +38,23 @@ enum ClosingQuestion {
         guard let size = try? handle.seekToEnd(),
               (try? handle.seek(toOffset: size > tailBytes ? size - tailBytes : 0)) != nil,
               let tail = try? handle.readToEnd() else { return false }
-        let mark = Data("\"Message\"".utf8)
-        for line in tail.split(separator: UInt8(ascii: "\n")).reversed() where line.range(of: mark) != nil {
+        let message = Data("\"Message\"".utf8), start = Data("\"turn_started\"".utf8)
+        var messages: [(run: String?, text: String)] = [], aside: Set<String> = []
+        for line in tail.split(separator: UInt8(ascii: "\n"))
+        where line.range(of: message) != nil || line.range(of: start) != nil {
             // The first line may be cut off by the start of the tail.
-            guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  record["kind"] as? String == "Message",
-                  (record["parent_call_id"] as? String ?? "").isEmpty else { continue }
-            return ends(record["markdown"] as? String ?? "")
+            guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            let run = record["run_id"] as? String
+            switch record["kind"] as? String {
+            case "Message" where (record["parent_call_id"] as? String ?? "").isEmpty:
+                messages.append((run, record["markdown"] as? String ?? ""))
+            case "turn_started" where record["side"] is [String: Any] || record["aside"] as? Bool == true:
+                if let run { aside.insert(run) }
+            default: break
+            }
         }
-        return false
+        // A `/btw` answers none of what the conversation asked.
+        return messages.last { $0.run.map(aside.contains) != true }.map { ends($0.text) } ?? false
     }
 
     private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {

@@ -122,7 +122,12 @@ class _PhoneChoices:
             # Strictly monotonic so Pcode.app can track what it absorbed with one timestamp.
             updated = max(time.time(), newest + 0.001)
             choices |= {session: _Choice(value, updated, count) for session, count in turns.items()}
-            kept = sorted(choices.items(), key=lambda item: item[1].updated, reverse=True)
+            # The one about auto-done has to outlast any number about sessions.
+            kept = sorted(
+                choices.items(),
+                key=lambda item: (item[0] == AUTO_DONE, item[1].updated),
+                reverse=True,
+            )
             payload = {
                 "sessions": {
                     session: {
@@ -596,6 +601,9 @@ class SessionIndex:
                 in_use=in_use,
                 held=lambda: unseen or session in done.open_work or bool(info and self._asks(info)),
             )
+            mark = done.marks.get(session)
+            if row["done"] and not (mark and mark.done):
+                row["quiet"] = True  # By itself, so a draft on the phone holds it back.
             days = done.auto_days or QUIET_DAYS
             if (
                 not (row["done"] or in_use or failed)

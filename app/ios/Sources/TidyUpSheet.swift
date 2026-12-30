@@ -20,14 +20,16 @@ struct TidyUp: Identifiable {
 
 struct TidyUpSheet: View {
     let tidyUp: TidyUp
-    let finish: (_ picked: Set<String>, _ automatically: Bool) -> Void
+    let wasAutomatic: Bool
+    let finish: (_ picked: Set<String>, _ automatically: Bool?) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var picked: Set<String>
     @State private var automatically: Bool
 
-    init(tidyUp: TidyUp, automatically: Bool, finish: @escaping (Set<String>, Bool) -> Void) {
+    init(tidyUp: TidyUp, automatically: Bool, finish: @escaping (Set<String>, Bool?) -> Void) {
         self.tidyUp = tidyUp
+        wasAutomatic = automatically
         self.finish = finish
         _picked = State(initialValue: Set(tidyUp.items.filter { $0.hold == nil }.map(\.id)))
         _automatically = State(initialValue: automatically)
@@ -49,7 +51,7 @@ struct TidyUpSheet: View {
             .safeAreaInset(edge: .bottom) {
                 Button {
                     dismiss()
-                    finish(picked, automatically)
+                    finish(picked, automatically == wasAutomatic ? nil : automatically)
                 } label: {
                     Text(picked.isEmpty ? "Save" : "Mark \(picked.count) Done").frame(maxWidth: .infinity)
                 }

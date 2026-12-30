@@ -121,6 +121,8 @@ final class ReadStateStore: ObservableObject {
     /// Reading a session settles its finished and failed alerts: called with its ID, before
     /// `unseenChanged`.
     var sessionRead: (String) -> Void = { _ in }
+    /// The same for all of them at once.
+    var sessionsRead: (Set<String>) -> Void = { _ in }
     /// `unseenIDs` changed, and is saved.
     var unseenChanged: () -> Void = {}
     /// `acknowledgedFailures` changed, and is saved.
@@ -130,7 +132,9 @@ final class ReadStateStore: ObservableObject {
     @Published private(set) var unseenIDs: Set<String> {
         didSet {
             if unseenIDs != oldValue {
-                for id in oldValue.subtracting(unseenIDs) { sessionRead(id) }
+                let read = oldValue.subtracting(unseenIDs)
+                for id in read { sessionRead(id) }
+                if !read.isEmpty { sessionsRead(read) }
                 defaults.set(Array(unseenIDs), forKey: Self.unseenKey)
                 shareUnseen()
                 unseenChanged()

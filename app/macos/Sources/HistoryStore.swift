@@ -46,6 +46,7 @@ final class HistoryStore: ObservableObject {
             .flatMap { try? JSONDecoder().decode([String: DoneMark].self, from: $0) } ?? [:]
         doneAfterDays = Self.savedDoneAfterDays(in: defaults)
         asking = Set(defaults.stringArray(forKey: Self.askingKey) ?? [])
+        openWork = defaults.dictionary(forKey: Self.openWorkKey) as? [String: String] ?? [:]
         starredSessionIDs = Set(defaults.stringArray(forKey: Self.starredKey) ?? [])
         mobilePinnedApplied = defaults.double(forKey: Self.mobilePinnedAppliedKey)
         mobilePinWatcher = sharedPinned.map {
@@ -295,7 +296,7 @@ final class HistoryStore: ObservableObject {
             let mark = self.doneMarks[info.id]
             let isMarked = mark.map { $0.done && info.turns <= $0.turns } ?? false
             // Not done however quiet (`SidebarRowFacts.hold`). Unread ones are listed anyway.
-            if !isMarked, self.asking.contains(info.id) || self.openWork.contains(info.id) { return true }
+            if !isMarked, self.asking.contains(info.id) || self.openWork[info.id] != nil { return true }
             return SessionDone.isRecent(
                 mark: mark, lastActivity: info.updatedDate, now: now,
                 quietDays: isMarked && self.doneAfterDays == 0 ? Self.quietDaysBefore : self.doneAfterDays)
@@ -686,7 +687,7 @@ final class HistoryStore: ObservableObject {
         let days = saved ?? Self.quietDaysBefore
         guard days > 0 else { return }
         // The rule everyone had held nothing back.
-        let held = saved == nil ? [] : asking.union(openWork).union(inputs().unseenIDs)
+        let held = saved == nil ? [] : asking.union(openWork.keys).union(inputs().unseenIDs)
         defaults.set(0, forKey: Self.quietToKeepKey)
         doneMarks = SessionDone.keepingQuiet(doneMarks, sessions: allHistory, held: held, quietDays: days, now: now)
     }
@@ -704,9 +705,15 @@ final class HistoryStore: ObservableObject {
             publish()
         }
     }
-    /// Sessions whose change isn't finished (`SidebarRowFacts.openWork`).
-    var openWork: Set<String> = [] {
-        didSet { if openWork != oldValue { publish() } }
+    private static let openWorkKey = "PCodeWorkspaceOpenWork"
+    /// Sessions whose change isn't finished, and why (`SidebarRowFacts.openWork`). Saved too:
+    /// checking them again takes a while after launch.
+    var openWork: [String: String] {
+        didSet {
+            guard openWork != oldValue else { return }
+            defaults.set(openWork, forKey: Self.openWorkKey)
+            publish()
+        }
     }
     /// What was found, by when the session was last saved.
     private var foundQuestions: [String: (updated: Date?, asks: Bool)] = [:]
@@ -738,16 +745,25 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    /// A reply was read: that is use too, so an old session isn't done as soon as it is looked at.
-    func noteRead(_ id: String, now: Date = Date()) {
-        guard let info = historyByID[id] else { return }
-        let current = doneMarks[id]
-        if let current, current.done, info.turns <= current.turns { return }
-        // Fresh enough by itself: no need for a mark on every session read.
-        guard !SessionDone.isRecent(mark: current, lastActivity: info.updatedDate, now: now, quietDays: 1) else { return }
-        doneMarks[id] = DoneMark(
-            done: false, at: now, turns: info.turns, automatic: true, needsAction: current?.needsAction ?? false,
-            delivery: current?.delivery)
+    /// Off while sessions are marked done, which reads them as well.
+    var notesReads = true
+
+    /// Replies were read: that is use too, so an old session isn't done as soon as it is looked at.
+    func noteRead(_ ids: Set<String>, now: Date = Date()) {
+        guard notesReads else { return }
+        var marks = doneMarks
+        for id in ids {
+            guard let info = historyByID[id] else { continue }
+            let current = marks[id]
+            if let current, current.done, info.turns <= current.turns { continue }
+            // Fresh enough by itself: no need for a mark on every session read.
+            guard !SessionDone.isRecent(mark: current, lastActivity: info.updatedDate, now: now, quietDays: 1)
+            else { continue }
+            marks[id] = DoneMark(
+                done: false, at: now, turns: info.turns, automatic: true, needsAction: current?.needsAction ?? false,
+                delivery: current?.delivery)
+        }
+        doneMarks = marks
     }
 
     /// Sessions marked done or reopened, for the To Do view (`SessionDone`).
@@ -782,6 +798,7 @@ final class HistoryStore: ObservableObject {
     private static func save(doneAfterDays days: Int, was before: Int, in defaults: UserDefaults) {
         defaults.set(days, forKey: doneAfterDaysKey)
         if days == 0, before > 0 { defaults.set(before, forKey: quietToKeepKey) }
+        if days > 0 { defaults.set(days, forKey: autoDoneDaysKey) }
     }
 
     /// Days without activity before the To Do view counts a session as done, 0 for never.
@@ -795,10 +812,14 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    /// Whether quiet sessions are done by themselves, after the days chosen in Settings if any.
+    private static let autoDoneDaysKey = "PCodeWorkspaceAutoDoneDays"
+
+    /// Whether quiet sessions are done by themselves, after the days last chosen in Settings if any.
     func setAutoDone(_ on: Bool) {
         guard on != (doneAfterDays > 0) else { return }
-        doneAfterDays = on ? SessionDone.tidyDays : 0
+        guard on else { return doneAfterDays = 0 }
+        let chosen = SessionDone.quietDays(defaults.integer(forKey: Self.autoDoneDaysKey))
+        doneAfterDays = chosen > 0 ? chosen : SessionDone.tidyDays
     }
 
     /// Settings' choice, off unless turned on: a verified delivery marks its session done.

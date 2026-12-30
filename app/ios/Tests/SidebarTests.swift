@@ -136,6 +136,12 @@ struct SidebarTests {
         #expect(gateway.hold(make("unread", group: "unread"))?.contains("read the reply") == true)
         gateway.drafts["draft"] = "Later"
         #expect(gateway.hold(make("draft")) == "Has an unsent message")
+        // Done by going quiet, a session with a message waiting here stays. One marked by hand goes.
+        var draft = make("draft")
+        draft.done = true
+        #expect(gateway.group(of: draft) == .todo)
+        draft.quiet = nil
+        #expect(gateway.group(of: draft) == .done)
         gateway.receive(.autoDone(days: 7))
         #expect(gateway.autoDoneDays == 7)
     }

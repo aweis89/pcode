@@ -298,6 +298,7 @@ extension Workspace {
         for item in reviewItems.values where item.project == project && !visible.contains(item.id) {
             forgetWork(item.id)
         }
+        shareWorkNeedingAction() // Also when nothing changed: what was saved no longer counts.
         if decisions != previous { saveBoardDecisions(decisions, project: project) }
         guard !candidates.isEmpty else {
             monitor.nextProjectCheck[project] = nextCheck

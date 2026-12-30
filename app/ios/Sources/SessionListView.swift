@@ -466,7 +466,7 @@ struct SessionListView: View {
     }
 
     /// One that replied since the sheet opened, or no longer qualifies, is left alone.
-    private func finish(_ tidyUp: TidyUp, _ picked: Set<String>, automatically: Bool) {
+    private func finish(_ tidyUp: TidyUp, _ picked: Set<String>, automatically: Bool?) {
         let marks = Dictionary(tidyUp.items.map { ($0.id, $0.session.mark) }, uniquingKeysWith: { first, _ in first })
         let sessions = gateway.sessions.filter {
             picked.contains($0.id) && marks[$0.id] == .some($0.mark) && gateway.doneTarget($0) == true
@@ -474,7 +474,8 @@ struct SessionListView: View {
         if !sessions.isEmpty {
             report(withAnimation(reduceMotion ? nil : .default) { gateway.setDone(true, for: sessions) })
         }
-        setAutoDone(automatically)
+        // Nil when it was left as it was, which another device may have changed since.
+        if let automatically { setAutoDone(automatically) }
     }
 
     private func setAutoDone(_ on: Bool) {

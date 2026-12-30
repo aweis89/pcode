@@ -1925,7 +1925,7 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
     asyncio.run(run())
 
 
-def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir):
+def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir, monkeypatch):
     old = "2026-01-01T00:00:00+00:00"
     names = ("plain", "asks", "unread", "open", "pinned", "new")
     saved = {
@@ -1972,6 +1972,7 @@ def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir)
     # Turned on from a phone, only what surely needs nobody goes.
     index.set_auto_done(True)
     assert done() == {"plain"} and index.auto_days == mobile_sessions.QUIET_DAYS
+    assert rows()["plain"]["quiet"] is True  # Not by hand, so a draft on the phone keeps it.
     # Reading a reply starts the wait again, so it isn't gone at once.
     assert index.set_unread(ids["unread"], False)
     assert done() == {"plain"} and "quiet" not in rows()["unread"]
@@ -1982,6 +1983,11 @@ def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir)
     app_says(7)
     index.set_auto_done(False)
     assert done() == {"plain"} and index.auto_days == 0
+    # However many sessions are marked after it.
+    monkeypatch.setattr(mobile_sessions, "_PHONE_CHOICE_LIMIT", 2)
+    index.set_done({ids[name]: None for name in names}, False)
+    index.rows()
+    assert index.auto_days == 0
 
 
 def test_a_phone_turns_auto_done_on_for_every_device(tmp_path, host_dir):
@@ -2012,6 +2018,9 @@ def test_the_last_message_of_a_session_says_whether_it_asks(tmp_path):
     assert session_ends_asking(tmp_path) is False
     ask = {"kind": "Message", "markdown": "Shall I?"}
     write({"kind": "Message", "markdown": "x" * 300_000}, ask, {"kind": "turn_completed"})
+    assert session_ends_asking(tmp_path) is True
+    side = {"kind": "turn_started", "run_id": "b", "side": {"thread": 1}}
+    write(ask, side, {"kind": "Message", "run_id": "b", "markdown": "It is port 80."})
     assert session_ends_asking(tmp_path) is True
     write(ask, {"kind": "Message", "markdown": "Done."})
     assert session_ends_asking(tmp_path) is False

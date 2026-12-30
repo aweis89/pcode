@@ -20,7 +20,7 @@ struct Session: Decodable, Identifiable, Hashable {
     /// Whether it is done, for To Do. Nil while a turn runs or waits on the user, when that
     /// can't be decided, and from an older pcode.
     var done: Bool? = nil
-    /// To do, but unused for some days: something for Tidy Up.
+    /// Unused for some days: something for Tidy Up, or done by itself for that reason.
     var quiet: Bool? = nil
     /// Why a quiet one may still need the user, such as an open pull request.
     var held: String? = nil
