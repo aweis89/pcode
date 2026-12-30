@@ -180,6 +180,15 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             output.append(row)
         }
+        // A report that came back with nothing said since its delegation: the sub-agent's own
+        // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own.
+        func isShownByItsRow(from index: Int, to anchor: Int) -> Bool {
+            anchor <= index || items[(index + 1)...anchor].allSatisfy { item in
+                if item.depth > items[index].depth { return true }
+                if case .tool(let call, _) = item.payload { return call.isDelegate }
+                return false
+            }
+        }
         for (index, item) in items.enumerated() {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
@@ -189,7 +198,9 @@ struct TranscriptItem: Identifiable, Equatable {
                     spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
                 if isReport { output.append(item) }
                 let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
-                arrivals[max(index, anchor), default: []].append(row)
+                if !(isReport && isShownByItsRow(from: index, to: anchor)) {
+                    arrivals[max(index, anchor), default: []].append(row)
+                }
             } else {
                 output.append(item)
             }

@@ -151,7 +151,7 @@ struct TranscriptEventCard {
     }
 
     /// The report's first words, past a heading like `## Summary` that says nothing by itself.
-    private static func reportPreview(_ body: Substring) -> String {
+    static func reportPreview(_ body: Substring) -> String {
         var heading = ""
         for line in body.split(whereSeparator: \.isNewline).prefix(12) {
             guard let plain = BoardTask.plainPreviewLine(String(line)) else { continue }

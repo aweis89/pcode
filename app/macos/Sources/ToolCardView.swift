@@ -242,6 +242,13 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    /// The model's name keeps its tooltip over the text, which runs on beneath it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview.map { convert(point, from: $0) } ?? point
+        if !isHidden, let badge = modelBadgeView.hitTest(local) { return badge }
+        return super.hitTest(point)
+    }
+
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
@@ -513,6 +520,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
     /// (grep found nothing, a CI watcher saw red) is only worth a look, in the background or
     /// not: the failure tint is for calls that failed to run.
     static func glyphStatus(for call: PeekToolCall) -> RowDisclosureGlyph.Status {
+        if call.awaitsAnswer { return .waiting }
         if isEffectivelyRunning(call) { return .running }
         if isStoppedDelegate(call) || call.wasStopped { return .stopped }
         if call.failed { return .failed }
@@ -522,11 +530,38 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
     /// Spoken status for accessibility.
     static func statusLabel(for call: PeekToolCall) -> String {
+        if call.awaitsAnswer { return "Waiting for an answer" }
         if isEffectivelyRunning(call) { return "Running" }
         if isStoppedDelegate(call) || call.wasStopped { return "Stopped" }
         if call.failed { return "Failed" }
         if call.exitedNonZero { return "Exited \(call.exitCode ?? 0)" }
         return call.isDelegate ? "Sub-agent completed" : "Succeeded"
+    }
+
+    /// A closed sub-agent row: its task over what it is doing now, then over what it found.
+    /// There is always a second line, so nothing below moves as the sub-agent works.
+    static func agentRowHeight(_ typography: TypographySnapshot) -> CGFloat {
+        ToolRowHeader.height + typography.lineHeight(scale: ToolRowHeader.lineScale) + agentRowGap
+    }
+
+    /// Room under the second line, keeping it closer to its own task than to the next row.
+    static let agentRowGap: CGFloat = 5
+
+    /// The second line of a sub-agent's closed row.
+    static func agentStatusText(for call: PeekToolCall) -> String {
+        if call.awaitsAnswer { return "Waiting for an answer" }
+        let nested = call.nestedSummary
+        if isEffectivelyRunning(call) {
+            let ticker = nested?.activeTicker?.prefix { !$0.isNewline } ?? ""
+            return ticker.isEmpty ? "Working" : String(ticker)
+        }
+        if let prompt = call.workerPrompt, prompt.source == "worker" {
+            let result = TranscriptEventCard.reportPreview(prompt.body)
+            if !result.isEmpty { return result }
+        }
+        guard let nested, nested.totalCount > 0 else { return statusLabel(for: call) }
+        let tools = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
+        return nested.failedCount > 0 ? "\(tools) · \(nested.failedCount) failed" : tools
     }
 
     /// Single source of truth for rendered tool card text (shared by drawing and copy).
@@ -567,25 +602,16 @@ final class ToolCardView: NSView, TranscriptRowHosting {
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
 
-        // Sub-agents render as one steady line when collapsed: live ticker while running,
-        // nested tool count once settled. The task is the subject, not the tool name.
+        // The task is the subject, not the tool name.
         if call.isDelegate && !isExpanded {
-            append(call.delegateTitle, label, primary)
-            if let nested = call.nestedSummary, nested.totalCount > 0 {
-                if running {
-                    if let ticker = nested.activeTicker, !ticker.isEmpty {
-                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        append(String(ticker.prefix { !$0.isNewline }), label, theme.secondaryForeground.withAlphaComponent(0.78))
-                    }
-                } else {
-                    out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                    append(nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools", label, secondary)
-                    if nested.failedCount > 0 {
-                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        append("\(nested.failedCount) failed", label, secondary)
-                    }
-                }
-            }
+            let title = call.delegateTitle
+            append(title.prefix(1).uppercased() + title.dropFirst(),
+                   ToolRowHeader.labelFont(typography, weight: .medium),
+                   theme.foreground.withAlphaComponent(running ? 0.94 : 0.82))
+            append("\n" + agentStatusText(for: call), label,
+                   call.awaitsAnswer
+                       ? theme.palette.color(.attention)
+                       : theme.secondaryForeground.withAlphaComponent(running ? 0.76 : 0.68))
             return out
         }
 
@@ -777,8 +803,16 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
-        let textWidth = isExpanded ? max(1, width - textX - Self.expandedTrailingPad) : maxTextWidth
-        let renderedText = isCommand
+        // A sub-agent's second line runs on under its model and clock.
+        let isAgentRow = call.isDelegate && !isExpanded
+        let textWidth: CGFloat = if isExpanded {
+            max(1, width - textX - Self.expandedTrailingPad)
+        } else if isAgentRow {
+            header.maxTextWidth(rowWidth: width - picturesWidth, durationWidth: nil, controlsWidth: reserveControls)
+        } else {
+            maxTextWidth
+        }
+        let renderedText = isCommand || isAgentRow
             ? CommandCard.withTitleTrailingReserve(
                 attributedText,
                 reserve: textWidth - maxTextWidth,
@@ -795,7 +829,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // A command's own line closes it again; its window keeps that line in view.
         let showBottomCollapse = canExpand && isExpanded && !isCommand
-        let contentHeight = isExpanded
+        let contentHeight = isAgentRow ? Self.agentRowHeight(typography) : isExpanded
             ? max(header.height, textHeight + topPad + (isCommand
                 ? CommandCard.bottomPad + (showsAll ? Self.bottomCollapseBarHeight : 0)
                 : Self.expandedBottomPad))
@@ -833,7 +867,9 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: header.height)
+            headerHeight: header.height,
+            blockWidth: isAgentRow ? textWidth : nil,
+            blockMaxY: isAgentRow ? contentHeight - 3 : nil)
         hugRect = layout.hugRect
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's
@@ -1363,7 +1399,7 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
             return title + (payload.failedCount > 0 ? " completed with failures" : " completed")
         }
         switch glyphStatus(for: payload) {
-        case .running: return "Tools running"
+        case .running, .waiting: return "Tools running"
         case .failed: return "Tools failed"
         case .attention: return "Tools completed with failures"
         case .stopped: return "Tools stopped"

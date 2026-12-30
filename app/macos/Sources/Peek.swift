@@ -94,13 +94,16 @@ struct DelegateNestedSummary: Equatable {
     /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
     /// e.g. `"Reading Narration.swift"` or `"Running pytest"`. Nil once settled.
     let activeTicker: String?
+    /// The sub-agent asked its parent something and is stopped until it hears back.
+    var awaitsAnswer = false
 
     func withActiveTicker(_ ticker: String?) -> DelegateNestedSummary {
         DelegateNestedSummary(
             totalCount: totalCount,
             failedCount: failedCount,
             runningCount: runningCount,
-            activeTicker: ticker)
+            activeTicker: ticker,
+            awaitsAnswer: awaitsAnswer)
     }
 }
 
@@ -165,6 +168,9 @@ struct WorkerPrompt: Equatable {
         self.workerID = workerID
         text = workerID + "\n" + body
     }
+
+    /// What was said, without the worker's ID.
+    var body: Substring { text.dropFirst(workerID.count + 1) }
 
     func delegation(parent: String, calls: [String: PeekToolCall]) -> String? {
         if source == "worker_question" { return parent }
@@ -584,6 +590,9 @@ struct PeekToolCall: Identifiable, Equatable {
     /// A `delegate_task` call: its row holds a sub-agent's nested calls and its
     /// output is that sub-agent's Markdown report.
     var isDelegate: Bool { ToolGrouper.isDelegateTool(name) }
+
+    /// A sub-agent stopped on a question to its parent.
+    var awaitsAnswer: Bool { isDelegate && isRunning && nestedSummary?.awaitsAnswer == true }
 
     /// A sub-agent's task as its row titles it. The host formats a delegation as
     /// `role · task → outcome`; named roles and nontrivial outcomes stay, including a task

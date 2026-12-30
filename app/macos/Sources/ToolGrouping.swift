@@ -956,6 +956,12 @@ enum ToolGrouper {
         expansion: GroupExpansion = .init(),
         listedSectionIDs: Set<String> = []
     ) -> Projection {
+        // Questions become rows of their own below, so note who is waiting on one first.
+        let askingAgentRowIDs = Set(rawItems.compactMap { item -> String? in
+            guard case .tool(let call, _) = item.payload, call.isRunning,
+                  let prompt = call.workerPrompt, prompt.source == "worker_question" else { return nil }
+            return prompt.delegateCallID.map { "call-" + $0 }
+        })
         // A worker arrival may be anchored to a thinking row that's about to disappear.
         var rawItems = TranscriptItem.projectWorkerPrompts(in: rawItems)
         if hideThinking { rawItems.removeAll { $0.kind == .thinking } }
@@ -1020,6 +1026,7 @@ enum ToolGrouper {
             var others: [TranscriptItem] = []
             var failedCount = 0
             var runningCount = 0
+            let awaitsAnswer = askingAgentRowIDs.contains(parent.id)
             var scan = range.lowerBound + 1
             while scan < range.upperBound {
                 let child = rawItems[scan]
@@ -1045,7 +1052,7 @@ enum ToolGrouper {
             }
 
             let nestedSummary: DelegateNestedSummary?
-            if toolChildren.isEmpty {
+            if toolChildren.isEmpty, !awaitsAnswer {
                 nestedSummary = nil
             } else {
                 let active = call.isRunning || runningCount > 0
@@ -1055,7 +1062,8 @@ enum ToolGrouper {
                     totalCount: toolChildren.count,
                     failedCount: failedCount,
                     runningCount: runningCount,
-                    activeTicker: (ticker?.isEmpty == false) ? ticker : nil)
+                    activeTicker: (ticker?.isEmpty == false) ? ticker : nil,
+                    awaitsAnswer: awaitsAnswer && call.isRunning)
             }
 
             let trailingSpacing = children.last.map { max($0.spacingAfter, parent.spacingAfter) } ?? parent.spacingAfter
@@ -1189,9 +1197,11 @@ enum ToolGrouper {
                         else { break }
                     } while true
                     if running + completed + unsuccessful > 1 {
-                        let heading = sectionHeading(
-                            agentSectionTitle,
-                            [(running, "running"), (completed, "completed"), (unsuccessful, "incomplete")])
+                        let done = completed + unsuccessful
+                        let heading = running > 0
+                            ? "\(agentSectionTitle)\(headingSeparator)\(done) of \(done + running) done"
+                            : sectionHeading(
+                                agentSectionTitle, [(completed, "completed"), (unsuccessful, "incomplete")])
                         out.insert(TranscriptItem(
                             id: "agents-\(item.id)", payload: .note(text: heading, tone: .agentHeading),
                             spacingAfter: headingSpacingAfter, depth: item.depth), at: start)

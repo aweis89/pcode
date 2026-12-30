@@ -2353,7 +2353,7 @@ struct TranscriptTests {
             output: "## Findings\n\n- **cache** is `stale`")
 
         let compact = ToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compact.string == "auditing the cache")
+        #expect(compact.string == "Auditing the cache\nSub-agent completed")
         #expect(!compact.string.contains("delegate_task"))
 
         let expanded = ToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
@@ -8284,12 +8284,14 @@ struct TranscriptTests {
             let projected = TranscriptItem.projectWorkerPrompts(in: raw)
             #expect(projected.filter { $0.kind == .tool }.count == 1)
             let prompts = projected.filter { $0.kind == .prompt && !$0.isMainTurnPrompt }
-            #expect(prompts.map(\.promptSource) == expected)
+            // Peek doesn't know when a report arrived, so there it shows on its row alone.
+            let shown = raw == peek ? 3 : 4
+            #expect(prompts.map(\.promptSource) == Array(expected.prefix(shown)))
             let text = prompts.compactMap { item -> String? in
                 guard case .prompt(_, let text, false) = item.payload else { return nil }
                 return text
             }
-            #expect(text == ["w1\nA or B?", "w1\nB", "w1\nSure?", "w1\n## Done\n\nWith B"])
+            #expect(text == Array(["w1\nA or B?", "w1\nB", "w1\nSure?", "w1\n## Done\n\nWith B"].prefix(shown)))
             #expect(prompts.allSatisfy { $0.withPayload($0.payload).promptSource == $0.promptSource })
         }
     }

@@ -380,8 +380,17 @@ extension TranscriptTests {
             id: 1, name: "delegate_task", detail: "worker · Advise on SVG → Completed", failed: false,
             elapsedSeconds: 5, command: "", output: result,
             workerPrompt: WorkerPrompt.report(name: "delegate_task", result: result))
+        var late = call
+        late.workerPrompt?.afterItemID = "note"
+        let answer = Self.prose("answer", "Done")
+        // Back before anything else was said, the report is its row's second line.
+        doc.setItems([TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), answer], pinToBottom: true)
+        #expect(doc.items.map(\.id) == ["call-a", "answer"])
+        #expect((doc.mountedRow(forItemID: "call-a") as? ToolCardView)?.textView.textContentStorage.attributedString?.string
+            == "Advise on SVG\nUse one gradient.")
+        // One that came back later also has a line where it arrived.
         doc.setItems([
-            TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), Self.prose("answer", "Done"),
+            TranscriptItem(id: "call-a", payload: .tool(late, isExpanded: false)), Self.prose("note", "Meanwhile"), answer,
         ], pinToBottom: true)
         let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
         let report = try #require(doc.mountedRow(forItemID: "worker-report-call-a") as? PromptRowView)
@@ -390,12 +399,17 @@ extension TranscriptTests {
         row.setHovered(true)
         #expect(!row.glyphView.showsChevron)
 
+        // Both of its lines are the button.
+        for y in [12, row.frame.height - 12] {
+            let point = row.convert(CGPoint(x: ToolRowHeader.textX + 20, y: y), to: doc.superview)
+            #expect(doc.hitTest(point) === row.headerTapButton)
+        }
         row.headerTapButton.performClick(nil)
         report.eventDisclosure.performClick(nil)
         doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
         #expect(opened == ["a", "worker:a", "worker:a"])
         #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
-        #expect(doc.threadMessageID(for: doc.items[1]) == "report:a")
+        #expect(doc.threadMessageID(for: doc.items[2]) == "report:a")
         #expect(report.threadLabel.stringValue == "Report: Advise on SVG · Use one gradient.")
 
         // The icon is part of the button, and rows say what a press does.
@@ -618,6 +632,45 @@ extension TranscriptTests {
         #expect(rows("Review code").contains { $0.id == "retry" })
     }
 
+    @Test @MainActor func aSubAgentStoppedOnAQuestionSaysSoWithoutMovingAnything() throws {
+        let (view, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        func agent(running: Bool) -> TranscriptItem {
+            let call = PeekToolCall(
+                id: 1, name: "delegate_task", detail: "worker · checking totals", failed: false,
+                elapsedSeconds: running ? nil : 2, command: "", isRunning: running)
+            return TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false))
+        }
+        func ask(running: Bool) throws -> TranscriptItem {
+            var prompt = try #require(WorkerPrompt.started(
+                name: "ask_parent", arguments: #"{"question":"Which currency?"}"#, parentWorkerID: "w1"))
+            prompt.delegateCallID = "a"
+            let call = PeekToolCall(
+                id: 2, name: "ask_parent", detail: "", failed: false, elapsedSeconds: nil, command: "",
+                isRunning: running, workerPrompt: prompt)
+            return TranscriptItem(id: "call-q", payload: .tool(call, isExpanded: false), depth: 1)
+        }
+        func lines() -> String? {
+            (doc.mountedRow(forItemID: "call-a") as? ToolCardView)?.textView.textContentStorage.attributedString?.string
+        }
+        doc.setItems([Self.prose("before", "Earlier"), agent(running: true), try ask(running: true),
+                      Self.prose("answer", "Meanwhile")], pinToBottom: true)
+        view.layoutSubtreeIfNeeded()
+        let original = try #require(Self.screenY("answer", doc, view))
+        let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
+        #expect(lines() == "Checking totals\nWaiting for an answer")
+        #expect(row.glyphView.status == .waiting)
+
+        doc.upsertItem(try ask(running: false))
+        view.layoutSubtreeIfNeeded()
+        #expect(lines() == "Checking totals\nWorking")
+        #expect(row.glyphView.status == .running)
+        doc.upsertItem(agent(running: false))
+        view.layoutSubtreeIfNeeded()
+        #expect(lines() == "Checking totals\nSub-agent completed")
+        #expect(abs(try #require(Self.screenY("answer", doc, view)) - original) < 0.5)
+    }
+
     @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
         let (view, doc) = Self.stabilityDoc()
         doc.foldsFinishedWork = false
@@ -635,7 +688,7 @@ extension TranscriptTests {
         doc.upsertItem(agent(4, running: true))
         view.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == ["before", "agents-agent-1", "agent-1", "agent-2", "agent-3", "answer", "agent-4"])
-        #expect(doc.items[1].plainText == "Sub-agents · 3 running")
+        #expect(doc.items[1].plainText == "Sub-agents · 0 of 3 done")
         let original = try #require(Self.screenY("answer", doc, view))
         for id in 1...3 {
             doc.upsertItem(agent(id, running: false, failed: id == 2))
@@ -2317,7 +2370,7 @@ extension TranscriptTests {
             view.layoutSubtreeIfNeeded()
             #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
             if let idx = doc.indexOfItem(id: "agent-\(id)") {
-                #expect(doc.layoutEngine.entries[idx].height == ToolRowHeader.height)
+                #expect(doc.layoutEngine.entries[idx].height == ToolCardView.agentRowHeight(doc.typography))
             }
             if let card = doc.mountedRow(forItemID: "agent-\(id)") as? ToolCardView {
                 #expect(!card.modelBadgeView.isHidden)
