@@ -15,6 +15,11 @@ struct PromptEdit: Equatable {
     /// What was in the composer, put back once the edit is sent or given up.
     let draft: String
     let quotes: [ComposerQuote]
+
+    /// The turn whose prompt this is, which the transcript marks meanwhile.
+    var turnID: String? {
+        if case .turn(let id) = target { id } else { nil }
+    }
 }
 
 extension ComposerSession {
@@ -27,7 +32,19 @@ extension ComposerSession {
         promptEdit = PromptEdit(target: target, prompt: prompt, draft: draft, quotes: quotes)
         quotes = []
         editor.replaceText(with: prompt)
-        focus()
+        revealAndFocus()
+    }
+
+    /// Bring the editor back from behind the docked sub-agents tray or an open question, and
+    /// give it the keyboard: something was just put in it that the user has to see.
+    func revealAndFocus() {
+        if let overview = mountedOverview {
+            MainActor.assumeIsolated {
+                if overview.hidesComposerWhenDocked { overview.setComposerVisibleWhileDocked(true) }
+            }
+        }
+        // A card just folded still answers for the keyboard until SwiftUI updates it.
+        if questionCover.revealIfHidden() { focusEditor() } else { focus() }
     }
 
     /// The edit is over: the quotes that were above the editor come back. The caller sees to its text.
@@ -176,6 +193,7 @@ extension ConversationTree {
 struct PromptEditBar: View {
     @ObservedObject var session: ComposerSession
     let edit: PromptEdit
+    let accent: Color
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     static func detail(for target: PromptEdit.Target, turnRunning: Bool) -> String {
@@ -191,9 +209,10 @@ struct PromptEditBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "square.and.pencil")
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(accent)
             Text("Editing prompt")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: .semibold))
                 .fixedSize()
             Text(Self.detail(for: edit.target, turnRunning: session.isTurnRunning))
                 .font(.system(size: 11))
@@ -214,7 +233,9 @@ struct PromptEditBar: View {
         .foregroundStyle(surfaceColors.foreground.opacity(0.85))
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(surfaceColors.foreground.opacity(0.06)))
+        // The accent the prompt itself is outlined with, so the two read as one thing.
+        .background(RoundedRectangle(cornerRadius: 8).fill(accent.opacity(0.16)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.55), lineWidth: 1))
         .accessibilityElement(children: .contain)
     }
 }

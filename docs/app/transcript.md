@@ -137,7 +137,7 @@ The agent picks the view that suits the change, or else Pcode picks from the cou
 
 Click a comparison for the large view, where pictures zoom and scroll together. Use `←` and `→` (or number keys `1`–`9` for multi-image slideshows) to flip or step between them in one frame, which makes small shifts easy to spot.
 
-When a session includes images, comparisons, drawings, or other attachments, a picture button with their count, next to the session's changes in the title bar, opens all of them in the same slideshow viewer with a filmstrip, auto-play, and a button to jump back to the message where each appeared.
+When a session includes images, comparisons, drawings, or other attachments, a picture button with their count, next to the session's changes in the title bar, opens all of them in the same slideshow viewer with a filmstrip along the top, auto-play, and a button to jump back to the message where each appeared.
 
 When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
 

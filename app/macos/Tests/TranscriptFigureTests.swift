@@ -976,6 +976,10 @@ import Testing
         defer { viewer.close() }
 
         #expect(viewer.shown.file == a)
+        // The slides sit between the header and the picture.
+        let strip = try #require(viewer.filmstrip)
+        let picture = try #require(viewer.shown.view)
+        #expect(strip.frame.minY >= viewer.headerFrame.maxY && strip.frame.maxY <= picture.frame.minY)
         // Left arrow wraps backward to the last slide (never swallowed by comparison case).
         #expect(viewer.handles(try arrow(123)))
         #expect(viewer.shown.file == c)

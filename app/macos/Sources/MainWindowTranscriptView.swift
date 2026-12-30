@@ -573,6 +573,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
                 if docView?.menus.treeSnapshot != snapshot {
                     docView?.applyTreeSnapshot(snapshot)
                 }
+                docView?.setEditingTurn(pane.composer.promptEdit?.turnID)
             }
         }
         scrollView.composerHasSelection = {
