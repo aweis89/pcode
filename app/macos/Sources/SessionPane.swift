@@ -1288,6 +1288,7 @@ final class SessionPane: ObservableObject, Identifiable {
     /// Whether `view` is (inside) one of the views that take this pane's typing.
     func ownsInput(_ view: NSView) -> Bool {
         if let workerEditor, view === workerEditor || view.isDescendant(of: workerEditor) { return true }
+        if composer.questionCover.owns(view) { return true }
         guard let text = composer.textView else { return false }
         return view === text || view.isDescendant(of: text)
     }

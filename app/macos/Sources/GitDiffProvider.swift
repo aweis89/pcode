@@ -684,34 +684,41 @@ struct GitDiffProvider: Sendable {
     func mergeState(
         in directory: String, absolutePaths: [String], base: String? = nil, pullRequestMerged: Bool = false
     ) async -> MergeState? {
+        try? await askMergeState(
+            in: directory, absolutePaths: absolutePaths, base: base, pullRequestMerged: pullRequestMerged)
+    }
+
+    /// Git failed, or has no branch to compare with.
+    private struct NoTelling: Error {}
+
+    /// `mergeState`, telling apart that there is nothing to merge (nil) and that Git can't say.
+    func askMergeState(
+        in directory: String, absolutePaths: [String], base: String?, pullRequestMerged: Bool
+    ) async throws -> MergeState? {
         guard isExistingDirectory(directory) else { return nil }
-        do {
-            var pathspecsByRoot: [String: [String]] = [:]
-            var rootByDirectory: [String: String?] = [:]
-            for path in Set(absolutePaths.map(Self.canonicalPath)) {
-                guard let parent = Self.nearestExistingDirectory(of: path) else { continue }
-                if rootByDirectory[parent] == nil {
-                    rootByDirectory[parent] = try await resolveRepoRoot(in: parent).map(Self.canonicalPath)
-                }
-                guard let root = rootByDirectory[parent] ?? nil, path.hasPrefix(root + "/") else { continue }
-                pathspecsByRoot[root, default: []].append(":(literal)" + path.dropFirst(root.count + 1))
+        var pathspecsByRoot: [String: [String]] = [:]
+        var rootByDirectory: [String: String?] = [:]
+        for path in Set(absolutePaths.map(Self.canonicalPath)) {
+            guard let parent = Self.nearestExistingDirectory(of: path) else { continue }
+            if rootByDirectory[parent] == nil {
+                rootByDirectory[parent] = try await resolveRepoRoot(in: parent).map(Self.canonicalPath)
             }
-            let ownRoot = base == nil ? nil : try await resolveRepoRoot(in: directory).map(Self.canonicalPath)
-            var states: [MergeState] = []
-            for (root, pathspecs) in pathspecsByRoot {
-                switch try await repositoryMergeState(
-                    root: root, pathspecs: pathspecs.sorted(), base: root == ownRoot ? base : nil) {
-                case .untracked: continue
-                case .unknown: return nil
-                case .state(.unmerged) where pullRequestMerged && root == ownRoot && base != nil:
-                    states.append(.merged(base: base ?? "", pushed: nil))
-                case .state(let state): states.append(state)
-                }
-            }
-            return states.max { $0.distanceFromMerged < $1.distanceFromMerged }
-        } catch {
-            return nil
+            guard let root = rootByDirectory[parent] ?? nil, path.hasPrefix(root + "/") else { continue }
+            pathspecsByRoot[root, default: []].append(":(literal)" + path.dropFirst(root.count + 1))
         }
+        let ownRoot = base == nil ? nil : try await resolveRepoRoot(in: directory).map(Self.canonicalPath)
+        var states: [MergeState] = []
+        for (root, pathspecs) in pathspecsByRoot {
+            switch try await repositoryMergeState(
+                root: root, pathspecs: pathspecs.sorted(), base: root == ownRoot ? base : nil) {
+            case .untracked: continue
+            case .unknown: throw NoTelling()
+            case .state(.unmerged) where pullRequestMerged && root == ownRoot && base != nil:
+                states.append(.merged(base: base ?? "", pushed: nil))
+            case .state(let state): states.append(state)
+            }
+        }
+        return states.max { $0.distanceFromMerged < $1.distanceFromMerged }
     }
 
     /// Where recorded changes stand. With their worktree gone, that is whether the branch they

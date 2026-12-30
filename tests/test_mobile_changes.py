@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 
 import pytest
 from mobile_phone import phone_connected
@@ -54,14 +55,21 @@ def test_a_diff_outlives_the_merge_and_the_worktree(repo, saved, tree, look_agai
     found = changes.look()
     assert files(found) == {"two.py": ("added", 10, 0), "new.py": ("added", 1, 0)}
     assert (found["state"], found["base"]) == ("uncommitted", "main")
+
+    def unfinished() -> str:
+        return mobile_changes.unfinished(session_changes.load(saved.directory))
+
+    assert unfinished() == "Has uncommitted changes"
     assert diff(changes, "new.py") == ["@@ -0,0 +1 @@", "+x = 1"]
 
     git(tree.path, "add", "-A")
     git(tree.path, "commit", "-qm", "new")
     session_changes.record(saved.directory, tree.path)
     assert changes.look()["state"] == "unmerged"
+    assert unfinished() == "Not merged into main"
     git(repo, "merge", "-q", "--no-ff", "--no-edit", "feature")
     assert changes.look()["state"] == "merged"
+    assert unfinished() == ""  # The record is from before.
     session_changes.record(saved.directory, tree.path)
     git(repo, "worktree", "remove", "--force", str(tree.path))
     shown = diff(changes, "two.py")
@@ -216,3 +224,27 @@ def test_commits_git_threw_away_show_nothing_else(repo, saved, tree):
     changes = SessionChanges(saved.directory, saved.info)
     (file,) = changes.look()["files"]
     assert changes.diff(file["id"]) == ("", False)
+
+
+def test_unfinished_changes_stay_so_while_git_fails(repo, saved, tree, monkeypatch):
+    (tree.path / "new.py").write_text("x = 1\n")
+    session_changes.record(saved.directory, tree.path)
+    record = session_changes.load(saved.directory)
+    # Committed by the user, which the record doesn't say, and not merged.
+    git(tree.path, "add", "-A")
+    git(tree.path, "commit", "-qm", "by hand")
+    assert mobile_changes.unfinished(record, ask=False) == "Has uncommitted changes"
+    assert mobile_changes.unfinished(record) == "Not merged into main"
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mobile_changes, "_git", fail)
+        assert mobile_changes.unfinished(record) == "Has uncommitted changes"
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "feature")
+    assert mobile_changes.unfinished(record) == ""
+    # Nothing is left to finish.
+    record["uncommitted"] = True
+    git(repo, "worktree", "remove", "--force", str(tree.path))
+    assert mobile_changes.unfinished(record) == ""

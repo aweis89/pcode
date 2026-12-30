@@ -2239,7 +2239,12 @@ final class ComposerSession: ObservableObject {
     static func readingTime(_ text: String) -> TimeInterval { min(max(3, Double(text.count) / 15), 8) }
 
     /// Give the composer the keyboard, now or as soon as it is mounted.
+    /// If an expanded question card is currently hiding this editor, routes focus there instead.
     func focus() {
+        if questionCover.focusIfActive() {
+            clearPendingFocus()
+            return
+        }
         wantsFocus = true
         focusIfWanted()
     }
@@ -2256,6 +2261,7 @@ final class ComposerSession: ObservableObject {
     var canTakeFocus: (() -> Bool)?
 
     weak var mountedOverview: AgentOverviewState?
+    let questionCover = QuestionCoverRegistry()
     private var isInputCovered: Bool {
         guard let mountedOverview else { return false }
         return MainActor.assumeIsolated {
@@ -2263,15 +2269,23 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    /// When the docked sub-agents tray has tucked the main composer away, reveal it first
-    /// and defer opening `popover` until `composerCard` mounts its anchor pill.
+    /// When the docked sub-agents tray or an open question has tucked the main composer away,
+    /// reveal it first and defer opening `popover` until `composerCard` mounts its anchor pill.
     func revealComposerIfHiddenFor(_ popover: PendingPopover) -> Bool {
-        guard let overview = mountedOverview else { return false }
-        let hidden = MainActor.assumeIsolated { overview.hidesComposerWhenDocked }
-        guard hidden else { return false }
-        MainActor.assumeIsolated { overview.setComposerVisibleWhileDocked(true) }
-        pendingPopover = popover
-        return true
+        if popover == .model, modelPillAnchors > 0 { return false }
+        if let overview = mountedOverview {
+            let hidden = MainActor.assumeIsolated { overview.hidesComposerWhenDocked }
+            if hidden {
+                MainActor.assumeIsolated { overview.setComposerVisibleWhileDocked(true) }
+                pendingPopover = popover
+                return true
+            }
+        }
+        if questionCover.revealIfHidden() {
+            pendingPopover = popover
+            return true
+        }
+        return false
     }
 
     private func focusIfWanted() {

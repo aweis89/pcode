@@ -120,8 +120,8 @@ final class SidebarStore: ObservableObject {
         selectedPane().map { Unread.key(sessionID: $0.sessionID, paneID: $0.id) }
     }
 
-    /// What the Tidy Up sheet shows, while it is open.
-    @Published var tidyingUp: TidyUp?
+    /// What the Mark All Done sheet shows, while it is open.
+    @Published var markingAllDone: MarkAllDone?
 
     /// The sidebar lists only unread sessions, flat. Not kept across launches.
     @Published var unreadFilterOn = false {
@@ -239,22 +239,21 @@ final class SidebarStore: ObservableObject {
         return facts.isDone(row, activity: activity, isPinned: history.isStarred(id)) ? .reopen : .markDone
     }
 
-    /// Whether Mark All Done takes `row`. It leaves pins, unsent messages and what waits on the
-    /// user (a question, failure or review): marking those done answers them, which has to be a
-    /// choice about each one.
+    /// Whether Mark All Done offers `row`. It leaves out pins and what waits on the user (a
+    /// question, failure or review), which marking done would answer.
     func marksDoneWithAll(_ row: SidebarRow) -> Bool {
-        if case .pane(let pane) = row, pane.hasDraft { return false }
         guard doneAction(for: row) == .markDone, row.sessionID.map(history.isStarred) == false else { return false }
         let facts = rowFacts()
         return facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
             && facts.workStatus(for: row)?.needsAction != true
     }
 
-    /// The sessions Mark All Done would take now.
-    var rowsToMarkDone: [SidebarRow] {
+    var todoRows: [SidebarRow] {
         guard groupMode == .todo else { return [] }
-        return flatSections().first { $0.kind == .todo }?.entries.map(\.row).filter(marksDoneWithAll) ?? []
+        return flatSections().first { $0.kind == .todo }?.entries.map(\.row) ?? []
     }
+
+    var canMarkAllDone: Bool { todoRows.contains(where: marksDoneWithAll) }
 
     /// The button a row in a flat list always shows: what puts the session away in this view.
     func rowButton(for row: SidebarRow) -> DoneAction? {

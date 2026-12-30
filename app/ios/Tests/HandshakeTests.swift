@@ -359,7 +359,7 @@ struct HandshakeTests {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let gateway = Gateway(machines: Machines(defaults: defaults), answerSeconds: 1, defaults: defaults, phoneKey: { PhoneKey() })
+        let gateway = Gateway(machines: Machines(defaults: defaults), answerSeconds: 15, defaults: defaults, phoneKey: { PhoneKey() })
         gateway.connect(to: server)
         try await until { gateway.isListCurrent }
         #expect(gateway.syncsPins)

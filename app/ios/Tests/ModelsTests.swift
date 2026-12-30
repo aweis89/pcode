@@ -674,8 +674,6 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "hello", "version": 2, "usage": true}"#) == .hello(version: 2, usage: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "read_sync": true}"#) == .hello(version: 2, readSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
-        #expect(try decode(#"{"type": "hello", "version": 2, "tidy": true}"#) == .hello(version: 2, tidy: true))
-        #expect(try decode(#"{"type": "auto_done", "days": 3}"#) == .autoDone(days: 3))
         #expect(try decode(#"{"type": "hello", "version": 2, "done_sync": true}"#) == .hello(version: 2, doneSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "reports": true}"#) == .hello(version: 2, reports: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))

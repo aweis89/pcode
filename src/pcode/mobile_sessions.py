@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import json
+import logging
+import math
 import os
 import threading
 import time
@@ -23,6 +25,7 @@ from pathlib import Path
 from pcode import session_changes
 from pcode.closing_question import session_ends_asking
 from pcode.host_protocol import HostEntry, list_hosts, list_stopped
+from pcode.mobile_changes import unfinished
 from pcode.notifications import (
     ATTENTION_KINDS,
     AskedQuestion,
@@ -35,6 +38,8 @@ from pcode.notifications import (
 from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, read_info, session_root
 from pcode.worktree import DETACHED
 
+logger = logging.getLogger(__name__)
+
 # The newest sessions a phone gets; what needs the user or runs comes on top of it.
 SESSION_LIMIT = 100
 # As many older ones come too while they are still to do.
@@ -44,8 +49,8 @@ FAILURE_SECONDS = 3 * 86400.0
 # Days without activity after which a session counts as done where Pcode.app never said
 # which are, so that a phone doesn't list years of them.
 QUIET_DAYS = 3
-# What a phone chose for auto-done is kept with its done marks, under a name no session has.
-AUTO_DONE = "*"
+# How long an answer from Git about unmerged changes is good for.
+CHANGES_SECONDS = 60.0
 # Cap saved phone choices so the shared files stay small.
 _PHONE_CHOICE_LIMIT = 1000
 
@@ -122,12 +127,7 @@ class _PhoneChoices:
             # Strictly monotonic so Pcode.app can track what it absorbed with one timestamp.
             updated = max(time.time(), newest + 0.001)
             choices |= {session: _Choice(value, updated, count) for session, count in turns.items()}
-            # The one about auto-done has to outlast any number about sessions.
-            kept = sorted(
-                choices.items(),
-                key=lambda item: (item[0] == AUTO_DONE, item[1].updated),
-                reverse=True,
-            )
+            kept = sorted(choices.items(), key=lambda item: item[1].updated, reverse=True)
             payload = {
                 "sessions": {
                     session: {
@@ -244,23 +244,18 @@ class _Done:
     after_days: int = QUIET_DAYS
     # Sessions whose work needs the user, such as a pull request with failed checks.
     needing_action: frozenset[str] = frozenset()
-    # Why the work of a session isn't finished, such as an open pull request.
+    # Why the work of a session isn't finished as far as the app's board knows, such as an open
+    # pull request.
     open_work: dict[str, str] = field(default_factory=dict)
-    # When a phone turned auto-done off, until the app has it. What was done by then stays so,
-    # as in the app (`HistoryStore.keepQuietDone`).
-    turned_off: float | None = None
-
-    @property
-    def auto_days(self) -> int:
-        """After how many quiet days sessions are done by themselves now, 0 for never."""
-        return 0 if self.turned_off is not None else self.after_days
+    # Sessions whose pull request GitHub says is merged.
+    merged_work: frozenset[str] = frozenset()
 
     @classmethod
     def load(cls) -> _Done:
         marks, after_days, applied = {}, QUIET_DAYS, 0.0
         needing_action: frozenset[str] = frozenset()
         open_work: dict[str, str] = {}
-        turned_off = None
+        merged_work: frozenset[str] = frozenset()
         try:
             saved = json.loads((session_root().parent / "app-done.json").read_text())
             marks = {
@@ -276,24 +271,14 @@ class _Done:
             after_days = int(saved["after_days"])
             needing_action = frozenset(saved.get("needing_action") or ())
             open_work = dict(saved.get("open_work") or {})
+            merged_work = frozenset(saved.get("merged_work") or ())
             applied = float(saved.get("mobile_applied") or 0.0)
         except OSError, ValueError, KeyError, TypeError, AttributeError:
             pass  # The app never ran here, or is older than this.
         for session, choice in _phone_done.load().items():
-            if choice.updated <= applied:
-                continue
-            if session != AUTO_DONE:
+            if choice.updated > applied:
                 marks[session] = _DoneMark(choice.value, choice.turns, choice.updated)
-            elif choice.value:
-                after_days = after_days or QUIET_DAYS
-            elif after_days:
-                turned_off = choice.updated
-        return cls(marks, after_days, needing_action, open_work, turned_off)
-
-    def is_quiet(self, session: str, used: float, days: int, now: float) -> bool:
-        """Whether it went `days` without use: a turn, a mark, or its reply being read."""
-        mark = self.marks.get(session)
-        return now - max(mark.at if mark else 0.0, used) > days * 86400
+        return cls(marks, after_days, needing_action, open_work, merged_work)
 
     def has(
         self, session: str, turns: int, *,
@@ -314,12 +299,11 @@ class _Done:
             return True
         if in_use or needs_action:
             return False
-        now = time.time() if self.turned_off is None else self.turned_off
-        return marked or (
-            self.after_days > 0
-            and self.is_quiet(session, used, self.after_days, now)
-            and not held()
-        )
+        if marked:
+            return True
+        last = max(mark.at if mark else 0.0, used)
+        quiet = self.after_days > 0 and time.time() - last > self.after_days * 86400
+        return quiet and not held()
 
 
 class SessionIndex:
@@ -333,7 +317,10 @@ class SessionIndex:
         self._attentions: dict[str, tuple[tuple[int, int, int], SessionNotification | None]] = {}
         # Whether a session's last message asks the user something, by when it was last saved.
         self._asking: dict[str, tuple[str, bool]] = {}
-        self.auto_days = 0
+        # Why a session's changes aren't finished, by its record and when Git was asked.
+        self._unfinished: dict[str, tuple[int, float, str]] = {}
+        self._to_ask: set[str] = set()
+        self._is_asking = False
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
 
@@ -371,7 +358,6 @@ class SessionIndex:
         with self._lock:
             infos, hosts = self._infos(), self._hosts()
             unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
-            self.auto_days = done.auto_days
             idled = {entry.session_id: entry for entry in list_stopped()}
             running = {host.session_id for host in hosts}
             rows = [
@@ -443,17 +429,62 @@ class SessionIndex:
                 _phone_unread.record(False, turns)
         return any(found.session for found, _ in named)
 
-    def set_auto_done(self, on: bool) -> bool:
-        """Record that a phone turned auto-done on or off."""
-        _phone_done.record(on, {AUTO_DONE: 0})
-        return True
-
     def _asks(self, info: SessionInfo) -> bool:
         known = self._asking.get(info.id)
         if known is None or known[0] != info.updated:
             known = info.updated, session_ends_asking(session_root() / info.id)
             self._asking[info.id] = known
         return known[1]
+
+    def _changes(self, session: str) -> str:
+        """Why `session`'s own changes aren't finished: uncommitted, or not merged yet."""
+        directory = session_root() / session
+        try:
+            changed = (directory / session_changes.FILE).stat().st_mtime_ns
+        except OSError:
+            return ""
+        known = self._unfinished.get(session)
+        if known is None or known[0] != changed:
+            # What the record says will do until Git has answered.
+            reason = unfinished(session_changes.load(directory) or {}, ask=False)
+            known = self._unfinished[session] = changed, -math.inf, reason
+        # Once finished it stays so, until the session changes more.
+        if known[2] and time.monotonic() - known[1] > CHANGES_SECONDS:
+            self._to_ask.add(session)
+            # From now on, so that the next poll doesn't ask again meanwhile.
+            self._unfinished[session] = changed, time.monotonic(), known[2]
+            if not self._is_asking:
+                self._is_asking = True
+                threading.Thread(target=self._ask_git, daemon=True).start()
+        return known[2]
+
+    def _ask_git(self) -> None:
+        """Ask Git about the changes in `_to_ask`, one session at a time and without the lock:
+        it can be slow, and a phone may be opening a session or answering a question."""
+        while True:
+            with self._lock:
+                if not self._to_ask:
+                    self._is_asking = False
+                    return
+                session = self._to_ask.pop()
+                changed, _, reason = self._unfinished[session]
+            try:
+                reason = unfinished(session_changes.load(session_root() / session) or {})
+            except Exception:
+                logger.exception("Could not tell whether the changes of %s are merged", session)
+            with self._lock:
+                if self._unfinished[session][0] == changed:
+                    self._unfinished[session] = changed, time.monotonic(), reason
+
+    def _hold(self, session: str, info: SessionInfo | None, done: _Done) -> str:
+        """Why a session may still need the user, empty when nothing says so. Whether it is
+        unread the phone knows by itself."""
+        if reason := done.open_work.get(session):
+            return reason
+        # A squash merge can look unmerged to Git, until it is fetched.
+        if session not in done.merged_work and (reason := self._changes(session)):
+            return reason
+        return "Ended with a question" if info and self._asks(info) else ""
 
     def question(self, identity: str) -> dict | None:
         """The open `ask_user` question waiting on `identity`, or None."""
@@ -591,30 +622,26 @@ class SessionIndex:
         # a session not saved yet.
         if done and session and not working and not (host and host.waiting_for_user):
             saved = _timestamp(info.updated) if info else host.updated
-            used, in_use = max(saved, read_at), pinned or group in (NEEDS, RUNNING)
+            in_use = group in (NEEDS, RUNNING)
             row["done"] = done.has(
                 session,
                 info.turns if info else host.turns,
                 updated=saved,
-                used=used,
+                used=max(saved, read_at),
                 failed=failed,
-                in_use=in_use,
-                held=lambda: unseen or session in done.open_work or bool(info and self._asks(info)),
+                in_use=pinned or in_use,
+                held=lambda: unseen or bool(self._hold(session, info, done)),
             )
             mark = done.marks.get(session)
             if row["done"] and not (mark and mark.done):
                 row["quiet"] = True  # By itself, so a draft on the phone holds it back.
-            days = done.auto_days or QUIET_DAYS
-            if (
-                not (row["done"] or in_use or failed)
-                and done.is_quiet(session, used, days, time.time())
-            ):  # fmt: skip
-                # For Tidy Up. The phone knows by itself what is unread.
-                row["quiet"] = True
-                if reason := done.open_work.get(session):
+            # Also of a failure, which the phone can clear by itself.
+            if not (row["done"] or pinned) and (failed or not in_use):
+                reason = self._hold(session, info, done)
+                if not reason and failed and not in_use:
+                    reason = "The last turn failed"
+                if reason:
                     row["held"] = reason
-                elif info and self._asks(info):
-                    row["held"] = "Ended with a question"
         if forked_from:
             row["forked_from"] = forked_from
         if group == RUNNING:

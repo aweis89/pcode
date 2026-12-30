@@ -2,38 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Visual mode of the current draft text for subtle composer border and badge cues.
-enum ComposerDraftMode: Equatable {
-    case normal
-    case shell
-    /// The first word names a command (or alias) the catalog knows.
-    case command
-    /// A `/` word still being typed that some command name starts with.
-    case partialCommand
-    /// A finished `/` word no command answers to (`/wrong`, `/wrong args`).
-    case unknownCommand
-
-    var isCommand: Bool { self == .command || self == .partialCommand || self == .unknownCommand }
-
-    /// Whether the strip above the editor carries a badge for it. A recognized command has
-    /// none, so typing one never opens the strip.
-    var showsBadge: Bool { self == .shell || self == .unknownCommand }
-
-    static func classify(_ raw: String, catalog: CommandCatalog) -> Self {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .normal }
-        if ComposerSession.isShellCommand(trimmed) { return .shell }
-        guard trimmed.hasPrefix("/"), !ComposerSession.isPathPrompt(trimmed, catalog: catalog),
-              let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init)
-        else { return .normal }
-        if catalog.recognizes(first) { return .command }
-        // Nothing typed after the word yet: it may still grow into a command name.
-        let stillTyping = trimmed == first && !(raw.last?.isWhitespace ?? false)
-        if stillTyping, catalog.hasCommand(startingWith: first) { return .partialCommand }
-        return catalog.knowsSessionCommands ? .unknownCommand : .partialCommand
-    }
-}
-
 /// A native-composer session pane: the transcript above, and below it an opaque composer
 /// tray with an elevated card, integrated toolbar (model, context, files, send mode,
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
@@ -270,10 +238,24 @@ struct NativeSessionPaneContent: View {
         !session.state.context.isEmpty ? session.state.context : pane.contextUsage
     }
 
+    private var keepsEditorForDraft: Bool {
+        hasDraft || session.promptEdit != nil || !session.quotes.isEmpty
+            || !session.draftImages.isEmpty || !session.draftLines.isEmpty
+            || dictation.isActive(for: session)
+            || session.filePicker != nil || sandboxPopoverShown || contextPopoverShown
+    }
+
+    private func questionHidesComposer(expanded: Bool) -> Bool {
+        SessionQuestionHost.hidesComposer(
+            interactive: interactive, viewingWorker: agentUI.selectedAgentID != nil,
+            hasApproval: session.pendingApproval != nil,
+            questionExpanded: expanded, keepsEditor: keepsEditorForDraft)
+    }
+
     /// The context meter rides the row above the editor when that row is shown;
     /// otherwise it stays in the card beside the send button.
-    private var contextAboveEditor: Bool {
-        !overviewHidesComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+    private func contextAboveEditor(hideComposer: Bool) -> Bool {
+        !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
     }
 
     private var draftProject: DraftProjectControls? {
@@ -312,11 +294,6 @@ struct NativeSessionPaneContent: View {
             // A pane made shorter caps the drawer lower than it has been.
             let drawerLimit = PlanDrawerLayout.listMaxHeight(transcriptHeight: transcriptHeight)
                 .map { $0 + PlanDrawerLayout.chromeHeight } ?? 0
-            let hideComposer = overviewHidesComposer
-            let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
-                || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
-                || draftMode.showsBadge || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
-            let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
@@ -392,159 +369,11 @@ struct NativeSessionPaneContent: View {
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
-                VStack(spacing: Self.stripCardSpacing) {
-                    cards(
-                        verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
-                        showsQuestion: interactive)
-                    if workerID == nil, !hideComposer, let edit = session.promptEdit {
-                        PromptEditBar(session: session, edit: edit)
-                    }
-                    if workerID == nil, !hideComposer, !session.quotes.isEmpty {
-                        ComposerQuoteList(quotes: session.quotes, accent: Color(nsColor: theme.accent)) { quote in
-                            session.quotes.removeAll { $0.id == quote.id }
-                            session.focus()
-                        }
-                    }
-                    if workerID == nil, !hideComposer, !session.draftImages.isEmpty || !session.draftLines.isEmpty {
-                        ComposerAttachmentStrip(session: session, theme: theme) { reference in
-                            pane.openFileInInspector(
-                                path: reference.file(in: session.referenceDirectory()).path,
-                                line: reference.lines.lowerBound, endLine: reference.lines.upperBound)
-                        }
-                    }
-                    let ownsModel = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
-                    let parts = ComposerPlacement(
-                        style: style, scale: controlScale, buttonsFit: style.buttonsInToolbar(cardWidth: cardWidth),
-                        controlsJoinEditor: ownsModel, hasEditor: !hideComposer)
-                    ComposerFrame(
-                        placement: parts,
-                        surface: ComposerSurface(
-                            style: style, theme: theme, background: baseBackgroundNSColor,
-                            focused: isFocused, tint: draftTint),
-                        showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
-                        dictation: dictation.isActive(for: session) ? dictation : nil, dictationAccent: theme.accent,
-                        onStop: session.isTurnRunning && interactive ? { session.cancel() } : nil,
-                        hidesControlsFromAccessibility: !showsActivityStrip && !interactive
-                    ) {
-                        fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
-                            if let workerID {
-                                WorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
-                                    .pcodeIdealWidth(atMost: 260)
-                                    .layoutPriority(1)
-                            } else if !hideComposer {
-                                paneControls(
-                                    width: cardWidth, canSwitchAgents: showsResult, modelControls: modelControls)
-                            }
-                            NativeActivityStrip(
-                                pane: pane,
-                                hasTitleControls: hasTitleControls,
-                                sideInTitleBar: sideInTitleBar,
-                                status: session.composerStatus,
-                                tasks: session.state.plan,
-                                mcp: session.mcpState,
-                                mcpPopoverShown: $mcpPopoverShown,
-                                planShown: showsPlanDrawer || inlinePlan != nil,
-                                interactive: interactive,
-                                session: session,
-                                btwDrawer: session.btwDrawer,
-                                commandsStore: pane.commandsStore,
-                                agentsStore: pane.agentsStore,
-                                showsThinking: pane.showsThinking,
-                                showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
-                                activeAgentsStripEnabled: showsResult,
-                                viewingWorker: workerID != nil,
-                                colorScheme: colorScheme,
-                                showsCompactStop: session.isTurnRunning && interactive,
-                                onTogglePlan: interactive ? { togglePlan() } : nil,
-                                onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
-                                    pane.showActiveAgent(agentID)
-                                } : nil,
-                                onOpenJobsPill: (interactive && canOpenInspector) ? {
-                                    workspace?.dismissDockedConductorIfNeeded()
-                                    pane.flushDeferredInspectorEvents()
-                                    let targetID = pane.commandsStore.postTurnFailedJobIDs.last
-                                        ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
-                                    pane.commandsStore.clearPostTurnFailedJobs()
-                                    pane.inspectorState.openCommand(callID: targetID)
-                                } : nil,
-                                context: contextAboveEditor ? activeContext : "",
-                                contextPopoverShown: $contextPopoverShown,
-                                controlScale: controlScale,
-                                showsLatest: showsLatest)
-                        }
-                    } leading: {
-                        leadingControls(inlineAgents: !showStrip && showsResult)
-                    } trailing: {
-                        trailingControls
-                    } editor: {
-                        Group {
-                            if let workerID {
-                                WorkerComposer(
-                                    pane: pane, store: pane.agentsStore, id: workerID, theme: theme,
-                                    maxHeight: maxEditor, isFocused: $isFocused, style: style)
-                                    .id(workerID)
-                            } else {
-                                composerCard(
-                                    editorHeight: editorHeight, placement: parts,
-                                    inlineAgents: !showStrip && showsResult)
-                            }
-                        }
-                        .onAppear {
-                            composerCardMounted = true
-                            consumePendingPopover()
-                        }
-                        .onDisappear { composerCardMounted = false }
-                    }
-                    .coordinateSpace(name: Self.composerFrameSpace)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerStackHeight = $0 }
-                    .overlay(alignment: .topLeading) {
-                        if interactive, workerID == nil, !hideComposer {
-                            ComposerCompletionLayer(
-                                completion: session.completion,
-                                maxWidth: cardWidth,
-                                maxHeight: completionMaxHeight,
-                                anchorX: { session.menuAnchorX(leadingOffset: editorLeadingOffset) },
-                                onAccept: { session.takeRow($0) })
-                        }
-                    }
-                }
-                .frame(width: cardWidth)
-                .overlay(alignment: .top) {
-                    // The guide sits on the ZStack: SwiftUI drops one on content inside an `if`.
-                    ZStack {
-                        if let toast = session.toast {
-                            toastPill(toast)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .allowsHitTesting(session.toastAction != nil)
-                                .transition(Motion.toastTransition(reduceMotion: reduceMotion))
-                        } else if interactive, let fork = session.backgroundFork {
-                            BackgroundForkLine(
-                                fork: fork, foreground: surfaceColors.foreground, accent: Color(nsColor: theme.accent),
-                                workspace: quickKeysWorkspace, pane: pane)
-                                .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
-                                .transition(Motion.toastTransition(reduceMotion: reduceMotion))
-                        } else if interactive, let suggestion = dictation.suggestion(for: session) {
-                            // The user just fixed a dictated word: offer to remember it.
-                            DictationSuggestionChip(
-                                offer: suggestion.offer, foreground: surfaceColors.foreground,
-                                surface: cardSurfaceColor, accent: theme.accent, isDark: theme.isDark)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .transition(Motion.toastTransition(reduceMotion: reduceMotion))
-                        }
-                    }
-                    .alignmentGuide(.top) { $0[.bottom] + 8 }
-                }
-                .padding(.top, (!hideComposer || showsActivityStrip) ? 6 : 0)
-                .padding(.bottom, hideComposer ? (showsActivityStrip ? 6 : 0) : style.trayBottomPadding)
-                .frame(maxWidth: .infinity)
-                .background(baseBackgroundColor)
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: InspectorOverlayBottomInsetKey.self,
-                            value: proxy.size.height
-                        )
-                    }
+                SessionQuestionScope(workspace: workspace, pane: pane, interactive: interactive) { expanded in
+                    trayContent(
+                        geometry: geometry, maxEditor: maxEditor, editorHeight: editorHeight, cardWidth: cardWidth,
+                        completionMaxHeight: completionMaxHeight, showsResult: showsResult, peekResult: peekResult,
+                        workerID: workerID, questionExpanded: expanded)
                 }
                 .zIndex(1)
             }
@@ -624,13 +453,19 @@ struct NativeSessionPaneContent: View {
                 if hidden {
                     sandboxPopoverShown = false
                     contextPopoverShown = false
-                    session.dismissModelPopover()
+                    if session.modelPillAnchors == 0 { session.dismissModelPopover() }
                     session.dismissFilePicker()
                 } else {
                     consumePendingPopover()
                 }
             }
+            .onChange(of: keepsEditorForDraft) { wasKeeping, keeps in
+                if keeps || (wasKeeping && isFocused) {
+                    SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane)
+                }
+            }
             .onDisappear {
+                session.questionCover.setRevealer(id: viewerID, nil)
                 session.uiPopoverOpenCount = 0
                 session.setViewer(viewerID, visible: nil)
             }
@@ -705,6 +540,9 @@ struct NativeSessionPaneContent: View {
             pane.agentsStore.overview.setComposerVisibleWhileDocked(true)
             return
         }
+        if pending != .mcp && SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane) {
+            return
+        }
         if pending != .mcp && !composerCardMounted { return }
         session.pendingPopover = nil
         DispatchQueue.main.async {
@@ -751,7 +589,7 @@ struct NativeSessionPaneContent: View {
                 ComposerViModeBadge(
                     mode: viMode, accent: theme.accent, isDark: theme.isDark, scale: controlScale)
             }
-            if !contextAboveEditor, !activeContext.isEmpty {
+            if !contextAboveEditor(hideComposer: overviewHidesComposer), !activeContext.isEmpty {
                 ContextUsageButton(
                     session: session, raw: activeContext, scale: controlScale, interactive: interactive,
                     popoverShown: $contextPopoverShown)
@@ -1130,7 +968,178 @@ struct NativeSessionPaneContent: View {
             .eraseToAnyPublisher()
     }
 
-    @ViewBuilder private func cards(verticalPadding: CGFloat, paneHeight: CGFloat, showsQuestion: Bool) -> some View {
+    private func trayContent(
+        geometry: GeometryProxy, maxEditor: CGFloat, editorHeight: CGFloat, cardWidth: CGFloat,
+        completionMaxHeight: CGFloat?, showsResult: Bool, peekResult: Bool, workerID: String?,
+        questionExpanded: Bool
+    ) -> some View {
+        let qHides = questionHidesComposer(expanded: questionExpanded)
+        let hideComposer = overviewHidesComposer || qHides
+        let showStrip = workerID != nil
+            || (!hideComposer && (placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+                || draftProject != nil || session.isConductor || !hasTitleControls
+                || draftMode.showsBadge || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"))
+            || showsActivityStrip
+        let showsPlanDrawer = workerID == nil && interactive && !peekResult && PlanPlacement.showsDrawer(
+            open: session.planDrawerOpen, hasPlan: !session.state.plan.isEmpty,
+            inlineVisible: inlinePlan != nil, finding: findBarShown)
+        let noticeVerticalPadding: CGFloat = (overviewHidesComposer && !showsActivityStrip) ? 6 : 0
+        let mountsFrame = showStrip || !hideComposer || dictation.isActive(for: session)
+        return VStack(spacing: Self.stripCardSpacing) {
+            cards(
+                verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
+                showsQuestion: interactive, questionHidesComposer: qHides)
+            if workerID == nil, !hideComposer, let edit = session.promptEdit {
+                PromptEditBar(session: session, edit: edit)
+            }
+            if workerID == nil, !hideComposer, !session.quotes.isEmpty {
+                ComposerQuoteList(quotes: session.quotes, accent: Color(nsColor: theme.accent)) { quote in
+                    session.quotes.removeAll { $0.id == quote.id }
+                    session.focus()
+                }
+            }
+            if workerID == nil, !hideComposer, !session.draftImages.isEmpty || !session.draftLines.isEmpty {
+                ComposerAttachmentStrip(session: session, theme: theme) { reference in
+                    pane.openFileInInspector(
+                        path: reference.file(in: session.referenceDirectory()).path,
+                        line: reference.lines.lowerBound, endLine: reference.lines.upperBound)
+                }
+            }
+            if mountsFrame {
+                let ownsModel = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+                let parts = ComposerPlacement(
+                    style: style, scale: controlScale, buttonsFit: style.buttonsInToolbar(cardWidth: cardWidth),
+                    controlsJoinEditor: ownsModel, hasEditor: !hideComposer)
+                ComposerFrame(
+                    placement: parts,
+                    surface: ComposerSurface(
+                        style: style, theme: theme, background: baseBackgroundNSColor,
+                        focused: isFocused, tint: draftTint),
+                    showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
+                    dictation: dictation.isActive(for: session) ? dictation : nil, dictationAccent: theme.accent,
+                    onStop: session.isTurnRunning && interactive ? { session.cancel() } : nil,
+                    hidesControlsFromAccessibility: !showsActivityStrip && !interactive
+                ) {
+                    fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
+                        if let workerID {
+                            WorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
+                                .pcodeIdealWidth(atMost: 260)
+                                .layoutPriority(1)
+                        } else if !hideComposer {
+                            paneControls(
+                                width: cardWidth, canSwitchAgents: showsResult, modelControls: modelControls)
+                        }
+                        NativeActivityStrip(
+                            pane: pane, hasTitleControls: hasTitleControls, sideInTitleBar: sideInTitleBar,
+                            status: session.composerStatus, tasks: session.state.plan, mcp: session.mcpState,
+                            mcpPopoverShown: $mcpPopoverShown, planShown: showsPlanDrawer || inlinePlan != nil,
+                            interactive: interactive, session: session, btwDrawer: session.btwDrawer,
+                            commandsStore: pane.commandsStore, agentsStore: pane.agentsStore,
+                            showsThinking: pane.showsThinking,
+                            showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
+                            activeAgentsStripEnabled: showsResult, viewingWorker: workerID != nil,
+                            colorScheme: colorScheme, showsCompactStop: session.isTurnRunning && interactive,
+                            onTogglePlan: interactive ? { togglePlan() } : nil,
+                            onOpenWaitingWorker: (interactive && showsResult) ? { pane.showActiveAgent($0) } : nil,
+                            onOpenJobsPill: (interactive && canOpenInspector) ? {
+                                workspace?.dismissDockedConductorIfNeeded()
+                                pane.flushDeferredInspectorEvents()
+                                let targetID = pane.commandsStore.postTurnFailedJobIDs.last
+                                    ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                                pane.commandsStore.clearPostTurnFailedJobs()
+                                pane.inspectorState.openCommand(callID: targetID)
+                            } : nil,
+                            context: contextAboveEditor(hideComposer: hideComposer) ? activeContext : "",
+                            contextPopoverShown: $contextPopoverShown, controlScale: controlScale,
+                            showsLatest: showsLatest)
+                    }
+                } leading: {
+                    leadingControls(inlineAgents: !showStrip && showsResult)
+                } trailing: {
+                    trailingControls
+                } editor: {
+                    Group {
+                        if let workerID {
+                            WorkerComposer(
+                                pane: pane, store: pane.agentsStore, id: workerID, theme: theme,
+                                maxHeight: maxEditor, isFocused: $isFocused, style: style)
+                                .id(workerID)
+                        } else {
+                            composerCard(
+                                editorHeight: editorHeight, placement: parts,
+                                inlineAgents: !showStrip && showsResult)
+                        }
+                    }
+                    .onAppear {
+                        composerCardMounted = true
+                        consumePendingPopover()
+                    }
+                    .onDisappear { composerCardMounted = false }
+                }
+                .coordinateSpace(name: Self.composerFrameSpace)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerStackHeight = $0 }
+                .overlay(alignment: .topLeading) {
+                    if interactive, workerID == nil, !hideComposer {
+                        ComposerCompletionLayer(
+                            completion: session.completion, maxWidth: cardWidth, maxHeight: completionMaxHeight,
+                            anchorX: { session.menuAnchorX(leadingOffset: editorLeadingOffset) },
+                            onAccept: { session.takeRow($0) })
+                    }
+                }
+            }
+        }
+        .frame(width: cardWidth)
+        .overlay(alignment: .top) {
+            ZStack {
+                if let toast = session.toast {
+                    toastPill(toast)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .allowsHitTesting(session.toastAction != nil)
+                        .transition(Motion.toastTransition(reduceMotion: reduceMotion))
+                } else if interactive, let fork = session.backgroundFork {
+                    BackgroundForkLine(
+                        fork: fork, foreground: surfaceColors.foreground, accent: Color(nsColor: theme.accent),
+                        workspace: quickKeysWorkspace, pane: pane)
+                        .modifier(ToastPill(surface: cardSurfaceColor, isDark: theme.isDark))
+                        .transition(Motion.toastTransition(reduceMotion: reduceMotion))
+                } else if interactive, let suggestion = dictation.suggestion(for: session) {
+                    DictationSuggestionChip(
+                        offer: suggestion.offer, foreground: surfaceColors.foreground,
+                        surface: cardSurfaceColor, accent: theme.accent, isDark: theme.isDark)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(Motion.toastTransition(reduceMotion: reduceMotion))
+                }
+            }
+            .alignmentGuide(.top) { $0[.bottom] + 8 }
+        }
+        .padding(.top, (!overviewHidesComposer || showsActivityStrip) ? 6 : 0)
+        .padding(.bottom, overviewHidesComposer ? (showsActivityStrip ? 6 : 0) : style.trayBottomPadding)
+        .frame(maxWidth: .infinity)
+        .background(baseBackgroundColor)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: InspectorOverlayBottomInsetKey.self, value: proxy.size.height)
+            }
+        }
+        .onChange(of: qHides, initial: true) { _, hidden in
+            session.questionCover.setRevealer(id: viewerID, hidden ? { [weak workspace, weak pane] in
+                guard let pane else { return false }
+                return SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane)
+            } : nil)
+            if hidden {
+                sandboxPopoverShown = false
+                contextPopoverShown = false
+                if session.modelPillAnchors == 0 { session.dismissModelPopover() }
+                session.dismissFilePicker()
+            } else {
+                consumePendingPopover()
+            }
+        }
+    }
+
+    @ViewBuilder private func cards(
+        verticalPadding: CGFloat, paneHeight: CGFloat, showsQuestion: Bool, questionHidesComposer: Bool
+    ) -> some View {
         if let approval = session.pendingApproval {
             ApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
                 .id(approval.id)
@@ -1138,8 +1147,12 @@ struct NativeSessionPaneContent: View {
         } else if showsQuestion, let workspace {
             SessionQuestionHost(
                 workspace: workspace, pane: pane,
-                maxHeight: max(120, min(320, paneHeight * 0.4)),
-                verticalPadding: verticalPadding)
+                maxHeight: questionHidesComposer
+                    ? max(160, min(420, paneHeight * 0.48))
+                    : max(120, min(320, paneHeight * 0.4)),
+                verticalPadding: verticalPadding,
+                hidesEditor: questionHidesComposer,
+                keepsEditor: keepsEditorForDraft)
         }
         switch session.connection {
         case .needsTrust(let key, let code):

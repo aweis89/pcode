@@ -37,6 +37,11 @@ struct ReadingTests {
     /// Well within the dwell, and well past it.
     private func glance() async throws { try await Task.sleep(for: .seconds(Gateway.readDwell * 0.3)) }
     private func dwell() async throws { try await Task.sleep(for: .seconds(Gateway.readDwell * 1.6)) }
+    /// What the dwell leads to, however late: other suites can hold up the main actor.
+    private func becomes(_ isSo: () -> Bool) async throws {
+        for _ in 0..<500 where !isSo() { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(isSo())
+    }
 
     @Test(arguments: [true, false]) func aSessionIsReadOnceItWasOnScreenForAWhile(syncsRead: Bool) async throws {
         let unread = session("unread")
@@ -45,8 +50,7 @@ struct ReadingTests {
         show(on: gateway)
         try await glance()
         #expect(gateway.isUnread(unread))
-        try await dwell()
-        #expect(!gateway.isUnread(unread))
+        try await becomes { !gateway.isUnread(unread) }
     }
 
     @Test func passingASessionDoesNotReadIt() async throws {
@@ -81,8 +85,7 @@ struct ReadingTests {
         #expect(gateway.isUnread(unread))
         gateway.isActive = true
         #expect(gateway.isUnread(unread))
-        try await dwell()
-        #expect(!gateway.isUnread(unread))
+        try await becomes { !gateway.isUnread(unread) }
     }
 
     @Test func aDroppedConnectionStopsTheWait() async throws {
@@ -99,8 +102,7 @@ struct ReadingTests {
         try await dwell()
         #expect(gateway.isUnread(unread))
         gateway.receive(Self.transcript)
-        try await dwell()
-        #expect(!gateway.isUnread(unread))
+        try await becomes { !gateway.isUnread(unread) }
     }
 
     @Test func aListThatComesAgainDoesNotRestartTheWait() async throws {
@@ -151,8 +153,7 @@ struct ReadingTests {
         gateway.receive(.sessions([unread]))
         gateway.isActive = true
         #expect(gateway.isUnread(unread))
-        try await dwell()
-        #expect(!gateway.isUnread(unread))
+        try await becomes { !gateway.isUnread(unread) }
     }
 
     @Test func aFailureStaysInNeedsYouUntilItsReaderLeaves() async throws {

@@ -180,18 +180,11 @@ private struct SidebarSessionControls: View {
                 list.unreadFilterOn = false
                 list.setSortMode($0)
             },
-            onMarkAllDone: list.unreadFilterOn || list.rowsToMarkDone.isEmpty ? nil : workspace.confirmMarkAllDone,
-            autoDone: Binding { resources.sessionHistory.doneAfterDays > 0 } set: {
-                resources.sessionHistory.setAutoDone($0)
-            },
-            autoDoneDays: resources.sessionHistory.doneAfterDays > 0
-                ? resources.sessionHistory.doneAfterDays : SessionDone.tidyDays,
+            onMarkAllDone: list.unreadFilterOn || !list.canMarkAllDone ? nil : workspace.reviewAllDone,
             onAddProject: { workspace.openDirectoryPicker() }
         )
-        .sheet(item: $list.tidyingUp) { tidyUp in
-            TidyUpSheet(tidyUp: tidyUp, automatically: resources.sessionHistory.doneAfterDays > 0) {
-                workspace.finish(tidyUp, picked: $0, automatically: $1)
-            }
+        .sheet(item: $list.markingAllDone) { offer in
+            MarkAllDoneSheet(list: list, first: offer) { workspace.finish($0, picked: $1) }
         }
         .disabled(searching)
     }
@@ -529,7 +522,7 @@ private struct SidebarSessionList: View, Equatable {
                         } else if list.groupMode == .status || list.groupMode == .todo {
                             if list.groupMode == .todo, toDoNote == "pending" {
                                 ToDoNote(
-                                    onStartFresh: list.rowsToMarkDone.isEmpty ? nil : {
+                                    onStartFresh: list.markAllDone().free.isEmpty ? nil : {
                                         toDoNote = "seen"
                                         workspace.offerFreshStart()
                                     },

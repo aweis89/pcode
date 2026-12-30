@@ -46,7 +46,8 @@ final class HistoryStore: ObservableObject {
             .flatMap { try? JSONDecoder().decode([String: DoneMark].self, from: $0) } ?? [:]
         doneAfterDays = Self.savedDoneAfterDays(in: defaults)
         asking = Set(defaults.stringArray(forKey: Self.askingKey) ?? [])
-        openWork = defaults.dictionary(forKey: Self.openWorkKey) as? [String: String] ?? [:]
+        unfinished = defaults.dictionary(forKey: Self.unfinishedKey) as? [String: String] ?? [:]
+        boardWork = defaults.dictionary(forKey: Self.boardWorkKey) as? [String: String] ?? [:]
         starredSessionIDs = Set(defaults.stringArray(forKey: Self.starredKey) ?? [])
         mobilePinnedApplied = defaults.double(forKey: Self.mobilePinnedAppliedKey)
         mobilePinWatcher = sharedPinned.map {
@@ -296,7 +297,8 @@ final class HistoryStore: ObservableObject {
             let mark = self.doneMarks[info.id]
             let isMarked = mark.map { $0.done && info.turns <= $0.turns } ?? false
             // Not done however quiet (`SidebarRowFacts.hold`). Unread ones are listed anyway.
-            if !isMarked, self.asking.contains(info.id) || self.openWork[info.id] != nil { return true }
+            if !isMarked, self.asking.contains(info.id) || self.unfinished[info.id] != nil
+                || self.boardWork[info.id] != nil { return true }
             return SessionDone.isRecent(
                 mark: mark, lastActivity: info.updatedDate, now: now,
                 quietDays: isMarked && self.doneAfterDays == 0 ? Self.quietDaysBefore : self.doneAfterDays)
@@ -687,7 +689,7 @@ final class HistoryStore: ObservableObject {
         let days = saved ?? Self.quietDaysBefore
         guard days > 0 else { return }
         // The rule everyone had held nothing back.
-        let held = saved == nil ? [] : asking.union(openWork.keys).union(inputs().unseenIDs)
+        let held = saved == nil ? [] : asking.union(unfinished.keys).union(boardWork.keys).union(inputs().unseenIDs)
         defaults.set(0, forKey: Self.quietToKeepKey)
         doneMarks = SessionDone.keepingQuiet(doneMarks, sessions: allHistory, held: held, quietDays: days, now: now)
     }
@@ -705,42 +707,98 @@ final class HistoryStore: ObservableObject {
             publish()
         }
     }
-    private static let openWorkKey = "PCodeWorkspaceOpenWork"
-    /// Sessions whose change isn't finished, and why (`SidebarRowFacts.openWork`). Saved too:
-    /// checking them again takes a while after launch.
-    var openWork: [String: String] {
+    private static let unfinishedKey = "PCodeWorkspaceUnfinishedChanges"
+    /// Sessions whose own changes aren't committed or merged, and why. Saved too.
+    @Published private(set) var unfinished: [String: String] {
         didSet {
-            guard openWork != oldValue else { return }
-            defaults.set(openWork, forKey: Self.openWorkKey)
+            guard unfinished != oldValue else { return }
+            defaults.set(unfinished, forKey: Self.unfinishedKey)
             publish()
         }
     }
-    /// What was found, by when the session was last saved.
-    private var foundQuestions: [String: (updated: Date?, asks: Bool)] = [:]
-    private var isFindingQuestions = false
+    private static let boardWorkKey = "PCodeWorkspaceBoardWork"
+    /// Sessions whose work the Board knows to be open, and why (`SidebarRowFacts.boardWork`).
+    /// Saved too: checking them again takes a while after launch.
+    var boardWork: [String: String] {
+        didSet {
+            guard boardWork != oldValue else { return }
+            defaults.set(boardWork, forKey: Self.boardWorkKey)
+            publish()
+        }
+    }
 
-    /// Look for questions in the sessions still to do that changed since. Reads files, so it
-    /// happens off the main thread.
-    func findQuestions(root: URL = SessionInfo.root) {
-        guard hasLoaded, !isFindingQuestions else { return }
+    private struct Hold: Sendable {
+        /// When the session was last saved, and whether its last message asks something.
+        var updated: Date?
+        var asks = false
+        /// When its record of changes was saved, when Git was asked, and what isn't finished.
+        var changed: Date?
+        var asked = Date.distantPast
+        var unfinished: String?
+
+        /// How long Git's answer about unmerged changes is good for.
+        static let seconds: TimeInterval = 60
+        /// One that hangs must not keep the rest from being looked at.
+        static let gitSeconds: TimeInterval = 20
+
+        static func find(_ id: String, updated: Date?, known: Hold?, fresh: Bool, root: URL) async -> Hold {
+            var hold = known ?? Hold()
+            if known == nil || hold.updated != updated {
+                hold.updated = updated
+                hold.asks = ClosingQuestion.ends(sessionID: id, root: root)
+            }
+            let file = root.appendingPathComponent(id, isDirectory: true).appendingPathComponent("changes.json").path
+            let changed = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+            // Once finished it stays so, until the session changes more.
+            let isStale = hold.unfinished != nil && (fresh || Date().timeIntervalSince(hold.asked) > seconds)
+            guard hold.changed != changed || isStale else { return hold }
+            (hold.changed, hold.asked, hold.unfinished) = (changed, Date(), nil)
+            if changed != nil, let recorded = RecordedChanges.load(sessionID: id, sessions: root) {
+                let answer = Task { await GitDiffProvider().unfinished(recorded) }
+                // Stopped, Git counts as having failed.
+                let limit = Task {
+                    try await Task.sleep(for: .seconds(gitSeconds))
+                    answer.cancel()
+                }
+                hold.unfinished = await answer.value
+                limit.cancel()
+            }
+            return hold
+        }
+    }
+
+    private var holds: [String: Hold] = [:]
+    private var isFindingHolds = false
+    private var nextFinds: [(fresh: Bool, then: () -> Void)] = []
+
+    /// Look for what may still need the user in the sessions to do: a question, or changes that
+    /// aren't finished. Reads files and asks Git, so it happens off the main thread. `fresh` asks
+    /// Git again about what was unfinished a moment ago.
+    func findHolds(root: URL = SessionInfo.root, fresh: Bool = false, then: @escaping () -> Void = {}) {
+        guard hasLoaded else { return then() }
+        guard !isFindingHolds else { return nextFinds.append((fresh, then)) }
+        isFindingHolds = true
         let open = allHistory.filter { info in
             info.turns > 0 && !(doneMarks[info.id].map { $0.done && info.turns <= $0.turns } ?? false)
-        }
-        let changed = open.filter { foundQuestions[$0.id].map { $0.updated } != .some($0.updatedDate) }
-            .map { (id: $0.id, updated: $0.updatedDate) }
-        let settle = { [weak self] in
-            guard let self else { return }
-            self.asking = Set(open.map(\.id).filter { self.foundQuestions[$0]?.asks == true })
-        }
-        guard !changed.isEmpty else { return settle() }
-        isFindingQuestions = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let found = changed.map { ($0.id, $0.updated, ClosingQuestion.ends(sessionID: $0.id, root: root)) }
-            DispatchQueue.main.async {
+        }.map { (id: $0.id, updated: $0.updatedDate) }
+        let known = holds
+        Task.detached(priority: .userInitiated) {
+            var found: [String: Hold] = [:]
+            for (id, updated) in open {
+                found[id] = await Hold.find(id, updated: updated, known: known[id], fresh: fresh, root: root)
+            }
+            let holds = found
+            DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.isFindingQuestions = false
-                for (id, updated, asks) in found { self.foundQuestions[id] = (updated, asks) }
-                settle()
+                self.holds = holds
+                self.asking = Set(holds.filter(\.value.asks).keys)
+                self.unfinished = holds.compactMapValues(\.unfinished)
+                self.isFindingHolds = false
+                then()
+                let waiting = self.nextFinds
+                self.nextFinds = []
+                guard !waiting.isEmpty else { return }
+                self.findHolds(root: root, fresh: waiting.contains(where: \.fresh)) { waiting.forEach { $0.then() } }
             }
         }
     }
@@ -798,7 +856,6 @@ final class HistoryStore: ObservableObject {
     private static func save(doneAfterDays days: Int, was before: Int, in defaults: UserDefaults) {
         defaults.set(days, forKey: doneAfterDaysKey)
         if days == 0, before > 0 { defaults.set(before, forKey: quietToKeepKey) }
-        if days > 0 { defaults.set(days, forKey: autoDoneDaysKey) }
     }
 
     /// Days without activity before the To Do view counts a session as done, 0 for never.
@@ -810,16 +867,6 @@ final class HistoryStore: ObservableObject {
             doneShare?.write(doneMarks, afterDays: doneAfterDays)
             publish()
         }
-    }
-
-    private static let autoDoneDaysKey = "PCodeWorkspaceAutoDoneDays"
-
-    /// Whether quiet sessions are done by themselves, after the days last chosen in Settings if any.
-    func setAutoDone(_ on: Bool) {
-        guard on != (doneAfterDays > 0) else { return }
-        guard on else { return doneAfterDays = 0 }
-        let chosen = SessionDone.quietDays(defaults.integer(forKey: Self.autoDoneDaysKey))
-        doneAfterDays = chosen > 0 ? chosen : SessionDone.tidyDays
     }
 
     /// Settings' choice, off unless turned on: a verified delivery marks its session done.

@@ -209,6 +209,46 @@ extension GitDiffProvider {
         return files.filter { !unread.contains($0.key) }
     }
 
+    /// Why a session's changes aren't finished, or nil when they are merged or nothing is left to
+    /// tell by. Where Git fails, the record's word stands. `unfinished` in
+    /// `src/pcode/mobile_changes.py` says the same for phones.
+    func unfinished(_ recorded: RecordedChanges) async -> String? {
+        var furthest: MergeState?
+        for worktree in recorded.worktrees
+        where !worktree.files.isEmpty && (worktree.uncommitted || !worktree.merged) {
+            // What there was to finish is gone.
+            guard worktree.hasWorktree || !worktree.uncommitted,
+                  FileManager.default.fileExists(atPath: worktree.main) else { continue }
+            var state = await mergeState(of: worktree)
+            if state == nil, await !isSettled(worktree) {
+                state = worktree.uncommitted ? .uncommitted(base: worktree.base) : .unmerged(base: worktree.base)
+            }
+            if let state, state.distanceFromMerged > furthest?.distanceFromMerged ?? -1 { furthest = state }
+        }
+        switch furthest {
+        case .uncommitted: return "Has uncommitted changes"
+        case .unmerged(let base) where !base.isEmpty: return "Not merged into \(base)"
+        case .unmerged, .merged, nil: return nil
+        }
+    }
+
+    /// Whether nothing is left to merge though `mergeState` can't tell: Git tracks none of the
+    /// files any more, such as new ones that were deleted, or the user committed them there.
+    private func isSettled(_ recorded: RecordedWorktree) async -> Bool {
+        guard recorded.hasWorktree else { return false }
+        do {
+            guard try await resolveRepoRoot(in: recorded.root) != nil else { return false }
+            let state = try await askMergeState(
+                in: recorded.root, absolutePaths: recorded.files.map { recorded.root + "/" + $0.path },
+                base: recorded.base.isEmpty ? nil : recorded.base, pullRequestMerged: false)
+            // With commits of its own not seen in the base, what is checked out says too little.
+            if case .merged = state { return recorded.unlanded.isEmpty }
+            return state == nil
+        } catch {
+            return false
+        }
+    }
+
     /// Where the changes in all of these worktrees stand: the one furthest from merged.
     func mergeState(of recorded: RecordedChanges) async -> MergeState? {
         var states: [MergeState] = []

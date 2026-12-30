@@ -16,8 +16,9 @@ struct SidebarRowFacts {
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
     var asking: Set<String> = []
-    /// Known unfinished work, also of sessions not checked yet since launch (`HistoryStore.openWork`).
-    var savedOpenWork: [String: String] = [:]
+    var unfinished: [String: String] = [:]
+    /// What the Board knew before launch, for sessions it hasn't checked since.
+    var savedBoardWork: [String: String] = [:]
     var dismissedWarnings: [String: String] = [:]
     var savedForks = SavedForks()
     var starredIDs: Set<String> = []
@@ -266,16 +267,29 @@ struct SidebarRowFacts {
         guard let id = row.sessionID else { return nil }
         if case .pane(let pane) = row, pane.hasDraft { return "Has an unsent message" }
         if isUnread(row) { return "You haven't read the reply" }
-        return (reviewItems[id] == nil ? savedOpenWork[id] : openWork(id)) ?? (asking.contains(id) ? "Ended with a question" : nil)
+        return openWork(id) ?? (asking.contains(id) ? "Ended with a question" : nil)
     }
 
-    /// Why the session's change isn't finished, or nil. A pull request counts until it is merged
-    /// or closed, also where opening one is all the project asks for. Those aren't checked again,
-    /// so after a while the last word on them says nothing.
-    func openWork(_ id: String, now: Date = Date()) -> String? {
+    /// Why the session's change isn't finished, or nil.
+    func openWork(_ id: String) -> String? {
+        if let reason = reviewItems[id] == nil ? savedBoardWork[id] : boardWork(id) { return reason }
+        return isMergedOnGitHub(id) ? nil : unfinished[id]
+    }
+
+    /// A squash merge can look unmerged to Git, until it is fetched.
+    func isMergedOnGitHub(_ id: String) -> Bool {
+        guard let work = reviewItems[id]?.snapshot else { return false }
+        return work.status == .done && work.prState == "MERGED"
+    }
+
+    /// What the Board knows of open work. Not `unverified`: that it can't tell whose changes are
+    /// whose is no reason. A pull request counts until it is merged or closed, also where opening
+    /// one is all the project asks for. Those aren't checked again, so after a while the last
+    /// word on them says nothing.
+    func boardWork(_ id: String, now: Date = Date()) -> String? {
         guard let item = reviewItems[id] else { return nil }
         let work = item.snapshot
-        if work.status.pendingVerification || workNeedsAction(id) {
+        if work.status == .waiting || workNeedsAction(id) {
             return work.reason.isEmpty ? work.status.label : work.reason
         }
         let isRecent = now.timeIntervalSince(item.checkedAt) < 14 * 86_400
