@@ -399,10 +399,10 @@ final class SessionPane: ObservableObject, Identifiable {
     /// shows (another branch).
     static let revealTurnPatience: TimeInterval = 10
 
-    /// A search hit is a request to read the transcript. Keep side-by-side tools and
-    /// worker drafts, but move anything covering the answer out of its way first.
+    /// Something is about to be shown in this session (a search hit, a new picture in its draft).
+    /// Keep side-by-side tools and worker drafts, but move anything covering it out of the way.
     @MainActor
-    func uncoverSearchResult(width: CGFloat) {
+    func uncover(width: CGFloat) {
         if agentsStore.overview.mode == .expanded { agentsStore.overview.toggleExpanded() }
         if composer.btwDrawer.isOpen, BtwSideChatLayout.shouldUseOverlay(totalWidth: width) {
             composer.closeBtw()

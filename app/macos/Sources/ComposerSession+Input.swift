@@ -224,7 +224,11 @@ extension ComposerSession {
         alert.addButton(withTitle: "Cancel")
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = "Don't ask again"
+        // The global shortcut asks from another app: take the keyboard, then give it back to be captured.
+        let front = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModalOnUserScreen()
+        if response != .alertFirstButtonReturn, let front, front != .current { front.activate() }
         if alert.suppressionButton?.state == .on { defaults.set(true, forKey: screenRecordingNoticeOffKey) }
         switch response {
         case .alertFirstButtonReturn:

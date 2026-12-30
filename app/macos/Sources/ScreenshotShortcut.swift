@@ -42,14 +42,14 @@ final class ScreenshotShortcut {
         waiting.append(shot)
         guard !deliver(to: workspace) else { return }
         workspace.openDirectoryPicker()
-        nextSession = workspace.$selected.compactMap { $0 }
+        // It may be opened in another window. Not the sessions already open in those.
+        nextSession = Publishers.MergeMany(workspace.presentations.map { window in
+            window.$selected.dropFirst().compactMap { [weak window] in $0 == nil ? nil : window }
+        })
             // `$selected` publishes before it is stored.
             .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak workspace] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let workspace else { return }
-                    _ = self.deliver(to: workspace)
-                }
+            .sink { [weak self] window in
+                MainActor.assumeIsolated { _ = self?.deliver(to: window) }
             }
     }
 
@@ -64,8 +64,8 @@ final class ScreenshotShortcut {
 }
 
 extension Workspace {
-    /// Show the composer a screenshot goes to: Conductor's when it has the keyboard or covers the
-    /// session, else the open session's. Nil when no session is open.
+    /// Show the composer a screenshot goes to: Conductor's when it is docked here and has the
+    /// keyboard or covers the session, else the open session's. Nil when no session is open.
     @MainActor
     func revealComposerForScreenshot() -> ComposerSession? {
         if isConductorSplitOverlay || isConductorFocused, let composer = conductorPane?.composer {
@@ -74,7 +74,7 @@ extension Workspace {
         guard let pane = selectedPane else { return nil }
         showingDirectoryPicker = false
         select(pane)
-        if pane.composer.btwDrawer.isOpen { pane.composer.closeBtw() }
+        uncover(pane)
         pane.revealComposer()
         return pane.composer
     }

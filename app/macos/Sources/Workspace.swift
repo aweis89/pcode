@@ -4088,6 +4088,19 @@ final class Workspace: ObservableObject {
 
     @MainActor
     private func revealSearchMatch(_ match: SearchMatch, in pane: SessionPane, alongside: Bool) {
+        uncover(pane)
+        // After the selection settles, so a pane already loaded scrolls now.
+        let generation = self.navigator.generation
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, let pane, self.navigator.generation == generation,
+                  alongside ? self.sessionSplit.contains(pane.id) : self.selectedPane === pane else { return }
+            pane.revealMatch(match)
+        }
+    }
+
+    /// Move whatever covers `pane`, now selected, out of its way.
+    @MainActor
+    func uncover(_ pane: SessionPane) {
         // Sessions is active, but SwiftUI may still be reporting
         // the *previous* space's bounds.
         var width = self.proposedSessionsWidth(in: self.spaceLayout)
@@ -4096,14 +4109,7 @@ final class Workspace: ObservableObject {
             self.dismissConductor(recordHistory: false)
         }
         width = self.sessionColumnWidth(of: pane.id, in: width)
-        pane.uncoverSearchResult(width: width)
-        // After the selection settles, so a pane already loaded scrolls now.
-        let generation = self.navigator.generation
-        DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, self.navigator.generation == generation,
-                  alongside ? self.sessionSplit.contains(pane.id) : self.selectedPane === pane else { return }
-            pane.revealMatch(match)
-        }
+        pane.uncover(width: width)
     }
 
     func updateDockBadge() {

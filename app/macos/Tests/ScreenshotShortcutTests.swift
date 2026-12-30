@@ -30,7 +30,9 @@ struct ScreenshotShortcutTests {
         let text = pane.composer.editor.textView
         text.string = "look here"
         text.setSelectedRange(NSRange(location: 0, length: 9))
+        pane.inspectorState.isOpen = true
         pane.inspectorState.isExpanded = true
+        workspace.detailSize = CGSize(width: 600, height: 800)
 
         let shortcut = ScreenshotShortcut()
         shortcut.isReady = { true }
@@ -40,7 +42,8 @@ struct ScreenshotShortcutTests {
         try await settle()
         #expect(text.string.hasPrefix("look here "))
         #expect(pane.composer.editor.textView.string.contains("/tmp/shot.png"))
-        #expect(!pane.inspectorState.isExpanded)
+        // Too narrow for both: the inspector would cover the composer.
+        #expect(!pane.inspectorState.isOpen)
     }
 
     @Test func cancellingLeavesPcodeWhereItIsAndASecondPressWaits() async throws {
