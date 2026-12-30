@@ -15,6 +15,8 @@ struct TurnRowActions {
     let onBranchFromHere: (() -> Void)?
     var onForkSession: (() -> Void)?
     let onBuildMoreMenu: (() -> NSMenu?)?
+    /// Its prompt is in the composer, being changed.
+    var isBeingEdited = false
 }
 
 /// Sibling-branch switcher state and navigation callback for a branched user prompt row.
@@ -127,6 +129,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     private var turnActions: TurnRowActions?
     private var siblingActions: PromptSiblingActions?
     private var isRowHovered = false
+    var isBeingEdited: Bool { turnActions?.isBeingEdited == true }
     private var isMoreMenuOpen = false
     private var needsOpaqueActionBackdrop = false
     private weak var hoveredButton: BlockActionButton?
@@ -1100,7 +1103,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         guard let theme = lastTheme else { return }
         let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.08)
 
-        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
+        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil || isBeingEdited
         // At rest as quiet as an answer's actions; hidden where they would cover the prompt.
         actionBarView.alphaValue = showBar ? 1.0 : (isRelay || needsOpaqueActionBackdrop) ? 0.0 : Self.restingBarAlpha
 
@@ -1118,10 +1121,11 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             for button in [editButton, copyButton, moreButton] where !button.isHidden {
                 let isThisHovered = hoveredButton === button
                 let bg: NSColor = (isThisHovered && button.isEnabled) ? hoverFill : .clear
-                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+                let marked = button === editButton && isBeingEdited
+                button.applyTheme(foreground: marked ? theme.accent : theme.secondaryForeground, background: bg)
                 if !button.isEnabled {
                     button.alphaValue = 0.35
-                } else if isThisHovered || (button === copyButton && copyButton.isFlashingCopied) || (button === moreButton && isMoreMenuOpen) {
+                } else if marked || isThisHovered || (button === copyButton && copyButton.isFlashingCopied) || (button === moreButton && isMoreMenuOpen) {
                     button.alphaValue = 1.0
                 } else {
                     button.alphaValue = 0.78
@@ -1243,6 +1247,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
             }
+            if isBeingEdited {
+                surfaceLayer.borderWidth = 1.5
+                surfaceLayer.borderColor = accent.cgColor
+            }
             CATransaction.commit()
         }
     }
@@ -1251,6 +1259,13 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 // MARK: - TranscriptDocumentView prompt helpers
 
 extension TranscriptDocumentView {
+    /// Mark the prompt that is back in the composer to be changed, until the edit is over.
+    func setEditingTurn(_ turnID: String?) {
+        guard menus.editingTurnID != turnID else { return }
+        menus.editingTurnID = turnID
+        invalidateTurnActionRowStates()
+    }
+
     func togglePromptQuote(itemID: String, quoteIndex: Int) {
         guard let idx = indexOfItem(id: itemID) else { return }
         let nowExpanded = folding.togglePromptQuote(quoteIndex, in: itemID)

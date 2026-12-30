@@ -241,7 +241,9 @@ final class ComposerSession: ObservableObject {
     /// Where the paths in a line reference start from.
     var referenceDirectory: () -> String = { "" }
     /// The sent prompt being changed in the editor, if any (`PromptEdit.swift`).
-    @Published var promptEdit: PromptEdit?
+    @Published var promptEdit: PromptEdit? {
+        didSet { transcript.markEditing(turnID: promptEdit?.turnID) }
+    }
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`BlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
@@ -2245,6 +2247,10 @@ final class ComposerSession: ObservableObject {
             clearPendingFocus()
             return
         }
+        focusEditor()
+    }
+
+    func focusEditor() {
         wantsFocus = true
         focusIfWanted()
     }

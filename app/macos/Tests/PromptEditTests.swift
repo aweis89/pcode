@@ -77,6 +77,75 @@ struct PromptEditTests {
         #expect(texts(session) == ["one", "two, better"])
     }
 
+    @Test func editingBringsBackATuckedAwayComposer() {
+        let session = makeSession()
+        defer { session.stop() }
+        let pane = SessionPane(composer: session, directory: "/tmp", sessionID: nil)
+        let overview = pane.agentsStore.overview
+        session.editor.replaceText(with: "half typed")
+        overview.canDock = true
+        overview.open()
+        overview.setComposerVisibleWhileDocked(true)
+        overview.toggleComposerWhileDocked()
+        pane.setAgentOverviewMounted(true)
+        #expect(overview.hidesComposerWhenDocked)
+        // There was a draft already, so nothing else brings the composer back.
+        session.beginEdit(of: "first prompt", target: .turn(id: "t1"))
+        #expect(!overview.hidesComposerWhenDocked)
+    }
+
+    @Test func editingTakesTheKeyboardFromAnOpenQuestion() throws {
+        let session = makeSession()
+        defer { session.stop() }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let content = try #require(window.contentView)
+        let id = UUID()
+        var folded = false
+        var cardFocused = false
+        session.questionCover.setRevealer(id: id) { folded = true; return true }
+        session.questionCover.setFocus(id: id, view: NSView()) { cardFocused = true; return true }
+        session.beginEdit(of: "first prompt", target: .turn(id: "t1"))
+        #expect(folded)
+        #expect(!cardFocused, "a digit typed next would answer the question")
+        // The editor is mounted once the card has folded.
+        content.addSubview(session.editor)
+        defer { session.editor.removeFromSuperview() }  // It can't outlast the window as its first responder.
+        #expect(window.firstResponder === session.editor.textView)
+    }
+
+    @Test func theEditedPromptIsMarkedUntilTheEditIsOver() throws {
+        let session = makeSession()
+        defer { session.stop() }
+        let scrollView = TranscriptScrollView(
+            typography: .shared, theme: TranscriptTheme.make(background: .black, foreground: .white))
+        scrollView.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        let doc = scrollView.transcriptDocumentView
+        doc.menus.onEditTurn = { _, _ in }
+        session.transcript.attach(sessionID: nil, documentView: doc)
+        doc.reloadHistory {
+            for (turn, prompt) in [("t1", "First prompt"), ("t2", "Second prompt")] {
+                doc.beginStreamingTurn(prompt: prompt, isSide: false, turnID: turn, forcePin: false, reveal: false)
+                doc.finishStreamingTurn(status: .complete, reveal: false)
+            }
+        }
+        scrollView.layoutSubtreeIfNeeded()
+        func marks() -> [Bool] {
+            doc.subviews.compactMap { $0 as? PromptRowView }
+                .filter { !$0.isHidden }
+                .sorted { $0.frame.minY < $1.frame.minY }
+                .map(\.isBeingEdited)
+        }
+        #expect(marks() == [false, false])
+        session.beginEdit(of: "First prompt", target: .turn(id: "t1"))
+        #expect(marks() == [true, false])
+        session.beginEdit(of: "Second prompt", target: .turn(id: "t2"))
+        #expect(marks() == [false, true])
+        session.cancelPromptEdit()
+        #expect(marks() == [false, false])
+    }
+
     @Test func quotesAndTextOutliveAnEdit() throws {
         let session = makeSession()
         defer { session.stop() }
