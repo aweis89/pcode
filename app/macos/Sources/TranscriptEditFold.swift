@@ -195,6 +195,8 @@ extension TranscriptDocumentView {
         case top(CGFloat)
         /// Where it is, this far below the viewport's top, even if that takes extra room above.
         case still(CGFloat)
+        /// Wherever this other row, that far below the viewport's top, stays where it is.
+        case beside(row: String, CGFloat)
     }
 
     /// Mark the prompt that is back in the composer to be changed, until the edit is over, and
@@ -306,8 +308,7 @@ extension TranscriptDocumentView {
     /// The window, the composer or a row's height changed.
     func refitEditFoldRoom() {
         guard following.followsBottom, fitEditFoldRoom() else { return }
-        applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
-        mountViews(in: pcodeClipViewportRect)
+        settleAtTrueBottom()
     }
 
     /// Room that kept a prompt still (`EditFoldLanding.still`) goes once it is out of sight.
@@ -318,7 +319,7 @@ extension TranscriptDocumentView {
         layoutEngine.setTopPadding(Self.baseTopPadding)
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: -spare, pinIfNeeded: following.followsBottom,
-            allowSmoothGlide: false)
+            allowSmoothGlide: false, pinnedShiftAbove: -spare)
         mountViews(in: pcodeClipViewportRect)
     }
 
@@ -367,8 +368,19 @@ extension TranscriptDocumentView {
 
     private func endEditFold(returningTo top: CGFloat?, animated: Bool = true) {
         guard let fold = editFold else { return }
+        if fold.isExpanded {  // Only the chip goes; the reader may be anywhere in the rows.
+            return changeEditFold(landing: landingInPlace, animated: false) { editFold = nil }
+        }
         let landing = (top ?? editedPromptIndex(of: fold.turnID).map(screenTop(ofRow:))).map(EditFoldLanding.top)
         changeEditFold(landing: landing ?? .composer, animated: animated) { editFold = nil }
+    }
+
+    /// The first row in sight, other than the chip, stays put; so does a view at the bottom.
+    private var landingInPlace: EditFoldLanding {
+        guard !following.followsBottom, let clip = enclosingScrollView?.contentView.bounds else { return .composer }
+        let visible = layoutEngine.visibleRange(in: clip)
+        guard let index = visible.first(where: { items[$0].id != EditFold.rowID }) else { return .composer }
+        return .beside(row: items[index].id, screenTop(ofRow: index))
     }
 
     private func changeEditFold(landing: EditFoldLanding, animated: Bool = true, _ change: () -> Void) {
@@ -397,8 +409,10 @@ extension TranscriptDocumentView {
             fitEditFoldRoom()
             scrollToBottomAndPin()
             refitEditFoldRoom()  // Its rows are measured now.
-        case .top(let top), .still(let top):
-            guard let index = turnID.flatMap(editedPromptIndex(of:)) else { return }
+        case .top(let top), .still(let top), .beside(_, let top):
+            var row = turnID.flatMap(editedPromptIndex(of:))
+            if case .beside(let id, _) = landing { row = itemIndexByID[id] }
+            guard let index = row else { return }
             unpinFromBottom()
             // Mounting measures the rows that came back, which can make room to scroll further.
             for _ in 0..<2 {

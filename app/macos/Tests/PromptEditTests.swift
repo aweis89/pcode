@@ -285,6 +285,45 @@ struct PromptEditTests {
         #expect(abs(try top(of: "t3", in: scrollView) - later) < 1)
     }
 
+    @Test func spareRoomGoesFromAPinnedViewWithoutMovingTheAnswer() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t1")
+        doc.setTurnLive(true) { _ in NSView() }
+        #expect(doc.layoutEngine.topPadding > 200)
+        doc.scrollToBottomAndPin()
+        doc.setTurnLive(false) { _ in NSView() }
+        let place = try top(of: "t3", in: scrollView)
+        doc.dropSpareTopRoom()
+        #expect(doc.layoutEngine.topPadding == TranscriptDocumentView.baseTopPadding)
+        #expect(abs(try top(of: "t3", in: scrollView) - place) < 1)
+    }
+
+    @Test func aShorterWindowKeepsThePromptByTheComposer() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t1")
+        let gap = scrollView.frame.height - (try top(of: "t1", in: scrollView))
+        scrollView.setFrameSize(NSSize(width: 700, height: 350))
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(scrollView.frame.height - (try top(of: "t1", in: scrollView)) - gap) < 1)
+    }
+
+    @Test func cancellingWithTheRowsOpenLeavesTheReaderWhereTheyAre() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        doc.toggleEditFold()
+        doc.scrollToTurn("t3", offset: -60)
+        let place = try top(of: "t3", in: scrollView)
+        doc.setEditingTurn(nil)
+        #expect(mark(in: doc) == nil)
+        #expect(abs(try top(of: "t3", in: scrollView) - place) < 1)
+    }
+
     @Test func aTallerWindowKeepsThePromptByTheComposer() throws {
         let (scrollView, window) = makeTranscript()
         defer { window.close() }

@@ -3380,7 +3380,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Put a pinned view at the content's true bottom, without a glide.
-    private func settleAtTrueBottom() {
+    func settleAtTrueBottom() {
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
             mountViews(in: pcodeClipViewportRect)
@@ -4295,7 +4295,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastReconciledClipHeight = clipHeight
         }
         guard following.followsBottom else { return }
-        fitEditFoldRoom()
+        if fitEditFoldRoom() { return settleAtTrueBottom() }
         applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
         mountViews(in: pcodeClipViewportRect)
     }
