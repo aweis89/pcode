@@ -299,12 +299,6 @@ struct WorkspaceView: View {
     @ObservedObject private var memory = MemoryCenter.shared
     @AppStorage(ModelPlacement.key) private var modelPlacement = ModelPlacement.aboveEditor
     @AppStorage(NotificationSettings.positionKey) private var notificationPosition = NotificationSettings.Position.topRight
-
-    @ViewBuilder private var notifications: some View {
-        if WorkspaceController.existing?.workspace === workspace {
-            InAppNotificationOverlay(watcher: workspace.resources.attention.notificationWatcher, position: notificationPosition)
-        }
-    }
     /// Nil unless the window is split, so an ordinary resize doesn't redraw this view.
     @State private var titleSpan: SessionTitles.Span?
     /// Where the content card starts, for the title bar above it.
@@ -377,7 +371,6 @@ struct WorkspaceView: View {
                             dismiss: { workspace.commandPalette = nil })
                     }
                 }
-                .zIndex(10)
             ZStack(alignment: .top) {
                 GeometryReader { geometry in
                     let totalWidth = geometry.size.width
@@ -429,8 +422,15 @@ struct WorkspaceView: View {
                                         conductorVisible: workspace.conductor.isDockedVisible
                                     )
                                 }
-                                if notificationPosition != .topRight {
-                                    notifications.padding(.trailing, ChromeStyle.panelOuterInset)
+                                if WorkspaceController.existing?.workspace === workspace {
+                                    // Reach over the title bar without lifting cards above modal overlays
+                                    // or remounting an in-progress reply when the corner changes.
+                                    let topRight = notificationPosition == .topRight
+                                    InAppNotificationOverlay(
+                                        watcher: workspace.resources.attention.notificationWatcher,
+                                        position: notificationPosition)
+                                        .padding(.top, topRight ? -workspace.titlebarHeight : 0)
+                                        .padding(.trailing, topRight ? 0 : ChromeStyle.panelOuterInset)
                                 }
                             }
                             .modifier(SlidingLeadingEdge(inset: detailLeadingInset))
@@ -590,8 +590,6 @@ struct WorkspaceView: View {
                     .zIndex(30)
             }
         }
-        // Cover the title bar before covering prose. Other corners stay inside the detail pane.
-        .overlay { if notificationPosition == .topRight { notifications } }
         .overlay { QuickClickOverlay(workspace: workspace) }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
