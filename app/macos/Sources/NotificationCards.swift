@@ -2,6 +2,8 @@ import SwiftUI
 
 struct InAppNotificationOverlay: View {
     @ObservedObject var watcher: NotificationWatcher
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(NotificationSettings.positionKey) private var position = NotificationSettings.Position.topRight
     @State private var hovering = false
     @State private var editing: Set<String> = []
@@ -36,7 +38,7 @@ struct InAppNotificationOverlay: View {
             GeometryReader { proxy in
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(spacing: 8) {
+                        VStack(spacing: 10) {
                             if bottom { overflow }
                             ForEach(visible) { event in
                                 NotificationCard(watcher: watcher, event: event, toast: true) { active in
@@ -47,11 +49,11 @@ struct InAppNotificationOverlay: View {
                             }
                             if !bottom { overflow }
                         }
-                        .padding(6)
+                        .padding(10)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(width: min(402, proxy.size.width), height: min(height, proxy.size.height))
+                    .frame(width: min(410, proxy.size.width), height: min(height, proxy.size.height))
                     .contentShape(Rectangle())
                     .onHover { hovering = $0 }
                     .onChange(of: height) {
@@ -62,7 +64,7 @@ struct InAppNotificationOverlay: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                 }
             }
-            .padding(10)
+            .padding(6)
             .onChange(of: pausedIDs) { _, ids in
                 for id in paused.symmetricDifference(ids) {
                     watcher.setToastHovered(id: id, hovered: ids.contains(id))
@@ -85,12 +87,14 @@ struct InAppNotificationOverlay: View {
     private var backCount: Int { expanded ? 0 : min(2, max(0, watcher.activeToasts.count - 1)) }
 
     private var backs: some View {
-        ForEach((0..<backCount).reversed(), id: \.self) { index in
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.regularMaterial)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return ForEach((0..<backCount).reversed(), id: \.self) { index in
+            shape
+                .fill(surfaceColors.background)
+                .overlay(shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.06 : 0.035)))
                 .frame(height: 36)
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12)))
-                .padding(.horizontal, CGFloat(index + 1) * 9)
+                .overlay(shape.strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 1))
+                .padding(.horizontal, CGFloat(index + 1) * 10)
                 .offset(y: CGFloat(index + 1) * (bottom ? -7 : 7))
         }
     }
@@ -104,9 +108,15 @@ struct InAppNotificationOverlay: View {
                 }
             }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
+                .background(
+                    Capsule()
+                        .fill(surfaceColors.background)
+                        .overlay(Capsule().fill(Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.045)))
+                )
+                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 1))
                 .help("Open notification history")
         }
     }
@@ -114,6 +124,8 @@ struct InAppNotificationOverlay: View {
 
 private struct NotificationCard: View {
     @ObservedObject var watcher: NotificationWatcher
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.colorScheme) private var colorScheme
     let event: SessionAttention
     let toast: Bool
     var editingChanged: (Bool) -> Void = { _ in }
@@ -133,103 +145,228 @@ private struct NotificationCard: View {
         let label = watcher.sessionLabel?(event.sessionID)
         return event.cardSource(project: label?.project, sessionTitle: label?.title)
     }
+    private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+    private var cardTint: Color {
+        switch event.kind {
+        case "blocked", "failed": return .pcodeError
+        case "completed": return .pcodeSuccess
+        case "incomplete": return event.tintColor
+        case SessionAttention.handover, "approval": return .pcodeAttention
+        default: return .accentColor
+        }
+    }
+    private var hairline: Color { cardTint.opacity(colorScheme == .dark ? 0.18 : 0.14) }
+    private var canSnooze: Bool {
+        !resolved && !liveOnly && event.kind != "completed" && event.kind != "info"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: event.symbolName).foregroundStyle(event.tintColor)
-                    .accessibilityLabel(event.label)
-                if !toast && !liveOnly && !watcher.readIDs.contains(event.id) {
-                    Circle().fill(Color.accentColor).frame(width: 6, height: 6).accessibilityLabel("Unread")
-                }
-                Text(source.isEmpty ? event.label : source)
-                    .lineLimit(1).truncationMode(.middle).help(source)
-                Spacer(minLength: 0)
-                if let date = TimeFormat.parseISO8601(event.createdAt) {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text(TimeFormat.relative(date, now: context.date) ?? "now")
-                            .lineLimit(1).help(date.formatted())
-                    }
-                }
-                if toast {
-                    Button { watcher.closeCard(id: event.id) } label: {
-                        Image(systemName: "xmark").frame(width: 22, height: 22)
-                            .background(.primary.opacity(hovering ? 0.1 : 0), in: Circle())
-                            .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 14)
+                .padding(.top, 9)
+                .padding(.bottom, 8)
+
+            Rectangle().fill(hairline).frame(height: 1)
+                .padding(.horizontal, 14)
+
+            VStack(alignment: .leading, spacing: 8) {
+                if event.kind != "question" || resolved || sent {
+                    Button { watcher.open(event) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(event.question.isEmpty ? event.message : event.question)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .lineSpacing(1.5)
+                                .foregroundStyle(.primary)
+                                .lineLimit(toast ? 4 : nil)
+                            if !event.question.isEmpty && !event.message.isEmpty && event.message != event.question {
+                                Text(event.message)
+                                    .font(.system(size: 12))
+                                    .lineSpacing(1.5)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(toast ? 3 : nil)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss notification").help("Dismiss notification")
+                    .help("Open session")
                 }
-            }
-            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
 
-            if event.kind != "question" || resolved || sent {
-                Button { watcher.open(event) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(event.question.isEmpty ? event.message : event.question)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(toast ? 4 : nil)
-                        if !event.question.isEmpty && !event.message.isEmpty && event.message != event.question {
-                            Text(event.message).font(.system(size: 12)).foregroundStyle(.secondary)
-                                .lineLimit(toast ? 3 : nil)
+                if sent {
+                    Label("Reply sent", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.pcodeSuccess)
+                } else if resolved {
+                    Label("Resolved", systemImage: "checkmark.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else if event.kind == "question" {
+                    if let context = event.questionContext {
+                        Text(verbatim: context)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(toast ? 3 : nil)
+                    }
+                    QuestionForm(
+                        draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
+                        typingChanged: { typing = $0 })
+                        .onReceive(watcher.draft(for: event).$answers) { answers in
+                            drafting = answers.contains { !$0.isEmpty }
                         }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                } else if event.isPersistentAttention, event.kind != SessionAttention.handover {  // Answered in the browser.
+                    replyControls.disabled(watcher.replyingIDs.contains(event.id))
                 }
-                .buttonStyle(.plain).help("Open session")
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
 
-            if sent {
-                Label("Reply sent", systemImage: "checkmark.circle.fill").foregroundStyle(.pcodeSuccess)
-            } else if resolved {
-                Label("Resolved", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-            } else if event.kind == "question" {
-                if let context = event.questionContext {
-                    Text(verbatim: context).foregroundStyle(.secondary).lineLimit(toast ? 3 : nil)
-                }
-                QuestionForm(
-                    draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
-                    typingChanged: { typing = $0 })
-                    .onReceive(watcher.draft(for: event).$answers) { answers in
-                        drafting = answers.contains { !$0.isEmpty }
-                    }
-            } else if event.isPersistentAttention, event.kind != SessionAttention.handover {  // Answered in the browser.
-                replyControls.disabled(watcher.replyingIDs.contains(event.id))
-            }
+            Rectangle().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)).frame(height: 1)
+                .padding(.horizontal, 14)
+
             actions
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
         }
         .font(.system(size: 12))
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
-        .shadow(color: .black.opacity(toast ? 0.15 : 0), radius: 4, y: 2)
+        .background(
+            cardShape
+                .fill(surfaceColors.background)
+                .overlay(cardShape.fill(cardTint.opacity(colorScheme == .dark ? 0.075 : 0.04)))
+        )
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(
+                cardTint.opacity(colorScheme == .dark ? 0.28 : 0.20),
+                lineWidth: 1
+            )
+        )
+        .shadow(
+            color: .black.opacity(toast ? (colorScheme == .dark ? 0.30 : 0.09) : 0),
+            radius: toast ? 12 : 0,
+            x: 0,
+            y: toast ? 4 : 0
+        )
         .onHover { hovering = $0 }
         .onChange(of: !resolved && (focused || drafting || typing || !answer.isEmpty)) { _, active in editingChanged(active) }
         .onDisappear { editingChanged(false) }
     }
 
+    private var header: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(cardTint)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel(event.label)
+            if !toast && !liveOnly && !watcher.readIDs.contains(event.id) {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 5, height: 5)
+                    .accessibilityLabel("Unread")
+            }
+            Group {
+                if !source.isEmpty {
+                    let status = Text(verbatim: event.label)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(cardTint)
+                    let dot = Text(" · ")
+                        .foregroundStyle(Color.secondary.opacity(0.6))
+                    let origin = Text(verbatim: source)
+                        .foregroundStyle(.secondary)
+                    Text("\(status)\(dot)\(origin)")
+                } else {
+                    Text(verbatim: event.label)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(cardTint)
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(source)
+            Spacer(minLength: 4)
+            if let date = TimeFormat.parseISO8601(event.createdAt) {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(TimeFormat.relative(date, now: context.date) ?? "now")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .help(date.formatted())
+                }
+            }
+            if toast {
+                Button { watcher.closeCard(id: event.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            Color.primary.opacity(hovering ? 0.08 : 0),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notification")
+                .help("Dismiss notification")
+            }
+        }
+    }
+
     private var replyControls: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let canSend = !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let inputShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
             if !event.options.isEmpty {
-                ChipFlowLayout {
+                ChipFlowLayout(spacing: 6) {
                     ForEach(Array(event.options.enumerated()), id: \.offset) { _, option in
-                        Button(option) { send(option) }.help("Reply with “\(option)”")
+                        NotificationOptionChip(label: option, tint: cardTint) { send(option) }
                     }
                 }
             }
-            HStack {
+            HStack(spacing: 8) {
                 TextField("Reply…", text: $answer)
-                    .focused($focused).onSubmit { send(answer) }
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($focused)
+                    .onSubmit { send(answer) }
                 Button { send(answer) } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(canSend ? Color.pcodeOnAccent : Color.secondary.opacity(0.6))
+                        .frame(width: 22, height: 22)
+                        .background(
+                            canSend ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06),
+                            in: Circle()
+                        )
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Send reply").help("Send reply")
-                .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send reply")
+                .help("Send reply")
+                .disabled(!canSend)
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 5)
+            .padding(.vertical, 5)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03),
+                in: inputShape
+            )
+            .overlay(
+                inputShape.strokeBorder(
+                    (focused || canSend)
+                        ? Color.accentColor.opacity(0.5)
+                        : cardTint.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                    lineWidth: 1
+                )
+            )
             if failed {
-                Text("Couldn’t send. Try again or open the session.").foregroundStyle(.pcodeError)
+                Text("Couldn’t send. Try again or open the session.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.pcodeError)
             }
         }
     }
@@ -249,41 +386,112 @@ private struct NotificationCard: View {
     private var actions: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                Button("Peek") { watcher.peek(event) }.fixedSize()
-                Button("Open") { watcher.open(event) }.fixedSize()
+                NotificationQuietAction("Peek") { watcher.peek(event) }
+                NotificationQuietAction("Open") { watcher.open(event) }
                 Spacer(minLength: 8)
                 secondaryActions
             }
-            ChipFlowLayout(spacing: 8) {
-                Button("Peek") { watcher.peek(event) }.fixedSize()
-                Button("Open") { watcher.open(event) }.fixedSize()
+            ChipFlowLayout(spacing: 10) {
+                NotificationQuietAction("Peek") { watcher.peek(event) }
+                NotificationQuietAction("Open") { watcher.open(event) }
                 secondaryActions
             }
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(.secondary)
     }
 
     @ViewBuilder
     private var secondaryActions: some View {
-        if !resolved && !liveOnly {
-            Menu("Snooze") {
+        if canSnooze {
+            Menu {
                 ForEach([5, 15, 60], id: \.self) { minutes in
-                    Button("\(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
+                    Button("In \(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
                 }
-            }.fixedSize()
+            } label: {
+                Text("Snooze")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
         }
         if !event.sessionID.isEmpty {
             Button { watcher.toggleMute(event) } label: {
                 Image(systemName: muted ? "bell.slash.fill" : "bell")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .fixedSize()
-            .accessibilityLabel(muteLabel).help(muteLabel)
+            .accessibilityLabel(muteLabel)
+            .help(muteLabel)
         }
     }
 
     private var muteLabel: String {
         "\(muted ? "Unmute" : "Mute") nonessential notifications for this session"
+    }
+}
+
+private struct NotificationOptionChip: View {
+    let label: String
+    let tint: Color
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    tint.opacity(hovering ? (colorScheme == .dark ? 0.24 : 0.16) : (colorScheme == .dark ? 0.14 : 0.09)),
+                    in: shape
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        tint.opacity(hovering ? (colorScheme == .dark ? 0.42 : 0.34) : (colorScheme == .dark ? 0.26 : 0.20)),
+                        lineWidth: 1
+                    )
+                )
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .help("Reply with “\(label)”")
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct NotificationQuietAction: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .foregroundStyle(hovering ? Color.primary : Color.secondary)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
     }
 }
 
@@ -407,12 +615,15 @@ struct NotificationBell: View {
 }
 
 private struct InboxWorkCard: View {
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.colorScheme) private var colorScheme
     let item: ReviewItem
     let open: () -> Void
     /// Only work that asks for a decision can be waved off from here.
     var markDone: (() -> Void)?
 
     private var work: WorkSnapshot { item.snapshot }
+    private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
     private var prSummary: String {
         let state = work.prDraft == true ? "Draft" : work.prState?.capitalized
@@ -421,17 +632,25 @@ private struct InboxWorkCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .trailing, spacing: 6) {
             details
             if let markDone {
-                Button("Mark Done", action: markDone)
-                    .controlSize(.small)
+                NotificationQuietAction("Mark Done", action: markDone)
+                    .font(.system(size: 11.5, weight: .medium))
                     .help("Clear this without merging or changing anything. Reopen it from the Board.")
                     .accessibilityLabel("Mark \(item.title) done")
             }
         }
-        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
+        .padding(14)
+        .background(
+            cardShape
+                .fill(surfaceColors.background)
+                .overlay(cardShape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.06 : 0.035)))
+        )
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 1)
+        )
     }
 
     private var details: some View {
