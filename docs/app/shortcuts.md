@@ -103,6 +103,12 @@ own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
 **Answer Question** (`⌥⌘Return`) is there too. It opens the
 [question that is waiting](sessions.md#answering-questions) and folds it again, and other apps keep those keys whenever no question is waiting.
 
+**Take Screenshot** (`⌥⇧⌘4`) sends what you're looking at to Pcode, whatever app you're in. Drag
+over an area, or press `Space` and click a window. Pcode comes to the front with the
+picture in the open session's message, ready for you to say what's wrong. `Esc` cancels and
+leaves you where you were. With no session open, the picture goes into the next one
+you open. The first time, macOS asks you to allow Screen Recording for Pcode.
+
 ## Navigation and gestures
 
 Open the Task Board from a session, then open a different session from a card.

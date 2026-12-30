@@ -39,6 +39,13 @@ struct GlobalHotkeysTests {
         #expect(GlobalHotkeys(defaults: defaults, live: false).hotkey(for: .question) == boardKey)
     }
 
+    @Test func theScreenshotHotkeyIsMacOSsOwnWithOption() throws {
+        let hotkey = try #require(GlobalAction.screenshot.defaultHotkey)
+        #expect(hotkey.shortcut.label == "⌥⇧⌘4" && hotkey.isSafe)
+        #expect(Int(hotkey.keyCode) == kVK_ANSI_4)
+        #expect(ShortcutAction.allCases.allSatisfy { $0.defaultShortcut != hotkey.shortcut })
+    }
+
     @Test func loadSkipsUnknownSpacesAndUnusableChords() throws {
         let defaults = freshDefaults()
         let plain = GlobalHotkey(shortcut: Shortcut("b", []), keyCode: 11)
@@ -47,6 +54,7 @@ struct GlobalHotkeysTests {
         defaults.set(try JSONEncoder().encode(raw), forKey: GlobalHotkeys.defaultsKey)
         #expect(GlobalHotkeys.load(from: defaults) == [
             .space(.board): boardKey, .question: GlobalAction.question.defaultHotkey,
+            .screenshot: GlobalAction.screenshot.defaultHotkey,
         ])
     }
 

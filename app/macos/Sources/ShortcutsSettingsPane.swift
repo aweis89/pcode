@@ -57,6 +57,7 @@ struct ShortcutsSettingsPane: View {
                 } footer: {
                     Text("These work from any app. The Show shortcuts bring Pcode forward on that page. "
                         + "Answer Question opens the question at the top of the screen, and is only taken while one is waiting. "
+                        + "Take Screenshot adds the picture to the open session's message. "
                         + "All need two of ⌘, ⌥ and ⌃, and take priority over the same keys in other apps.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
