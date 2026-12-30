@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 
@@ -46,9 +47,13 @@ struct GeneralSettingsPane: View {
                     SettingLabel(
                         "Move to Done after",
                         detail: "How long a session goes without activity before To Do counts it as done. "
-                            + "Never keeps it there until you mark it.")
+                            + "Unread replies, questions and unfinished changes stay. Never keeps all of them "
+                            + "until you mark them.")
                 }
                 .settingsAnchor("general.doneAfter")
+                // The sidebar's menu and phones change it too.
+                .onReceive(WorkspaceController.existing?.workspace.resources.sessionHistory.$doneAfterDays
+                    .eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { doneAfterDays = $0 }
                 .onChange(of: doneAfterDays) { _, next in
                     HistoryStore.saveDoneAfterDays(
                         next, open: WorkspaceController.existing?.workspace.resources.sessionHistory)

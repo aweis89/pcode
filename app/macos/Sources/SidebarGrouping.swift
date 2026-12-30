@@ -1473,6 +1473,9 @@ struct SidebarOptionsControl: View {
     let onSelectSort: (SidebarSortMode) -> Void
     /// Nil when there is nothing to mark.
     let onMarkAllDone: (() -> Void)?
+    @Binding var autoDone: Bool
+    /// How long it waits.
+    let autoDoneDays: Int
     let onAddProject: () -> Void
 
     var body: some View {
@@ -1498,6 +1501,7 @@ struct SidebarOptionsControl: View {
                 Divider()
                 Button("Mark All Done…") { onMarkAllDone?() }
                     .disabled(onMarkAllDone == nil)
+                Toggle("Auto Done When \(TidyUp.quietFor(autoDoneDays).capitalized)", isOn: $autoDone)
             }
             Divider()
             Button("Open or Add Project…", action: onAddProject)

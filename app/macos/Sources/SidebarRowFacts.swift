@@ -15,6 +15,9 @@ struct SidebarRowFacts {
     var activityTracker = SidebarActivityTracker()
     var doneMarks: [String: DoneMark] = [:]
     var doneAfterDays = SessionDone.defaultQuietDays
+    var asking: Set<String> = []
+    /// Known unfinished work, also of sessions not checked yet since launch (`HistoryStore.openWork`).
+    var savedOpenWork: [String: String] = [:]
     var dismissedWarnings: [String: String] = [:]
     var savedForks = SavedForks()
     var starredIDs: Set<String> = []
@@ -254,8 +257,29 @@ struct SidebarRowFacts {
         return SessionDone.isDone(
             mark: doneMarks[id], turns: historyByID[id]?.turns ?? row.sessionTurns ?? 0,
             activity: activity, runningCommands: runningCommands(for: row),
-            isPinned: isPinned, needsAction: workNeedsAction(id),
+            isPinned: isPinned, needsAction: workNeedsAction(id), isHeld: hold(for: row) != nil,
             lastActivity: recentActivityDate(for: row), now: now, quietDays: doneAfterDays)
+    }
+
+    /// Why a quiet session may still need the user, which keeps it from being done by itself.
+    func hold(for row: SidebarRow) -> String? {
+        guard let id = row.sessionID else { return nil }
+        if case .pane(let pane) = row, pane.hasDraft { return "Has an unsent message" }
+        if isUnread(row) { return "You haven't read the reply" }
+        return (reviewItems[id] == nil ? savedOpenWork[id] : openWork(id)) ?? (asking.contains(id) ? "Ended with a question" : nil)
+    }
+
+    /// Why the session's change isn't finished, or nil. A pull request counts until it is merged
+    /// or closed, also where opening one is all the project asks for. Those aren't checked again,
+    /// so after a while the last word on them says nothing.
+    func openWork(_ id: String, now: Date = Date()) -> String? {
+        guard let item = reviewItems[id] else { return nil }
+        let work = item.snapshot
+        if work.status.pendingVerification || workNeedsAction(id) {
+            return work.reason.isEmpty ? work.status.label : work.reason
+        }
+        let isRecent = now.timeIntervalSince(item.checkedAt) < 14 * 86_400
+        return work.prState == "OPEN" && isRecent ? "Pull request is open" : nil
     }
 
     /// Whether `row` counts as done once idle: marked, or unused for the quiet period.

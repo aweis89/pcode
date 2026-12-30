@@ -69,7 +69,7 @@ struct SidebarHeader: View {
     }
 }
 
-private enum SessionGroupTint {
+enum SessionGroupTint {
     static func unreadText(for scheme: ColorScheme) -> Color {
         scheme == .dark ? .accentColor : Color(red: 0.0, green: 0.38, blue: 0.84)
     }

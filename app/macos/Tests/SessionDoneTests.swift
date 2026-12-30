@@ -166,7 +166,8 @@ struct SessionDoneTests {
         store.setDone(["a": false, "b": true])
         #expect(shared()?.mobileApplied == 201 && shared()?.sessions["a"]?.done == false)
         #expect(share.pending().isEmpty)
-        share.setNeedingAction(["b"], marks: store.doneMarks, afterDays: 0)
+        share.setWork(needingAction: ["b"], open: ["b": "Checks failed"], marks: store.doneMarks, afterDays: 0)
+        #expect(shared()?.openWork == ["b": "Checks failed"])
         #expect(shared()?.needingAction == ["b"] && shared()?.sessions["b"]?.needsAction == false)
         // Remembered over a restart.
         #expect(DoneShare(folder: folder, defaults: scratch.defaults).applied == 201)

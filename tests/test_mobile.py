@@ -18,6 +18,7 @@ from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
 from pcode import auto_model, mobile, mobile_reports, mobile_sessions, mobile_uploads
+from pcode.closing_question import ends_asking, session_ends_asking
 from pcode.host_protocol import HostEntry, remember_stopped, write_entry
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
@@ -1922,3 +1923,106 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
                 assert notif.load_attention(sroot, blocked.info.id).kind == "blocked"
 
     asyncio.run(run())
+
+
+def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir, monkeypatch):
+    old = "2026-01-01T00:00:00+00:00"
+    names = ("plain", "asks", "unread", "open", "pinned", "new")
+    saved = {
+        name: saved_session(
+            tmp_path,
+            title=name,
+            turns=1,
+            status="complete",
+            updated=now() if name == "new" else old,
+        )
+        for name in names
+    }
+    ids = {name: session.info.id for name, session in saved.items()}
+    message = {"kind": "Message", "run_id": "a", "markdown": "Should I merge it?"}
+    (saved["asks"].directory / "transcript.jsonl").write_text(json.dumps(message) + "\n")
+    (tmp_path / "app-unread.json").write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["unread"]]})
+    )
+    (tmp_path / "app-pinned.json").write_text(
+        json.dumps({"updated": time.time(), "sessions": [ids["pinned"]]})
+    )
+
+    def app_says(after_days: int, applied: float = 0.0) -> None:
+        shared = {"updated": 1, "after_days": after_days, "sessions": {}, "mobile_applied": applied}
+        shared["open_work"] = {ids["open"]: "Pull request is open"}
+        (tmp_path / "app-done.json").write_text(json.dumps(shared))
+
+    index = mobile.SessionIndex()
+
+    def rows() -> dict[str, dict]:
+        return {row["title"]: row for row in index.rows()}
+
+    def done() -> set[str]:
+        return {name for name, row in rows().items() if row["done"]}
+
+    app_says(0)
+    quiet = {name: row.get("held") for name, row in rows().items() if row.get("quiet")}
+    assert quiet == {
+        "plain": None, "asks": "Ended with a question", "unread": None,
+        "open": "Pull request is open",
+    }  # fmt: skip
+    assert done() == set() and index.auto_days == 0
+
+    # Turned on from a phone, only what surely needs nobody goes.
+    index.set_auto_done(True)
+    assert done() == {"plain"} and index.auto_days == mobile_sessions.QUIET_DAYS
+    assert rows()["plain"]["quiet"] is True  # Not by hand, so a draft on the phone keeps it.
+    # Reading a reply starts the wait again, so it isn't gone at once.
+    assert index.set_unread(ids["unread"], False)
+    assert done() == {"plain"} and "quiet" not in rows()["unread"]
+
+    # Turned off, what had gone stays, also before the app has heard of it.
+    app_says(7, applied=time.time() + 1)
+    assert done() == {"plain"} and index.auto_days == 7
+    app_says(7)
+    index.set_auto_done(False)
+    assert done() == {"plain"} and index.auto_days == 0
+    # However many sessions are marked after it.
+    monkeypatch.setattr(mobile_sessions, "_PHONE_CHOICE_LIMIT", 2)
+    index.set_done({ids[name]: None for name in names}, False)
+    index.rows()
+    assert index.auto_days == 0
+
+
+def test_a_phone_turns_auto_done_on_for_every_device(tmp_path, host_dir):
+    async def run():
+        async with mobile.listen(0) as server:
+            async with phone_connected(server) as socket:
+                assert (await receive(socket, "auto_done"))["days"] == mobile_sessions.QUIET_DAYS
+                await socket.send(json.dumps({"type": "auto_done", "on": False, "tag": "a"}))
+                assert (await receive(socket, "auto_done"))["days"] == 0
+                assert (await receive(socket, "done"))["error"] == ""
+
+    asyncio.run(run())
+
+
+CLOSING_QUESTIONS = json.loads((Path(__file__).parent / "data/closing_questions.json").read_text())
+
+
+@pytest.mark.parametrize("case", CLOSING_QUESTIONS, ids=lambda case: case["text"][:30])
+def test_a_closing_question_is_told_from_one_in_passing(case):
+    assert ends_asking(case["text"]) is case["asks"]
+
+
+def test_the_last_message_of_a_session_says_whether_it_asks(tmp_path):
+    def write(*records: dict) -> None:
+        lines = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / "transcript.jsonl").write_text(lines)
+
+    assert session_ends_asking(tmp_path) is False
+    ask = {"kind": "Message", "markdown": "Shall I?"}
+    write({"kind": "Message", "markdown": "x" * 300_000}, ask, {"kind": "turn_completed"})
+    assert session_ends_asking(tmp_path) is True
+    side = {"kind": "turn_started", "run_id": "b", "side": {"thread": 1}}
+    write(ask, side, {"kind": "Message", "run_id": "b", "markdown": "It is port 80."})
+    assert session_ends_asking(tmp_path) is True
+    write(ask, {"kind": "Message", "markdown": "Done."})
+    assert session_ends_asking(tmp_path) is False
+    write({"kind": "Message", "markdown": "Done."}, ask | {"parent_call_id": "w1"})
+    assert session_ends_asking(tmp_path) is False

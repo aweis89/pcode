@@ -1380,6 +1380,7 @@ final class Workspace: ObservableObject {
         shareUnreadOnceKnown()
         sharePinnedOnceLoaded()
         resources.sessionHistory.keepQuietDone()
+        resources.sessionHistory.findQuestions()
         shareDoneOnceLoaded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
@@ -1525,6 +1526,9 @@ final class Workspace: ObservableObject {
         // The row moves between sections, so SwiftUI may never send it hover(false).
         peek.clearHover(sessionID: id)
         if done {
+            // Not read as such, which would start its quiet days again and be saved for each.
+            resources.sessionHistory.notesReads = false
+            defer { resources.sessionHistory.notesReads = true }
             if isUnread(row) { setUnread(false, row: row) }
             let resolution = statusResolution(for: row)
             if resolution.hasUnderlyingFailure, !resolution.isFailureAcknowledged {
@@ -3793,6 +3797,8 @@ final class Workspace: ObservableObject {
             activityTracker: history.activityTracker,
             doneMarks: history.doneMarks,
             doneAfterDays: history.doneAfterDays,
+            asking: history.asking,
+            savedOpenWork: history.openWork,
             dismissedWarnings: resources.readState.dismissedWarnings,
             savedForks: history.savedForks,
             starredIDs: history.starredSessionIDs)
@@ -4614,6 +4620,7 @@ extension Workspace {
         /// The session list observes this, and other views the whole workspace, so a store's
         /// change reaches them through here.
         init() {
+            readState.sessionsRead = { [sessionHistory] in sessionHistory.noteRead($0) }
             readState.sessionRead = { [attention] id in
                 attention.resolveAlerts(sessionID: id, kinds: ["failed", "completed"])
             }

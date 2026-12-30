@@ -181,8 +181,18 @@ private struct SidebarSessionControls: View {
                 list.setSortMode($0)
             },
             onMarkAllDone: list.unreadFilterOn || list.rowsToMarkDone.isEmpty ? nil : workspace.confirmMarkAllDone,
+            autoDone: Binding { resources.sessionHistory.doneAfterDays > 0 } set: {
+                resources.sessionHistory.setAutoDone($0)
+            },
+            autoDoneDays: resources.sessionHistory.doneAfterDays > 0
+                ? resources.sessionHistory.doneAfterDays : SessionDone.tidyDays,
             onAddProject: { workspace.openDirectoryPicker() }
         )
+        .sheet(item: $list.tidyingUp) { tidyUp in
+            TidyUpSheet(tidyUp: tidyUp, automatically: resources.sessionHistory.doneAfterDays > 0) {
+                workspace.finish(tidyUp, picked: $0, automatically: $1)
+            }
+        }
         .disabled(searching)
     }
 }

@@ -92,6 +92,7 @@ struct SessionListView: View {
     /// What the question about marking all done is about.
     @State private var freshStart: [Session] = []
     @State private var isOfferingFreshStart = false
+    @State private var tidyUp: TidyUp?
     /// A new name since To Do: what was saved before says nothing of Done.
     @AppStorage("foldedSidebarGroups") private var foldedGroups = Sidebar.foldedAtFirst
     @SceneStorage("lastReadSession") private var lastRead: String?
@@ -117,6 +118,7 @@ struct SessionListView: View {
                     ForEach(sections) { section in
                         Section {
                             ForEach(rows(in: section)) { row($0, in: section.group) }
+                            if section.group == .todo, !isFolded(.todo) { tidyUpRow }
                         } header: {
                             SidebarHeader(
                                 group: section.group, count: section.sessions.count,
@@ -277,6 +279,9 @@ struct SessionListView: View {
             }
         }
         .sheet(isPresented: $isShowingUsage) { UsageSheet() }
+        .sheet(item: $tidyUp) { tidyUp in
+            TidyUpSheet(tidyUp: tidyUp, automatically: gateway.autoDoneDays > 0) { finish(tidyUp, $0, automatically: $1) }
+        }
         .sheet(item: $forkTarget) { target in
             ForkSessionView(target: target) { forked in
                 forkTarget = nil
@@ -290,6 +295,7 @@ struct SessionListView: View {
             store.isShowingComputers = false
             isShowingUsage = false
             forkTarget = nil
+            tidyUp = nil
             switch action {
             case .newSession:
                 isStarting = true
@@ -428,6 +434,54 @@ struct SessionListView: View {
         }
     }
 
+    /// Shown while there is something to tidy, and not in a search.
+    @ViewBuilder private var tidyUpRow: some View {
+        if gateway.tidies, gateway.status == .connected, query.isEmpty, !unreadOnly {
+            let quiet = quietSessions, free = quiet.count { gateway.hold($0) == nil }
+            if free > 0 {
+                Button {
+                    tidyUp = TidyUp(days: tidyDays, items: quiet.map { .init(session: $0, hold: gateway.hold($0)) })
+                } label: {
+                    HStack {
+                        Text("\(free) \(TidyUp.quietFor(tidyDays))").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Tidy Up").fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                    }
+                    .font(.subheadline)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
+                .accessibilityIdentifier("tidy up")
+            }
+        }
+    }
+
+    private var tidyDays: Int { gateway.autoDoneDays > 0 ? gateway.autoDoneDays : Gateway.tidyDays }
+
+    private var quietSessions: [Session] {
+        inProject.filter {
+            $0.quiet == true && gateway.group(of: $0) == .todo && gateway.doneTarget($0) == true
+        }
+    }
+
+    /// One that replied since the sheet opened, or no longer qualifies, is left alone.
+    private func finish(_ tidyUp: TidyUp, _ picked: Set<String>, automatically: Bool?) {
+        let marks = Dictionary(tidyUp.items.map { ($0.id, $0.session.mark) }, uniquingKeysWith: { first, _ in first })
+        let sessions = gateway.sessions.filter {
+            picked.contains($0.id) && marks[$0.id] == .some($0.mark) && gateway.doneTarget($0) == true
+        }
+        if !sessions.isEmpty {
+            report(withAnimation(reduceMotion ? nil : .default) { gateway.setDone(true, for: sessions) })
+        }
+        // Nil when it was left as it was, which another device may have changed since.
+        if let automatically { setAutoDone(automatically) }
+    }
+
+    private func setAutoDone(_ on: Bool) {
+        if on != (gateway.autoDoneDays > 0) { report(gateway.setAutoDone(on)) }
+    }
+
     private func offerFreshStart() {
         freshStart = rowsToMarkDone
         isOfferingFreshStart = !freshStart.isEmpty
@@ -542,6 +596,13 @@ struct SessionListView: View {
                 .pickerStyle(.inline)
                 if gateway.listsToDo, !rowsToMarkDone.isEmpty {
                     Button("Mark All Done", systemImage: "checklist", action: offerFreshStart)
+                }
+                if gateway.listsToDo, gateway.tidies {
+                    Toggle(isOn: Binding { gateway.autoDoneDays > 0 } set: { setAutoDone($0) }) {
+                        Label("Auto Done", systemImage: "clock.badge.checkmark")
+                        Text("When \(TidyUp.quietFor(tidyDays))")
+                    }
+                    .disabled(gateway.status != .connected)
                 }
                 Divider()
             }

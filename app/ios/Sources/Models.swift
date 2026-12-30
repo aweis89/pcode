@@ -20,6 +20,10 @@ struct Session: Decodable, Identifiable, Hashable {
     /// Whether it is done, for To Do. Nil while a turn runs or waits on the user, when that
     /// can't be decided, and from an older pcode.
     var done: Bool? = nil
+    /// Unused for some days: something for Tidy Up, or done by itself for that reason.
+    var quiet: Bool? = nil
+    /// Why a quiet one may still need the user, such as an open pull request.
+    var held: String? = nil
     /// The session this one was forked from, when it is a fork.
     var forkedFrom: String? = nil
     /// What a running session is doing: `active`, `quiet` (nothing new for a while) or
@@ -34,7 +38,7 @@ struct Session: Decodable, Identifiable, Hashable {
     var question: PendingQuestion? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done
+        case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done, quiet, held
         case activity, branch, question
         case forkedFrom = "forked_from"
         case projectPath = "project_path"
@@ -233,14 +237,16 @@ enum ServerMessage: Decodable, Equatable {
     /// takes none. Without `pings` it doesn't answer a "ping" message, without `usage` a
     /// "usage" one, without `fork` a "fork" one, without `edit` prompts can't be edited,
     /// without `readSync` read state stays on this phone, without `pinSync` pins aren't
-    /// synced, and without `doneSync` there is no To Do. Without `reports` it takes none of crashes. `addresses` is where the computer
+    /// synced, without `doneSync` there is no To Do, and without `tidy` no Tidy Up. Without `reports` it takes none of crashes. `addresses` is where the computer
     /// is, empty when it doesn't say.
     case hello(
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
-        doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
+        doneSync: Bool = false, tidy: Bool = false, reports: Bool = false, questions: Bool = false,
         addresses: [String] = [])
     case sessions([Session])
+    /// Quiet sessions are done by themselves after this many days, 0 for never.
+    case autoDone(days: Int)
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
     case model(session: String, choice: ModelChoice)
@@ -280,6 +286,7 @@ enum ServerMessage: Decodable, Equatable {
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
+        case tidy, days
         case uploadLimit = "upload_limit"
     }
 
@@ -297,11 +304,14 @@ enum ServerMessage: Decodable, Equatable {
                 readSync: try values.decodeIfPresent(Bool.self, forKey: .readSync) ?? false,
                 pinSync: try values.decodeIfPresent(Bool.self, forKey: .pinSync) ?? false,
                 doneSync: try values.decodeIfPresent(Bool.self, forKey: .doneSync) ?? false,
+                tidy: try values.decodeIfPresent(Bool.self, forKey: .tidy) ?? false,
                 reports: try values.decodeIfPresent(Bool.self, forKey: .reports) ?? false,
                 questions: try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
+        case "auto_done":
+            self = .autoDone(days: try values.decode(Int.self, forKey: .days))
         case "projects":
             self = .projects(try values.decode([Project].self, forKey: .projects))
         case "models":
