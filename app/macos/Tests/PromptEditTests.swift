@@ -154,11 +154,159 @@ struct PromptEditTests {
         }
         #expect(marks() == [false, false])
         session.beginEdit(of: "First prompt", target: .turn(id: "t1"))
-        #expect(marks() == [true, false])
+        #expect(marks() == [true], "the turn below is folded away")
         session.beginEdit(of: "Second prompt", target: .turn(id: "t2"))
         #expect(marks() == [false, true])
         session.cancelPromptEdit()
         #expect(marks() == [false, false])
+    }
+
+    /// Three finished turns, tall enough to scroll, in a window.
+    private func makeTranscript() -> (TranscriptScrollView, NSWindow) {
+        let scrollView = TranscriptScrollView(
+            typography: .shared, theme: TranscriptTheme.make(background: .black, foreground: .white))
+        scrollView.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
+        let window = NSWindow(
+            contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(scrollView)
+        let doc = scrollView.transcriptDocumentView
+        doc.menus.onEditTurn = { _, _ in }
+        doc.reloadHistory { addTurns(1...3, to: doc) }
+        scrollView.layoutSubtreeIfNeeded()
+        return (scrollView, window)
+    }
+
+    private func addTurns(_ turns: ClosedRange<Int>, to doc: TranscriptDocumentView) {
+        for turn in turns {
+            doc.beginStreamingTurn(
+                prompt: "Prompt \(turn)", isSide: false, turnID: "t\(turn)", forcePin: false, reveal: false)
+            doc.beginStreamingMessage(id: "m\(turn)")
+            doc.appendStreamingDelta(
+                (1...20).map { "Paragraph \($0) of answer \(turn)." }.joined(separator: "\n\n"), reveal: false)
+            doc.finishStreamingTurn(status: .complete, reveal: false)
+        }
+    }
+
+    private func top(of turn: String, in scrollView: TranscriptScrollView) throws -> CGFloat {
+        let doc = scrollView.transcriptDocumentView
+        let index = try #require(doc.items.firstIndex { $0.isMainTurnPrompt && $0.turnID == turn })
+        return doc.layoutEngine.entries[index].yOffset - scrollView.contentView.bounds.minY
+    }
+
+    private func mark(in doc: TranscriptDocumentView) -> EditFoldMark? {
+        doc.items.lazy.compactMap { if case .editFold(let mark) = $0.payload { mark } else { nil } }.first
+    }
+
+    @Test func editingFoldsWhatIsBelowThePromptAndCancellingPutsItBack() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        let before = doc.items.map(\.id)
+        doc.scrollToTurn("t2", offset: -120)
+        let place = try top(of: "t2", in: scrollView)
+
+        doc.setEditingTurn("t2")
+        #expect(mark(in: doc) == EditFoldMark(laterTurns: 1, isExpanded: false))
+        #expect(doc.items.last?.id == EditFold.rowID)
+        #expect(doc.items.dropLast().map(\.id) == Array(before.prefix(doc.items.count - 1)))
+        // The prompt is down by the composer now.
+        #expect(try top(of: "t2", in: scrollView) > 350)
+
+        doc.setEditingTurn(nil)
+        #expect(doc.items.map(\.id) == before)
+        #expect(abs(try top(of: "t2", in: scrollView) - place) < 1)
+    }
+
+    @Test func findReadsWhatTheChipHides() {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        scrollView.isFindBarVisible = true
+        #expect(mark(in: doc)?.isExpanded == true)
+    }
+
+    @Test func theFirstPromptReachesTheComposerToo() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        let height = doc.layoutEngine.totalHeight
+        doc.setEditingTurn("t1")
+        #expect(mark(in: doc)?.laterTurns == 2)
+        #expect(try top(of: "t1", in: scrollView) > 350)
+        doc.setEditingTurn(nil)
+        #expect(doc.layoutEngine.entries.first?.yOffset == TranscriptDocumentView.baseTopPadding)
+        #expect(doc.layoutEngine.totalHeight > height * 0.8)
+    }
+
+    @Test func theChipShowsTheRowsWhileTheEditGoesOnAndPutsThemAwayAgain() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        let before = doc.items.map(\.id)
+        doc.setEditingTurn("t2")
+        doc.toggleEditFold()
+        #expect(mark(in: doc)?.isExpanded == true)
+        #expect(doc.items.map(\.id).filter { $0 != EditFold.rowID } == before)
+        doc.toggleEditFold()
+        #expect(doc.items.last?.id == EditFold.rowID)
+        // A jump above the prompt leaves them; one to a row that is put away brings it back.
+        #expect(doc.scrollToTurn("t1"))
+        #expect(mark(in: doc)?.isExpanded == false)
+        #expect(doc.scrollToTurn("t3"))
+        #expect(mark(in: doc)?.isExpanded == true)
+        doc.setEditingTurn(nil)
+        #expect(doc.items.map(\.id) == before)
+    }
+
+    @Test func aSentEditKeepsTheRowsAwayUntilTheNewBranchIsHere() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        doc.editWasSent()
+        doc.setEditingTurn(nil)
+        #expect(doc.hidesRowsBelowEdit, "the old answer must not flash back")
+        doc.reloadHistory { addTurns(1...1, to: doc) }
+        #expect(doc.editFold == nil && mark(in: doc) == nil)
+
+        // Refused, with something else typed meanwhile: the edit is not coming back.
+        doc.reloadHistory { addTurns(1...3, to: doc) }
+        let before = doc.items.map(\.id)
+        doc.setEditingTurn("t2")
+        doc.editWasSent()
+        doc.setEditingTurn(nil)
+        doc.releaseSentEdit()
+        #expect(doc.items.map(\.id) == before)
+    }
+
+    @Test func rowsThatArriveDuringAnEditStayUnderTheChip() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        let folded = doc.items.map(\.id)
+        doc.upsertItem(TranscriptItem(
+            id: "late", payload: .note(text: "Job finished", tone: .info), spacingAfter: 8, revision: 0))
+        #expect(doc.items.map(\.id) == folded)
+        doc.setEditingTurn(nil)
+        #expect(doc.items.last?.id == "late")
+    }
+
+    @Test func aRunningTurnIsNeverFoldedAway() throws {
+        let (scrollView, window) = makeTranscript()
+        defer { window.close() }
+        let doc = scrollView.transcriptDocumentView
+        doc.setEditingTurn("t2")
+        let place = try top(of: "t2", in: scrollView)
+        doc.setTurnLive(true) { _ in NSView() }
+        #expect(!doc.hidesRowsBelowEdit)
+        #expect(abs(try top(of: "t2", in: scrollView) - place) < 1, "the prompt must not move by itself")
+        doc.setEditingTurn(nil)
+        doc.setEditingTurn("t2")
+        #expect(!doc.hidesRowsBelowEdit)
+        #expect(doc.menus.editingTurnID == "t2")
     }
 
     @Test func everyPromptStyleOutlinesTheEditedPromptWithoutCoveringOrMovingIt() {

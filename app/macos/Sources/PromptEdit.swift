@@ -25,6 +25,7 @@ struct PromptEdit: Equatable {
 extension ComposerSession {
     /// Put a sent prompt in the composer to change it, whatever the session is doing.
     func beginEdit(of prompt: String, target: PromptEdit.Target) {
+        if promptEdit?.target == target, case .turn = target { return revealAndFocus() }
         if promptEdit != nil { cancelPromptEdit() }
         let draft = editor.textView.string
         // Also kept where ↑ finds it, should the pane close before the edit is over.
@@ -102,6 +103,7 @@ extension ComposerSession {
             return false
         }
         noteUserSubmit(isPrompt: mode == "queue")
+        transcript.editWasSent()
         if isConductor, let context = conductorContextProvider?() { sendIntent("set_conductor_context", [context]) }
         request("edit_prompt", [turnID, text, mode]) { [weak self] result, error in
             let reply = result as? [String: Any]
@@ -142,6 +144,8 @@ extension ComposerSession {
             promptEdit = edit
             quotes = []
             editor.replaceText(with: text)
+        } else {
+            transcript.releaseSentEdit()
         }
         let reason = Self.hostIsOlder(reason) ? Self.olderHostNotice : reason ?? "The prompt couldn't be edited."
         showToast(untouched ? reason : "\(reason) ↑ brings your edit back.", seconds: 6)

@@ -89,6 +89,7 @@ struct TranscriptHeightEstimator {
         case .status: return 24
         case .continuation, .fork: return ContinuationRowView.estimatedHeight
         case .answerActions: return AnswerActionsRowView.rowHeight
+        case .editFold: return EditFoldRowView.rowHeight
         case .narration(let note): return NarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
             if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) {

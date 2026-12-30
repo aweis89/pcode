@@ -57,6 +57,9 @@ struct TranscriptChange: Equatable {
         {
             return aTone == bTone && a == b
         }
+        if case .editFold(let a) = lhs.payload, case .editFold(let b) = rhs.payload {
+            return a == b
+        }
         if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
             return a == b
         }

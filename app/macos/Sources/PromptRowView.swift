@@ -1266,13 +1266,6 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 // MARK: - TranscriptDocumentView prompt helpers
 
 extension TranscriptDocumentView {
-    /// Mark the prompt that is back in the composer to be changed, until the edit is over.
-    func setEditingTurn(_ turnID: String?) {
-        guard menus.editingTurnID != turnID else { return }
-        menus.editingTurnID = turnID
-        invalidateTurnActionRowStates()
-    }
-
     func togglePromptQuote(itemID: String, quoteIndex: Int) {
         guard let idx = indexOfItem(id: itemID) else { return }
         let nowExpanded = folding.togglePromptQuote(quoteIndex, in: itemID)

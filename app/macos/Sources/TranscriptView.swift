@@ -116,6 +116,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// spacing normalization and excluding held tickers. Only the diff's own writes announce
     /// their index; direct updates, history replacement and any other edit discard the proof.
     private var matchingDisplayPrefix = 0
+    var editFold: EditFold?
     private var nextDiffWriteIndex = 0
     private(set) var lastSkippedDisplayComparisons = 0
 
@@ -138,7 +139,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Called when the transcript goes from no rows to some, or back.
     var onHasItemsChange: ((Bool) -> Void)?
     let sessionAssetsState = SessionAssetsState()
-    private(set) var layoutEngine = TranscriptLayoutEngine() { didSet { lastMountedState = nil } }
+    var layoutEngine = TranscriptLayoutEngine() { didSet { lastMountedState = nil } }
     /// Whether the view follows its end, and where that puts the scroll origin.
     let following = ScrollFollowing()
     private(set) lazy var textSelection = TranscriptSelectionController(view: .init(
@@ -363,7 +364,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var groupIDByRawItemID: [String: String] = [:]
     /// Rows kept taller than their content so answer text below never moves up.
     let shrinkHolds = ShrinkHolds()
-    private var activeFoldGhostLayers: [CALayer] = []
+    var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [TranscriptItem.Kind: [any TranscriptRowHosting]] = [:]
     /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
     /// joins a window again, which remounts the rows in view.
@@ -1016,6 +1017,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // A wholesale replace projects everything itself.
         projectionPending = false
         rawItems = newItems
+        forgetSentEditFold(replacedBy: newItems)
         following.dropSlack()
         rebuildRawItemIndexMap()
         let inputs = folding.inputs(in: foldContext)
@@ -1025,6 +1027,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             Self.normalizeStackedToolSpacings(&projectedItems)
         }
         placeLiveHeading(in: &projectedItems)
+        _ = foldRowsBelowEdit(in: &projectedItems)
         items = projectedItems
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
@@ -1144,7 +1147,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Bring displayed `items` up to date with `rawItems` after batched upserts. Every
     /// change other than an unrevealed upsert calls this first, so it sees current rows.
-    private func flushPendingProjection() {
+    func flushPendingProjection() {
         guard projectionPending else { return }
         projectionPending = false
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil)
@@ -1695,7 +1698,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // A new row, or a thought ending, can move the live heading.
         let movesLiveHeading = isTurnLive
             && (existingRaw.map { $0.isStreamingThought != item.isStreamingThought } ?? true)
-        if !movesLiveHeading && !item.hasWorkerPrompt && item.promptSource != "job" &&
+        if editFold == nil && !movesLiveHeading && !item.hasWorkerPrompt && item.promptSource != "job" &&
             ((!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
@@ -2005,6 +2008,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return targetIdx
     }
 
+    /// Bring the rows on display in line with a changed `editFold`.
+    func reprojectForEditFold() {
+        matchingDisplayPrefix = 0
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true, isUserToggle: true)
+    }
+
     /// Project `rawItems` again and bring the rows on display in line with the result: first
     /// work out what changed (`TranscriptChange`), then apply and animate it.
     ///
@@ -2042,6 +2051,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let firstHeld = holdTickers(in: &newItems)
         let headingStart = captureLiveHeadingStart()
         placeLiveHeading(in: &newItems)
+        if let row = foldRowsBelowEdit(in: &newItems) { matchingDisplayPrefix = min(matchingDisplayPrefix, row) }
         Self.normalizeStackedToolSpacings(&newItems)
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
@@ -2482,7 +2492,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         Motion.scaled(Motion.foldDuration)
     }
 
-    private func clearActiveFoldGhostLayers() {
+    func clearActiveFoldGhostLayers() {
         for ghost in activeFoldGhostLayers {
             ghost.sublayers?.forEach { $0.removeAllAnimations() }
             ghost.removeAllAnimations()
@@ -2617,28 +2627,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func animateExpandedGroupChildren(_ childIDs: [String]) {
-        let timing = Motion.easeOutCubic
-        for (idx, childID) in childIDs.prefix(12).enumerated() {
-            guard let view = mountedViews[childID], let viewLayer = view.layer else { continue }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.0
-            fade.toValue = 1.0
-
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = -6.0
-            slide.toValue = 0.0
-
-            let group = CAAnimationGroup()
-            group.animations = [fade, slide]
-            group.duration = Motion.scaled(Motion.chevronDuration)
-            group.beginTime = CACurrentMediaTime() + Double(idx) * Motion.scaled(0.012)
-            group.timingFunction = timing
-            group.fillMode = .backwards
-            viewLayer.add(group, forKey: "pcode.group.childReveal")
-        }
-    }
-
     /// Put `item` where the row `oldID` is, in one step: the row changes identity (an edit
     /// preview becoming its call's row) without an instant where it is gone.
     func replaceItem(id oldID: String, with item: TranscriptItem) {
@@ -2648,7 +2636,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             upsertItem(item, reveal: false)
             return
         }
-        guard groupTools || demoteNotes else {
+        guard groupTools || demoteNotes || editFold != nil else {
             let shownSince = cardHolds.runningSince(oldID)
             removeItem(id: oldID)
             upsertItem(item, insertAt: rawIdx, reveal: false)
@@ -2696,7 +2684,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             projectionPending = true
             return
         }
-        if groupTools || demoteNotes {
+        if groupTools || demoteNotes || editFold != nil {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             return
         }
@@ -3644,6 +3632,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
+    static let baseTopPadding: CGFloat = 16
 
     /// Marks where the latest answer starts when the turn's work is left open above it
     /// (`foldsFinishedWork` off). Folded, the answer already stands alone under the prompt.
@@ -3706,7 +3695,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private(set) var resultFooterView: NSView?
     private(set) var resultFooterHeight: CGFloat = 0
 
-    private var footerHeight: CGFloat { isTurnLive ? 0 : resultFooterHeight }
+    private var footerHeight: CGFloat { isTurnLive || hidesRowsBelowEdit ? 0 : resultFooterHeight }
 
     func installResultFooter(_ view: NSView) {
         guard resultFooterView !== view else { return }
@@ -3735,7 +3724,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if !isTurnLive { updateFooterLayout() }
     }
 
-    private func updateFooterLayout() {
+    func updateFooterLayout() {
         let height = footerHeight
         layoutEngine.setBottomPadding(
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
@@ -3755,7 +3744,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// the top of the viewport, as at an answer, instead of being carried to its end. A
     /// result that fits below what is on screen shows whole and nothing stops.
     private func holdAtResultTopIfNeeded() {
-        guard resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
+        guard resultFooterHeight > 0, !hidesRowsBelowEdit, let scrollView = enclosingScrollView else { return }
         let limit = resultFooterTopY - scrollView.contentInsets.top - ScrollFollowing.answerTopMargin
         guard following.stopsAtResult(topOriginY: limit, originY: scrollView.contentView.bounds.origin.y)
         else { return }
@@ -3809,6 +3798,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// A turn started or ended. `makeView` builds the heading's view, one for the whole turn.
     func setTurnLive(_ live: Bool, makeView: (LiveHeadingModel) -> NSView) {
         guard isTurnLive != live else { return }
+        if live { endEditFoldForLiveTurn() }
         isTurnLive = live
         textFlow.stop()
         if live {
@@ -3885,7 +3875,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         updateLiveHeading()
     }
 
-    private func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
+    func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
         let viewport = TranscriptViewport(scrollView)
         let maxOriginY = viewport.bottomOriginY(documentHeight: max(frame.size.height, layoutEngine.totalHeight))
         finishWidthSettling()
@@ -3923,6 +3913,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Returns `true` if a matching turn row was found and scrolled to.
     @discardableResult
     func scrollToTurn(_ turnID: String, offset: CGFloat = -12) -> Bool {
+        showRowsBelowEdit { $0.isMainTurnPrompt && $0.turnID == turnID }
         guard !turnID.isEmpty,
               let scrollView = enclosingScrollView,
               let idx = places.row(ofTurn: turnID),
@@ -3985,6 +3976,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Expand owning tool groups or parent sub-agent rows until the target is mounted: at
     /// the deepest a sectioned stretch's rollup, a work group, a tool group and a parent.
     private func expandOwners(ofRow targetID: String) {
+        showRowsBelowEdit { $0.id == targetID }
         var expansions = 0
         while itemIndexByID[targetID] == nil,
               expansions < 5,
@@ -5516,6 +5508,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel)
 
+        case (let view as EditFoldRowView, .editFold(let mark)):
+            return view.configure(mark: mark, width: width, theme: theme) { [weak self] in self?.toggleEditFold() }
+
         case (let view as NarrationRowView, .narration(let note)):
             let attr = cachedNarrationAttributedString(for: item.id, payload: note)
             let localSel = note.isExpanded ? nil : selection?.localRange(forItem: index, utf16Length: attr.length)
@@ -5782,6 +5777,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .status: return StatusRowView()
         case .continuation, .fork: return ContinuationRowView(kind: kind)
         case .answerActions: return AnswerActionsRowView()
+        case .editFold: return EditFoldRowView()
         case .narration: return NarrationRowView()
         }
     }
@@ -5818,7 +5814,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// bottom on screen glides there over the next display link ticks.
     /// `pinnedShiftAbove` is how much of the height change came from rows wholly above the
     /// viewport (`ScrollFollowing.Change.shiftAbove`).
-    private func applyDocumentHeight(
+    func applyDocumentHeight(
         _ newHeight: CGFloat,
         scrollOriginDelta: CGFloat,
         pinIfNeeded: Bool,
@@ -6263,6 +6259,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             toggleDiffExpansion(id: id)
         case .narration, .thinking:
             toggleLine(id: id)
+        case .editFold:
+            toggleEditFold()
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
             textSelection.copy(copyMarkdown)
@@ -6385,7 +6383,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return kind.label
         case .fork(let mark):
             return mark.label
-        case .answerActions:
+        case .editFold, .answerActions:
             return ""
         case .narration(let note):
             return cachedNarrationAttributedString(for: item.id, payload: note).string

@@ -405,6 +405,12 @@ final class LiveTranscriptController: ObservableObject {
         documentView?.setEditingTurn(turnID)
     }
 
+    /// The edit was sent; what is folded below its prompt stays away until the new branch is here.
+    func editWasSent() { documentView?.editWasSent() }
+
+    /// The sent edit came to nothing and is not back in the composer either.
+    func releaseSentEdit() { documentView?.releaseSentEdit() }
+
     /// Whether this controller is drawing into `documentView` (nil: into nothing).
     func isAttached(to documentView: TranscriptDocumentView?) -> Bool {
         self.documentView === documentView

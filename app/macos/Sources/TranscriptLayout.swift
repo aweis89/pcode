@@ -54,6 +54,15 @@ struct TranscriptLayoutEngine {
         totalHeight = roundToPixel(max(topPadding + bottomPadding, totalHeight + delta))
     }
 
+    /// Change the space above the first row, moving every row with it.
+    mutating func setTopPadding(_ padding: CGFloat) {
+        let delta = roundToPixel(padding) - roundToPixel(topPadding)
+        topPadding = padding
+        guard abs(delta) > 0.0001 else { return }
+        for index in entries.indices { entries[index].yOffset += delta }
+        totalHeight = roundToPixel(totalHeight + delta)
+    }
+
     /// Round up to the nearest backing pixel so text baselines never land on fractional pixels.
     func roundToPixel(_ value: CGFloat) -> CGFloat {
         guard value.isFinite else { return 0 }

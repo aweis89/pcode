@@ -95,7 +95,7 @@ extension TranscriptDocumentView {
         case .prompt: return item.promptSource.isEmpty ? .prompt : .mixed
         case .prose, .codeBlock, .table, .answerActions, .narration: return .reply
         case .tool, .toolGroup, .diff, .thinking: return .activity
-        case .note, .status, .continuation, .fork: return .mixed
+        case .note, .status, .continuation, .fork, .editFold: return .mixed
         }
     }
 

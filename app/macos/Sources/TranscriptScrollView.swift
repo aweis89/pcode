@@ -487,6 +487,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
                 super.isFindBarVisible = newValue
                 tile()
                 transcriptDocumentView.isFinding = newValue
+                if newValue { transcriptDocumentView.showRowsBelowEdit { _ in true } }
                 if focusWasInFindBar, let window,
                    window.firstResponder === window || window.firstResponder == nil {
                     window.makeFirstResponder(transcriptDocumentView)

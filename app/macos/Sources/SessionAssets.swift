@@ -190,6 +190,8 @@ extension TranscriptDocumentView {
     private func performSessionAssetsRefresh() {
         let state = sessionAssetsState
         state.refreshWork = nil
+        // They are still the session's while an edit folds them away; showing them again refreshes.
+        guard !hidesRowsBelowEdit else { return }
         let candidates = SessionAssets.candidates(
             in: items,
             baseDirectory: pathLinkBaseDirectories.first
@@ -224,6 +226,7 @@ extension TranscriptDocumentView {
 
     /// Scroll the transcript to bring a specific row (e.g. from the Session Assets viewer) into view.
     func revealRow(id: String) {
+        showRowsBelowEdit { $0.id == id }
         guard let index = indexOfItem(id: id) else { return }
         onWillJump?()
         places.dropNewLanding()

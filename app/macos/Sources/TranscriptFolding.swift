@@ -406,7 +406,7 @@ final class TranscriptFolding {
         guard let start = context.indexByID[turnID] else { return [] }
         return context.rows[(start + 1)...]
             .prefix { !ToolGrouper.Projection.startsSegment($0) }
-            .map(\.id).filter { !newIDs.contains($0) }
+            .map(\.id).filter { !newIDs.contains($0) && $0 != EditFold.rowID }
     }
 
     /// Project, keeping back every fold that would take rows from the reader.

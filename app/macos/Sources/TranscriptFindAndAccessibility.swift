@@ -528,6 +528,7 @@ extension TranscriptDocumentView {
                 accessibilityRowProxies[item.id] = created
                 element = created
             }
+            element.setAccessibilityEnabled(true)
             element.setAccessibilityRole(role)
             element.setAccessibilityRoleDescription(roleDesc)
             element.setAccessibilityLabel(label)
@@ -641,6 +642,8 @@ extension TranscriptDocumentView {
             return (.staticText, "Fork point", mark.label, false)
         case .answerActions:
             return (.button, "Button", "Copy answer as Markdown", true)
+        case .editFold(let mark):
+            return (.button, "Folded turns", "\(mark.label). \(mark.tooltip)", true)
         case .narration(let note):
             if note.isExpanded {
                 return (.button, "Button", "Collapse note", true)

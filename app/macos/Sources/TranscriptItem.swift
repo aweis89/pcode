@@ -77,6 +77,8 @@ struct TranscriptItem: Identifiable, Equatable {
         case fork
         case answerActions
         case narration
+        /// What is below a prompt being edited, folded away (`EditFold`).
+        case editFold
     }
 
     enum Payload: Equatable {
@@ -106,6 +108,7 @@ struct TranscriptItem: Identifiable, Equatable {
         case fork(ForkOrigin)
         case answerActions(copyMarkdown: String)
         case narration(NarrationPayload)
+        case editFold(EditFoldMark)
     }
 
     let id: String
@@ -247,6 +250,7 @@ struct TranscriptItem: Identifiable, Equatable {
         case .fork: return .fork
         case .answerActions: return .answerActions
         case .narration: return .narration
+        case .editFold: return .editFold
         }
     }
 
@@ -263,7 +267,7 @@ struct TranscriptItem: Identifiable, Equatable {
 
     var isProjectionOnly: Bool {
         switch payload {
-        case .toolGroup, .narration: return true
+        case .toolGroup, .narration, .editFold: return true
         case .thinking(let thinking): return thinking.steps != nil
         case .note(_, let tone): return tone.isProjected
         default: return false
@@ -300,7 +304,7 @@ struct TranscriptItem: Identifiable, Equatable {
         switch kind {
         case .codeBlock, .table: return true
         case .diff, .figure: return depth == 0
-        case .prompt, .prose, .thinking, .note, .status, .continuation, .fork, .answerActions, .tool, .toolGroup, .narration: return false
+        case .prompt, .prose, .thinking, .note, .status, .continuation, .fork, .answerActions, .tool, .toolGroup, .narration, .editFold: return false
         }
     }
 
@@ -340,7 +344,7 @@ struct TranscriptItem: Identifiable, Equatable {
             return kind.label
         case .fork(let mark):
             return mark.label
-        case .answerActions:
+        case .editFold, .answerActions:
             return ""
         case .narration(let note):
             return note.isExpanded ? "" : note.excerpt
@@ -451,6 +455,8 @@ struct TranscriptItem: Identifiable, Equatable {
             self.payload = .fork(ForkOrigin(sourceID: "", title: plainText))
         case .answerActions:
             self.payload = .answerActions(copyMarkdown: plainText)
+        case .editFold:
+            self.payload = .editFold(EditFoldMark(laterTurns: 0, isExpanded: false))
         case .narration:
             self.payload = .narration(NarrationPayload(
                 messageID: id,

@@ -78,6 +78,8 @@ enum Motion {
     /// Transcript tool-group fold/collapse and chevron rotation.
     static let foldDuration: CFTimeInterval = 0.20
     static let chevronDuration: CFTimeInterval = 0.18
+    /// What is below a prompt being edited tucking into its chip, and spilling back out.
+    static let editFoldDuration: CFTimeInterval = 0.52
     /// A tool row trading its running look (spinner, accent) for its settled one, in place.
     static let settleDuration: CFTimeInterval = 0.15
     /// Ambient breathing pulse for running/active indicators.
@@ -93,6 +95,11 @@ enum Motion {
     /// SwiftUI counterpart to `easeOutCubic`: immediate launch, finite settle, zero spring tail.
     static func easeOutCubicSwiftUI(duration: TimeInterval) -> Animation {
         .timingCurve(0.22, 1.0, 0.36, 1.0, duration: scaled(duration))
+    }
+
+    /// Sets off gently, so the eye catches what leaves, and settles softly.
+    static var editFoldTiming: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.42, 0, 0.12, 1)
     }
 
     static var easeOut: CAMediaTimingFunction {
