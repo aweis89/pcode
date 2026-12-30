@@ -179,6 +179,10 @@ import Testing
         #expect(card.layer?.animation(forKey: kCATransition) == nil)
         #expect(card.leavingWords.count == 2)
         #expect(card.headerText.layer?.mask != nil)
+        // They part right after the path, not where the counts end.
+        let split = (card.leavingWords.first?.frame.maxX ?? 0) - card.headerText.frame.minX
+        let counts = ToolRowHeader.usedWidth(of: card.headerText)
+        #expect(split > 0 && split < counts - 8)
         card.resetForTranscriptReuse()
         #expect(card.leavingWords.isEmpty)
         #expect(card.headerText.layer?.mask == nil)

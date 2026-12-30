@@ -164,7 +164,8 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 
     private func drawnLine() -> DrawnLine? {
         guard window != nil, !Motion.appKitReduceMotion, headerText.bounds.width > 1, headerText.bounds.height > 1,
-              let text = headerText.textContentStorage.attributedString,
+              // A copy: the view changes its own string in place.
+              let text = headerText.textContentStorage.attributedString.map({ NSAttributedString(attributedString: $0) }),
               let rep = headerText.bitmapImageRepForCachingDisplay(in: headerText.bounds)
         else { return nil }
         headerText.cacheDisplay(in: headerText.bounds, to: rep)
