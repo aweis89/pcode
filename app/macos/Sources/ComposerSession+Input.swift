@@ -224,7 +224,11 @@ extension ComposerSession {
         alert.addButton(withTitle: "Cancel")
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = "Don't ask again"
+        // The global shortcut asks from another app: take the keyboard, then give it back to be captured.
+        let front = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModalOnUserScreen()
+        if response != .alertFirstButtonReturn, let front, front != .current { front.activate() }
         if alert.suppressionButton?.state == .on { defaults.set(true, forKey: screenRecordingNoticeOffKey) }
         switch response {
         case .alertFirstButtonReturn:
@@ -244,7 +248,7 @@ extension ComposerSession {
             showToast("The clipboard holds no image.")
             return
         }
-        guard let textView, insertPasted(pasted, into: textView) else { return }
+        guard insertPasted(pasted, into: editor.textView) else { return }
         // Not in `insertPasted(_:into:)`: `/btw` sends only the path.
         if state.imageInput == false, pasted.contains(where: { $0.unsendable == nil && $0.isImage }) {
             showToast("\(state.model) does not accept images. Switch models before sending to have it seen.", seconds: 5)

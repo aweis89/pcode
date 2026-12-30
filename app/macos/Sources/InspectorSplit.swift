@@ -439,14 +439,8 @@ struct InspectorSplit<MainContent: View>: View {
             pane.showActiveAgent(id)
         }
         let showComposer: @MainActor () -> Void = {
-            if pane.agentsStore.overview.mode == .expanded { pane.agentsStore.overview.toggleExpanded() }
-            if state.isExpanded {
-                state.isExpanded = false
-            }
-            if isOverlay {
-                closePanel()
-            }
-            pane.showActivityForReveal()
+            if isOverlay { closePanel() }
+            pane.revealComposer()
         }
         return InspectorActions(
             insertIntoComposer: { text in

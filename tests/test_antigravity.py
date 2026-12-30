@@ -3011,6 +3011,7 @@ def test_gui_sandbox_is_bridged_with_its_screenshots_and_instructions(
         "gui_click",
         "gui_type",
         "gui_press",
+        "gui_paste",
         "gui_scroll",
         "gui_close",
     }

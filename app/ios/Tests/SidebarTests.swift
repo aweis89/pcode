@@ -96,7 +96,8 @@ struct SidebarTests {
             make("working", group: "running", state: "working", done: nil),
         ]
         func sections() -> [String: [String]] {
-            Dictionary(uniqueKeysWithValues: SessionSection.sections(from: all, group: gateway.group(of:))
+            Dictionary(uniqueKeysWithValues: SessionSection.sections(
+                from: all, group: gateway.group(of:), doneAt: gateway.doneAt)
                 .map { ($0.group.rawValue, $0.sessions.map(\.id)) })
         }
         // An older Mac has only Status, and nothing to mark.
@@ -113,11 +114,29 @@ struct SidebarTests {
         #expect(gateway.doneTarget(all[6]) == nil)
         // Shown at once, before the Mac answers.
         gateway.setDone(true, for: [all[1], all[5]])
-        #expect(sections()["done"] == ["unread", "done", "pinned done", "failed"])
+        #expect(sections()["done"] == ["unread", "failed", "done", "pinned done"])
 
         gateway.sidebarView = .status
         #expect(sections()["unread"] == ["unread"] && gateway.doneTarget(all[0]) == nil)
         #expect(Gateway(machines: Machines(defaults: defaults), defaults: defaults).sidebarView == .status)
+    }
+
+    @Test func theLastSessionDoneIsListedFirst() throws {
+        func make(_ id: String, updated: Int, doneAt: Int?) throws -> Session {
+            let at = doneAt.map { #","done_at":\#($0)"# } ?? ""
+            let json = #"{"id":"\#(id)","title":"","project":"p","model":"","state":"idle","unseen":false,"#
+                + #""updated":\#(updated),"done":true\#(at)}"#
+            return try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+        }
+        let all = [
+            try make("used last", updated: 9, doneAt: 10), try make("older Mac", updated: 8, doneAt: nil),
+            try make("done last", updated: 1, doneAt: 20),
+        ]
+        func order(_ group: SessionGroup) -> [String]? {
+            SessionSection.sections(from: all, group: { _ in group }).first?.sessions.map(\.id)
+        }
+        #expect(order(.done) == ["done last", "used last", "older Mac"])
+        #expect(order(.read) == all.map(\.id))
     }
 
     @Test @MainActor func aSessionSaysWhyItMayNeedTheUser() throws {

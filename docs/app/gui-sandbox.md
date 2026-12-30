@@ -25,6 +25,15 @@ gui_screenshot()                      → (a 1440x810 PNG of the virtual display
 gui_screenshot(close_up=True)         → (just the app, sharp enough to read small text)
 ```
 
+The agent can also:
+
+- **Do what the app offers for one item**, such as **Reply…** on a certain message, or open its
+  right-click menu.
+- **Attach files.** It pastes them in, then puts back what was on your clipboard. For about two
+  seconds the clipboard holds the files.
+- **Catch lost text.** After typing it reads the field back, and doesn't press Return if some of
+  the text is missing.
+
 ## Allowing it
 
 The first time an agent uses the GUI Sandbox in a session, the composer asks

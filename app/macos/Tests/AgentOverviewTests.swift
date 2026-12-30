@@ -75,7 +75,7 @@ struct AgentOverviewTests {
         pane.inspectorState.openSource()
         pane.inspectorState.isExpanded = true
         pane.inspectorState.isFileListDropdownPresented = true
-        pane.uncoverSearchResult(width: 900)
+        pane.uncover(width: 900)
         #expect(overview.mode == .docked)
         #expect(overview.input(for: "one").draft == "Check edge cases")
         #expect(pane.inspectorState.isOpen)
@@ -83,7 +83,7 @@ struct AgentOverviewTests {
         #expect(!pane.inspectorState.isFileListDropdownPresented)
         overview.collapse()
         overview.toggleExpanded()
-        pane.uncoverSearchResult(width: 650)
+        pane.uncover(width: 650)
         #expect(overview.mode == .collapsed)
         #expect(!pane.inspectorState.isOpen)
         #expect(overview.input(for: "one").draft == "Check edge cases")

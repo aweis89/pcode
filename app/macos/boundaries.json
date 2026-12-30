@@ -6,6 +6,7 @@
       "GUISandboxSettingsSection",
       "GUISandboxTabButton",
       "GUISandboxUse",
+      "HiddenWindows",
       "VirtualDisplayProvider"
     ],
     "Core -> LSP": [

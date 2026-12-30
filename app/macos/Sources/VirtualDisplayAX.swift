@@ -17,9 +17,12 @@ protocol GUIAXNode: AnyObject {
     var children: [GUIAXNode] { get }
     /// Whether the element still exists in its app.
     var isAlive: Bool { get }
+    /// What the app itself offers to do with the element, such as a message's "Reply…".
+    var ownActions: [String] { get }
 }
 
 extension GUIAXNode {
+    var ownActions: [String] { [] }
     var isSecure: Bool {
         role == "AXSecureTextField" || subrole == "AXSecureTextField"
     }
@@ -45,6 +48,7 @@ private final class ReadOnce: GUIAXNode {
     lazy var isEnabled = node.isEnabled
     lazy var isFocused = node.isFocused
     lazy var children = node.children
+    lazy var ownActions = node.ownActions
     var isAlive: Bool { node.isAlive }
 }
 
@@ -66,6 +70,7 @@ struct GUIAXTree {
     /// AX round trips are slow; stop walking after this many elements whatever is found.
     static let visitBudget = 1500
     static let maxText = 80
+    static let maxActions = 12
 
     /// Where to start walking, and the part of the display its elements can be seen in.
     struct Root {
@@ -90,7 +95,8 @@ struct GUIAXTree {
         var result = Result(lines: [], refs: [:], truncated: false)
         var visited = 0, isLate = false
 
-        func visit(_ live: GUIAXNode, clip: CGRect, depth: Int) {
+        // `offered`: the actions of the listed element this is in, which needn't be repeated.
+        func visit(_ live: GUIAXNode, clip: CGRect, depth: Int, offered: [String]) {
             guard !result.truncated else { return }
             let node = ReadOnce(live)
             visited += 1
@@ -102,6 +108,8 @@ struct GUIAXTree {
             let frame = node.frame
             // Out of sight: neither it nor (in practice) its children are visible.
             if !frame.isNull, !frame.isEmpty, !VirtualDisplayGeometry.overlaps(frame, clip) { return }
+            // A submenu that isn't open. It has a place once it is.
+            if node.role == "AXMenu", frame.isNull || frame.isEmpty { return }
             let shown = show(node, needle: needle)
             if shown {
                 if result.refs.count >= limit {
@@ -111,12 +119,13 @@ struct GUIAXTree {
                 let ref = "@g\(refsGiven + result.refs.count + 1)"
                 result.refs[ref] = live
                 let indent = needle.isEmpty ? String(repeating: "  ", count: min(depth, 12)) : ""
-                result.lines.append(indent + line(ref: ref, node: node, display: display))
+                result.lines.append(indent + line(ref: ref, node: node, display: display, offered: offered))
             }
-            for child in node.children { visit(child, clip: clip, depth: depth + (shown ? 1 : 0)) }
+            let offered = shown && !node.ownActions.isEmpty ? node.ownActions : offered
+            for child in node.children { visit(child, clip: clip, depth: depth + (shown ? 1 : 0), offered: offered) }
         }
 
-        for root in roots { visit(root.node, clip: root.clip.intersection(display), depth: 0) }
+        for root in roots { visit(root.node, clip: root.clip.intersection(display), depth: 0, offered: []) }
         if result.truncated {
             result.lines.append(isLate
                 ? "… stopped at \(result.refs.count) elements: the app is answering slowly. Try again in a moment."
@@ -134,7 +143,7 @@ struct GUIAXTree {
         return haystack.contains { $0.lowercased().contains(needle) }
     }
 
-    static func line(ref: String, node: GUIAXNode, display: CGRect) -> String {
+    static func line(ref: String, node: GUIAXNode, display: CGRect, offered: [String] = []) -> String {
         var parts = [ref, node.role]
         if !node.title.isEmpty { parts.append(quoted(node.title)) }
         if !node.label.isEmpty, node.label != node.title { parts.append("label=" + quoted(node.label)) }
@@ -149,6 +158,9 @@ struct GUIAXTree {
         }
         if !node.isEnabled { parts.append("disabled") }
         if node.isFocused { parts.append("focused") }
+        if !node.ownActions.isEmpty, node.ownActions != offered {
+            parts.append("actions=" + node.ownActions.prefix(maxActions).map(quoted).joined(separator: ","))
+        }
         return parts.joined(separator: " ")
     }
 
@@ -196,6 +208,8 @@ final class AXElement: GUIAXNode {
     var label: String { string(kAXDescriptionAttribute) }
     // Never read a secure field's value, even to throw it away.
     var value: String { isSecure ? "" : string(kAXValueAttribute) }
+    /// The value, or nil when the app doesn't give one: an empty field gives "".
+    var readableValue: String? { isSecure ? nil : attribute(kAXValueAttribute) as? String }
     var isEnabled: Bool { bool(kAXEnabledAttribute) ?? true }
     var isFocused: Bool { bool(kAXFocusedAttribute) ?? false }
 
@@ -333,6 +347,25 @@ final class AXElement: GUIAXNode {
         return (names as? [String]) ?? []
     }
 
+    /// The app's own actions by what they are called. macOS names them
+    /// `Name:Reply…\nTarget:0x0\nSelector:(null)`.
+    static func ownName(_ action: String) -> String? {
+        guard action.hasPrefix("Name:") else { return nil }
+        let name = action.dropFirst("Name:".count).prefix { $0 != "\n" }
+        return name.isEmpty ? nil : String(name)
+    }
+
+    var ownActions: [String] { actions.compactMap(Self.ownName) }
+
+    /// The action of these that `name` means, whatever its case and with or without its "…".
+    static func action(named name: String, in actions: [String]) -> String? {
+        let plain = { (text: String) in
+            text.trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "…."))).lowercased()
+        }
+        let own = actions.filter { ownName($0) != nil }
+        return own.first { ownName($0) == name } ?? own.first { ownName($0).map(plain) == plain(name) }
+    }
+
     @discardableResult
     func focus() -> Bool {
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
@@ -368,12 +401,8 @@ final class AXElement: GUIAXNode {
     /// Click what is at a global point of `pid`'s windows without a mouse event: press the
     /// control there, or focus the field. What it did, or nil when there is neither.
     static func press(at point: CGPoint, pid: pid_t) -> String? {
-        var hit: AXUIElement?
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
         // The hit is often a control's own text or icon.
-        var current: AXElement? = AXElement(hit, pid: pid)
+        var current = hit(at: point, pid: pid)
         for _ in 0..<5 {
             guard let element = current, !["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication"].contains(element.role) else { return nil }
             if element.takesText { return element.focus() ? "Focused the field at" : nil }
@@ -383,6 +412,38 @@ final class AXElement: GUIAXNode {
             current = element.parent
         }
         return nil
+    }
+
+    /// What is at a global point of `pid`'s windows.
+    static func hit(at point: CGPoint, pid: pid_t) -> AXElement? {
+        var hit: AXUIElement?
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
+        return AXElement(hit, pid: pid)
+    }
+
+    var isInWebPage: Bool {
+        var current: AXElement? = self
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        while let element = current, deadline > .now {
+            let role = element.role
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" || role == "AXApplication" { return false }
+            current = element.parent
+        }
+        return false
+    }
+
+    /// Open the menu of what is at a global point of `pid`'s windows, or of what that is in.
+    static func showMenu(at point: CGPoint, pid: pid_t) -> Bool {
+        var current = hit(at: point, pid: pid)
+        for _ in 0..<5 {
+            guard let element = current, element.role != "AXWindow", element.role != "AXApplication" else { return false }
+            if element.actions.contains(kAXShowMenuAction as String) { return element.perform(kAXShowMenuAction as String) }
+            current = element.parent
+        }
+        return false
     }
 
     /// The element at a global point, if any app's accessibility hierarchy has one there.

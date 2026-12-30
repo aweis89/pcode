@@ -455,7 +455,8 @@ struct SessionListView: View {
     /// The sessions the filters and the search match, separated by status group.
     private var sections: [SessionSection] {
         let sessions = unreadOnly ? inProject.filter { gateway.isUnread($0) || $0.id == kept } : inProject
-        return SessionSection.sections(from: sessions, matching: search, group: gateway.group(of:))
+        return SessionSection.sections(
+            from: sessions, matching: search, group: gateway.group(of:), doneAt: gateway.doneAt)
     }
 
     /// Not while narrowed to what was asked for, which folding would hide.
