@@ -22,7 +22,9 @@ final class VirtualDisplayFence {
     isolated deinit { monitors.forEach(NSEvent.removeMonitor) }
 
     private static func returnPointer(from id: CGDirectDisplayID) {
-        guard let pointer = CGEvent(source: nil)?.location, CGDisplayBounds(id).contains(pointer) else { return }
+        // The display may be gone, and its ID another's.
+        guard let pointer = CGEvent(source: nil)?.location, CGDisplayBounds(id).contains(pointer),
+              NSScreen.isPcodeVirtualDisplay(id) else { return }
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
         guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return }
         let others = ids.prefix(Int(count)).filter { $0 != id && !NSScreen.isPcodeVirtualDisplay($0) }.map(CGDisplayBounds)

@@ -278,14 +278,14 @@ struct GUISandboxTreeTests {
         let file = URL(fileURLWithPath: "/etc/hosts") as NSURL
         board.clearContents()
         board.setString("mine", forType: .string)
-        let clipboard = GUIClipboard(board)
+        let clipboard = try #require(GUIClipboard(board))
         #expect(clipboard.lend([file]))
         #expect(board.string(forType: .fileURL) != nil)
         clipboard.giveBack()
         #expect(board.string(forType: .string) == "mine")
         #expect(board.string(forType: .fileURL) == nil)
 
-        let another = GUIClipboard(board)
+        let another = try #require(GUIClipboard(board))
         #expect(another.lend([file]))
         board.clearContents()
         board.setString("copied meanwhile", forType: .string)
@@ -596,8 +596,10 @@ struct GUISandboxLifecycleTests {
         // They are done, but the agent's next click was decided before they started.
         session.paused = true
         session.paused = false
-        let refused = await sandbox.perform("press", params: ["key": "nope"], session: session)
-        #expect(refused["code"] as? String == "paused")
+        for input in ["click", "perform", "type", "paste", "press", "scroll"] {
+            let refused = await sandbox.perform(input, params: ["key": "nope"], session: session)
+            #expect(refused["code"] as? String == "paused", "\(input)")
+        }
         let tree = await sandbox.perform("tree", params: [:], session: session)
         #expect(tree["ok"] as? Bool == true && !session.needsLook)
         // Let through now: only the key itself is refused.

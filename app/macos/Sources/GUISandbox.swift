@@ -363,7 +363,7 @@ final class GUISandbox: ObservableObject {
                 : "The user has taken the app over.")
         }
         // Meant for what was there before they used it.
-        if session.needsLook, ["click", "type", "press", "scroll"].contains(action) {
+        if session.needsLook, Self.inputs.contains(action) {
             return Self.failure(.paused, "The user has used the app since you last looked at it.")
         }
         session.agentActed()
@@ -388,6 +388,9 @@ final class GUISandbox: ObservableObject {
         }
         return reply
     }
+
+    /// What acts on the apps as the agent last saw them. Python's `_INPUT` is the same list.
+    static let inputs: Set<String> = ["click", "perform", "type", "paste", "press", "scroll"]
 
     private func run(_ action: String, _ params: [String: Any], target: GUIActionTarget) async -> [String: Any] {
         switch action {

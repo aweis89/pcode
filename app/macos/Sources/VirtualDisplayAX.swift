@@ -208,6 +208,8 @@ final class AXElement: GUIAXNode {
     var label: String { string(kAXDescriptionAttribute) }
     // Never read a secure field's value, even to throw it away.
     var value: String { isSecure ? "" : string(kAXValueAttribute) }
+    /// The value, or nil when the app doesn't give one: an empty field gives "".
+    var readableValue: String? { isSecure ? nil : attribute(kAXValueAttribute) as? String }
     var isEnabled: Bool { bool(kAXEnabledAttribute) ?? true }
     var isFocused: Bool { bool(kAXFocusedAttribute) ?? false }
 
@@ -399,12 +401,8 @@ final class AXElement: GUIAXNode {
     /// Click what is at a global point of `pid`'s windows without a mouse event: press the
     /// control there, or focus the field. What it did, or nil when there is neither.
     static func press(at point: CGPoint, pid: pid_t) -> String? {
-        var hit: AXUIElement?
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
         // The hit is often a control's own text or icon.
-        var current: AXElement? = AXElement(hit, pid: pid)
+        var current = hit(at: point, pid: pid)
         for _ in 0..<5 {
             guard let element = current, !["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication"].contains(element.role) else { return nil }
             if element.takesText { return element.focus() ? "Focused the field at" : nil }
@@ -416,13 +414,30 @@ final class AXElement: GUIAXNode {
         return nil
     }
 
-    /// Open the menu of what is at a global point of `pid`'s windows, or of what that is in.
-    static func showMenu(at point: CGPoint, pid: pid_t) -> Bool {
+    /// What is at a global point of `pid`'s windows.
+    static func hit(at point: CGPoint, pid: pid_t) -> AXElement? {
         var hit: AXUIElement?
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
-        var current: AXElement? = AXElement(hit, pid: pid)
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
+        return AXElement(hit, pid: pid)
+    }
+
+    var isInWebPage: Bool {
+        var current: AXElement? = self
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        while let element = current, deadline > .now {
+            let role = element.role
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" || role == "AXApplication" { return false }
+            current = element.parent
+        }
+        return false
+    }
+
+    /// Open the menu of what is at a global point of `pid`'s windows, or of what that is in.
+    static func showMenu(at point: CGPoint, pid: pid_t) -> Bool {
+        var current = hit(at: point, pid: pid)
         for _ in 0..<5 {
             guard let element = current, element.role != "AXWindow", element.role != "AXApplication" else { return false }
             if element.actions.contains(kAXShowMenuAction as String) { return element.perform(kAXShowMenuAction as String) }
