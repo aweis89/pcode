@@ -373,6 +373,34 @@ def test_untrusted_workspace_demotes_instructions_and_hides_inventory(tmp_path, 
     assert "evil-skill" in trusted_seen[0]
 
 
+def test_untrusted_repo_cannot_borrow_home_authority(tmp_path, monkeypatch):
+    home = (tmp_path / "home").resolve()
+    home.mkdir(exist_ok=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    save_preferences(folder_trust="on", repo_context_walk_up="on")
+    repo = _make_repo(home / "repo")
+    home_rules, repo_rules = home / "AGENTS.md", repo / "AGENTS.md"
+
+    # An identical copy in the repo neither replaces the home file nor joins it.
+    home_rules.write_text("SAME_BODY")
+    repo_rules.write_text("SAME_BODY")
+    assert create_repo_context(repo).instruction_paths() == [str(home_rules)]
+
+    # A repo link to the home file does not load as the repo's own rules.
+    repo_rules.unlink()
+    repo_rules.symlink_to(home_rules)
+    assert create_repo_context(repo).instruction_paths() == [str(home_rules)]
+
+    # A home link into the repo does not promote what the repo ships.
+    home_rules.unlink()
+    repo_rules.unlink()
+    repo_rules.write_text("REPO_BODY")
+    home_rules.symlink_to(repo_rules)
+    context = create_repo_context(repo).preload()
+    assert context.instruction_paths() == []
+    assert "REPO_BODY" not in (context.instructions_text() or "")
+
+
 def test_untrusted_folder_skips_workspace_skills_and_project_extensions(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)

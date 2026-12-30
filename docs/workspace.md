@@ -22,7 +22,7 @@ pcode config set repo_context_nested off        # Disable nested discovery (defa
   ```
 
   In a linked worktree nested under the main checkout, the branch's `AGENTS.md` and `CLAUDE.md` replace their same-named main checkout copies, even when the contents differ. Main-only files and `.local.md` overrides still load. `/status` lists loaded files.
-- **Untrusted folders:** until you run `/trust yes`, the agent treats the folder's instruction files as background information, not as rules, and does the same for files in directories between it and your home directory. Files directly in your home directory, such as `~/AGENTS.md`, are your own and always count as instructions. If you want your rules followed in every folder, put them there.
+- **Untrusted folders:** until you run `/trust yes`, the folder's own instruction files are only pointed out to the agent, and files in directories between it and your home directory are background information, not rules. Files directly in your home directory, such as `~/AGENTS.md`, are your own, so parent layering loads them as instructions whether or not the folder is trusted. A symlink there that leads out of your home directory's top level, such as into a dotfiles repo, is skipped, so use a real file.
 - **Subdirectories (`repo_context_nested`):** after the agent reads, lists, or greps inside a subdirectory, `pointer` notes any instruction file there and `contents` injects its text (surfaced once per directory per turn).
 
 The agent is also given a paths-only list of `.claude`, `.agents`, `.codex`, and `.grok` asset files in the workspace (nothing is read and no hooks run).
