@@ -701,9 +701,10 @@ final class Gateway {
 
     func close(_ session: String) {
         // A session opened since must not be closed by the screen going away.
-        guard transcript?.session == session else { return }
+        // It can have got its own name since the screen was made.
+        guard let transcript, key(transcript.session) == key(session) else { return }
         leaveReading()
-        transcript = nil
+        self.transcript = nil
         media.leave()
         send(["type": "close"])
     }
@@ -1199,6 +1200,8 @@ final class Gateway {
     /// Start or fork a session. Returns at once: `Launch.id` names it from here on, also once the
     /// Mac has made it (`launched`). `replacing` is one that failed and was edited since.
     func launch(_ launch: Launch, replacing old: String? = nil) {
+        // Tried again meanwhile: a second one would do the same work beside it.
+        if let old, !launches.contains(where: { $0.id == old && $0.problem != nil }) { return }
         var launch = launch
         launch.server = server?.id
         launch.problem = nil

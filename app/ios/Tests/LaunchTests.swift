@@ -67,6 +67,10 @@ import Testing
         #expect(gateway.opening(of: launch.id)?.text == "Fix the login")
         #expect(gateway.launchesHere.map(\.id) == [launch.id])
 
+        // It is under way, so it isn't started again beside itself.
+        gateway.launch(Launch(source: launch.source, text: "Again"), replacing: launch.id)
+        #expect(gateway.launches.map(\.id) == [launch.id])
+
         // One written meanwhile waits for the session.
         gateway.drafts[launch.id] = "And the logout"
         gateway.sendDraft(to: launch.id)
@@ -89,6 +93,19 @@ import Testing
         #expect(gateway.opening(of: "host") != nil)
         gateway.receive(.rows(session: "host", rows: [row("r0", "prompt", "Fix the login")]))
         #expect(gateway.opening(of: "host") == nil)
+        // By a screen that still knows it as it began.
+        gateway.close(launch.id)
+        #expect(gateway.transcript == nil)
+    }
+
+    @Test func aFailedFirstMessageIsNotTakenForAnOlderPrompt() {
+        var transcript = Transcript(session: "s")
+        transcript.apply(.transcript(session: "s", rows: [row("1", "prompt", "continue")], truncated: false))
+        var item = Outgoing(text: "continue", files: [], server: nil, opens: true)
+        (item.message, item.shownBefore) = ("continue", 0)
+        #expect(item.isShown(in: transcript))
+        item.state = .failed("No such model.")
+        #expect(!item.isShown(in: transcript))
     }
 
     @Test func oneThatFailsKeepsItsMessageToTryAgainOrChange() async throws {

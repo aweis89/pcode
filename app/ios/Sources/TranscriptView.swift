@@ -503,7 +503,9 @@ struct TranscriptView: View {
     }
 
     private func bubble(_ item: Outgoing, isFirst: Bool = false) -> OutgoingBubble {
-        OutgoingBubble(item: item, hold: gateway.hold(on: session), isFirst: isFirst) {
+        // The first message goes with the launch. One written since is a message like any other.
+        let launch = item.opens ? launch : nil
+        return OutgoingBubble(item: item, hold: gateway.hold(on: session), isFirst: isFirst) {
             if let launch { gateway.relaunch(launch.id) } else { gateway.resend(item, to: session) }
         } edit: {
             if let launch { onEdit(launch) } else { gateway.edit(item, to: session) }

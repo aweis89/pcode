@@ -251,7 +251,8 @@ final class SessionUITests: XCTestCase {
         // The first row under the header.
         let rows = app.buttons.matching(identifier: "session").allElementsBoundByIndex
         guard let first = rows.first(where: { $0.frame.minY > header.frame.maxY }) else { return XCTFail("No row") }
-        let title = first.label
+        // Without how long ago it was, which goes on.
+        let title = first.label.components(separatedBy: ", ").dropLast().joined(separator: ", ")
         first.swipeLeft(velocity: .slow)
         let done = app.buttons["Mark Done"].firstMatch
         if done.waitForExistence(timeout: 2) {
@@ -265,7 +266,7 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(undo.waitForNonExistence(timeout: 5))
         wait(for: [expectation(for: NSPredicate(format: "label == %@", before), evaluatedWith: header)], timeout: 10)
 
-        app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.tap()
         let mark = app.buttons["mark done"]
         XCTAssertTrue(mark.waitForExistence(timeout: 20))
         mark.tap()

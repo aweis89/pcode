@@ -43,7 +43,8 @@ PAGES = {".html", ".htm"}
 KINDS = PICTURES | CLIPS | SOUNDS | PAGES | {".pdf"}
 # The longer side of a clip's poster, in pixels: a phone's width.
 POSTER_SIDE = 1080
-_POSTER_SECONDS = 10
+# For each step. Quick Look takes a fraction of one, but never ends on a broken clip.
+_POSTER_SECONDS = 3
 # How much of a file is read to learn its size or title.
 _HEAD_BYTES = 256 * 1024
 # Of a picture. More is a mistake, and may not fit the numbers a phone counts with.
@@ -227,7 +228,7 @@ def _poster(real: Path) -> bytes:
             subprocess.run(command, capture_output=True, timeout=_POSTER_SECONDS, check=True)
 
         run("/usr/bin/qlmanage", "-t", "-s", str(POSTER_SIDE), "-o", folder, str(real))
-        # It succeeds without a picture too, for a clip it can't read.
+        # It can also succeed without a picture.
         frame, poster = next(Path(folder).glob("*.png"), None), Path(folder) / "poster.jpg"
         if frame is None:
             raise FileRefused("This video has no preview.", is_final=True)

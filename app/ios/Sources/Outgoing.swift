@@ -33,6 +33,8 @@ struct Outgoing: Identifiable, Equatable {
     /// Whether the conversation shows it by now, so that it isn't there twice.
     func isShown(in transcript: Transcript?) -> Bool {
         guard let message, let shownBefore, let transcript, transcript.isLoaded else { return false }
+        // An older prompt can say the same, in a fork of a conversation that wasn't open here.
+        if opens, case .failed = state { return false }
         return transcript.count(of: message, waiting: !opens) > shownBefore
     }
 }

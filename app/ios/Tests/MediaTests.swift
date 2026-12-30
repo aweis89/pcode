@@ -222,6 +222,9 @@ struct MediaReferenceTests {
             return asked == 1 ? nil : Data("frame".utf8)
         }
         #expect(await store.poster(of: clip) == nil)
+        // Not asked for again until the session is opened again.
+        #expect(await store.poster(of: clip) == nil && asked == 1)
+        store.leave()
         let place = try #require(await store.poster(of: clip))
         #expect(try Data(contentsOf: place) == Data("frame".utf8) && MediaKind(place) == .image)
         #expect(await store.poster(of: clip) == place && asked == 2)

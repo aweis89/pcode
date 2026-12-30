@@ -42,6 +42,8 @@ final class MediaStore {
     @ObservationIgnored var machine = ""
 
     private var states: [String: State] = [:]
+    /// Videos the Mac has no picture of. Trying takes it seconds, while other files wait.
+    @ObservationIgnored private var posterless: Set<String> = []
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let cache: MediaCache
     /// Whether a piece is on its way, and who asks next.
@@ -83,11 +85,13 @@ final class MediaStore {
         // Kept like the files themselves, under a name of its own.
         let picture = MediaFile(path: file.path + ".poster.jpg", stamp: file.stamp)
         if let kept = cache.kept(picture, on: machine) { return kept }
+        guard !posterless.contains(file.id) else { return nil }
         var data: Data?
         _ = await inTurn {
             if !Task.isCancelled { data = await fetchPoster(file) }
             return .refused(Self.stopped)
         }
+        if data == nil, !Task.isCancelled { posterless.insert(file.id) }
         guard let data, let partial = try? cache.partial() else { return nil }
         defer { try? FileManager.default.removeItem(at: partial) }
         guard (try? data.write(to: partial)) != nil else { return nil }
@@ -104,6 +108,7 @@ final class MediaStore {
         for task in tasks.values { task.cancel() }
         tasks = [:]
         states = [:]
+        posterless = []
     }
 
     private func download(_ asked: MediaFile, automatically: Bool) async -> State {

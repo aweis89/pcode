@@ -133,7 +133,6 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: session) { voice.cancel() }
         .onChange(of: promptEdit?.turn) { voice.cancel() }
         .onChange(of: voice.active, initial: true) { _, active in
             isDictating?.wrappedValue = active
