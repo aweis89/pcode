@@ -7,10 +7,11 @@ import Testing
 struct ScreenshotShortcutTests {
     private let shot = PastedImage.Pasted(reference: "/tmp/shot.png", savedPath: nil, unsendable: nil)
 
-    private func pane() -> SessionPane {
+    private func pane(id: String? = "shot", drafts: DraftStore? = nil) -> SessionPane {
         let composer = ComposerSession(
-            directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0001", existingHostID: "cafe0001")
-        return SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: "shot")
+            directory: "/tmp", resumeSessionID: nil, launchHostID: "cafe0001", existingHostID: "cafe0001",
+            history: PromptHistory(drafts: drafts))
+        return SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: id)
     }
 
     private func workspace(_ panes: [SessionPane] = []) throws -> Workspace {
@@ -25,12 +26,7 @@ struct ScreenshotShortcutTests {
 
     @Test func moveOnlyTheFreshCopyAndLeaveBothOlderDraftsAlone() throws {
         let source = pane()
-        func blank() -> SessionPane {
-            let composer = ComposerSession(directory: "/tmp", resumeSessionID: nil,
-                                           launchHostID: "cafe0002", existingHostID: "cafe0002")
-            return SessionPane(composer: composer, directory: "/tmp", projectPath: "/tmp", sessionID: nil)
-        }
-        let busy = blank(), empty = blank()
+        let busy = pane(id: nil), empty = pane(id: nil)
         let panes = [source, busy, empty]
         defer { panes.forEach { $0.composer.stop() } }
         let workspace = try workspace(panes)
@@ -56,6 +52,23 @@ struct ScreenshotShortcutTests {
         #expect(empty.composer.editor.textView.images.map(\.file) == [file])
         #expect(empty.composer.movableScreenshot == nil)
         #expect(composer.movableScreenshot == nil)
+    }
+
+    @Test func movingTheOnlyPictureLeavesJustOneRecoverableDraft() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = pane(drafts: DraftStore(directory: dir))
+        let target = pane(id: nil, drafts: DraftStore(directory: dir))
+        defer { source.composer.stop(); target.composer.stop() }
+        let workspace = try workspace([source, target])
+        let file = PastedImage.pastesDirectory.appendingPathComponent("paste-test.png")
+        source.composer.insertPasted([.init(reference: PastedImage.reference(file), savedPath: file, unsendable: nil)])
+        let image = try #require(source.composer.editor.textView.images.first)
+        workspace.moveImage(image, from: source.composer)
+        #expect(source.composer.editor.textView.string.isEmpty)
+        #expect(target.composer.editor.textView.images.count == 1)
+        target.composer.history.send(target.composer.editor.textView.string)
+        #expect(DraftStore(directory: dir).load().isEmpty)
     }
 
     @Test func typingDisarmsTheShortcutButLeavesTheThumbnail() throws {

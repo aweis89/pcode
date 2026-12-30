@@ -138,8 +138,12 @@ extension Workspace {
         } else {
             editor.removeImage(image)
         }
-        // select() saved the draft before the move.
+        // select() saved the draft before the move. Normal autosave skips empty slots.
+        if !BlankPane.hasDraft(editor.string) {
+            source.history.drafts?.discard([], slot: source.history.index)
+        }
         source.saveDrafts()
+        target.composer.saveDrafts()
         target.composer.focus()
     }
 }

@@ -5,6 +5,7 @@ import SwiftUI
 struct ComposerAttachmentStrip: View {
     @ObservedObject var session: ComposerSession
     let theme: TranscriptTheme
+    let editorFocused: Bool
     let openLines: (LineReference) -> Void
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -32,7 +33,7 @@ struct ComposerAttachmentStrip: View {
                     picture(image, among: images.map(\.file)).frame(width: width, height: height)
                     if let workspace, workspace.selectedPane?.composer === session {
                         let shot = fresh.flatMap { $0.file == image.file ? $0 : nil }
-                        moveButton(shot ?? image, in: workspace, fresh: shot != nil, single: images.count == 1)
+                        moveButton(shot ?? image, in: workspace, fresh: editorFocused && shot != nil, single: images.count == 1)
                             .frame(height: height)
                     }
                 }
@@ -66,8 +67,10 @@ struct ComposerAttachmentStrip: View {
     }
 
     private var images: [PromptImages.Reference] {
-        var seen: Set<Int> = []
-        return session.draftImages.filter { seen.insert($0.number).inserted }
+        // Identical captures share a thumbnail. Move the last mention, keeping the original numbering.
+        var latest: [Int: PromptImages.Reference] = [:]
+        for image in session.draftImages { latest[image.number] = image }
+        return latest.values.sorted { $0.number < $1.number }
     }
 
     private var height: CGFloat {
