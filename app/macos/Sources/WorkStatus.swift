@@ -755,7 +755,10 @@ struct WorkStatusButton<Details: View>: View {
                     if isShown { onShow?() }
                 } label: {
                     ViewThatFits(in: .horizontal) {
-                        if showsWords { label(glance, showsText: true) }
+                        if showsWords {
+                            if glance.lines != nil { label(glance, showsText: true, namesFiles: true) }
+                            label(glance, showsText: true)
+                        }
                         label(glance, showsText: false)
                     }
                 }
@@ -777,10 +780,12 @@ struct WorkStatusButton<Details: View>: View {
         }
     }
 
-    private func label(_ glance: WorkGlance, showsText: Bool) -> some View {
+    /// The status keeps its words longer than the total does: the symbol says "files" too.
+    private func label(_ glance: WorkGlance, showsText: Bool, namesFiles: Bool = false) -> some View {
         HStack(spacing: 4) {
             if let lines = glance.lines {
-                OutputCounter(symbol: "plus.forwardslash.minus", total: lines.files, isLit: isLit)
+                // The Files tab's symbol, not a plus and minus: those read as counting lines.
+                OutputCounter(symbol: "doc.text", total: lines.files, noun: namesFiles ? "file" : nil, isLit: isLit)
                 if !lines.isEmpty {
                     HStack(spacing: 4) {
                         Text(verbatim: "+\(WorkGlance.compactCount(lines.added))")

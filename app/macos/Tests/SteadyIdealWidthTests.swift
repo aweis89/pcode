@@ -22,4 +22,15 @@ struct SteadyIdealWidthTests {
         #expect(width(offered: 240) == 90)
         #expect(width(offered: 60) == 90)
     }
+
+    @Test func theAttachmentsNameThemselvesOnlyWhereThatFits() {
+        func width(offered: CGFloat, showsWords: Bool = true) -> CGFloat {
+            NSHostingController(rootView: SessionAssetsLabel(count: 3, showsWords: showsWords))
+                .sizeThatFits(in: CGSize(width: offered, height: 20)).width
+        }
+        let named = width(offered: 300)
+        let bare = width(offered: 300, showsWords: false)
+        #expect(named > bare)
+        #expect(width(offered: named - 1) == bare)
+    }
 }

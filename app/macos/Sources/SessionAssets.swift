@@ -111,6 +111,8 @@ enum SessionAssets {
 struct SessionAssetsButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var pane: SessionPane
+    /// Off where the word would take its room from the session's name.
+    var showsWords = true
     @State private var hovered = false
     @State private var isLit = false
 
@@ -127,9 +129,7 @@ struct SessionAssetsButton: View {
             if pane.id != workspace.selected { workspace.focusSessionColumn(pane) }
             pane.openSessionAssets()
         } label: {
-            // Mostly pictures the agent made, which a paperclip doesn't say.
-            OutputCounter(symbol: "photo.on.rectangle", total: count, isLit: isLit)
-                .modifier(SessionOutputPill(isActive: hovered, padding: .init()))
+            SessionAssetsLabel(count: count, showsWords: showsWords, isLit: isLit, isActive: hovered)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -137,6 +137,27 @@ struct SessionAssetsButton: View {
         .help("Open \(count) image\(count == 1 ? "" : "s") or attachment\(count == 1 ? "" : "s") from this session")
         .accessibilityLabel("Session attachments")
         .accessibilityValue(count == 1 ? "1 item" : "\(count) items")
+    }
+}
+
+/// The total, with its word where that fits.
+struct SessionAssetsLabel: View {
+    let count: Int
+    var showsWords = true
+    var isLit = false
+    var isActive = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if showsWords { counter(noun: "attachment") }
+            counter(noun: nil)
+        }
+    }
+
+    private func counter(noun: String?) -> some View {
+        // Mostly pictures the agent made, which a paperclip doesn't say.
+        OutputCounter(symbol: "photo.on.rectangle", total: count, noun: noun, isLit: isLit)
+            .modifier(SessionOutputPill(isActive: isActive, padding: .init()))
     }
 }
 

@@ -1084,8 +1084,9 @@ private struct ActiveSessionTitleContent: View {
     }
 
     /// The project, its branch's pull request, then what came out of the session: its changes and
-    /// attachments. Without room for all, the branch's name shortens first, then the status drops
-    /// its words, then the link goes: the changes' card has it too.
+    /// attachments. Without room for all, the branch's name shortens first, then the attachments
+    /// and the files drop their word, then the status its own, then the link goes: the changes'
+    /// card has it too.
     private var leadingCluster: some View {
         HStack(spacing: 6) {
             projectPill
@@ -1102,10 +1103,14 @@ private struct ActiveSessionTitleContent: View {
                     .layoutPriority(0.5)
                 }
                 HStack(spacing: SessionOutputPill.spacing) {
-                    SteadyIdealWidth(minIdeal: 218, leaving: namesKeep) {
+                    SteadyIdealWidth(minIdeal: 246, leaving: namesKeep) {
                         WorkTitleStatus(pane: pane, workspace: workspace, linkedPullRequest: pullRequest?.pr?.number)
                     }
-                    SessionAssetsButton(workspace: workspace, pane: pane)
+                    // Takes its words first.
+                    .layoutPriority(1)
+                    SteadyIdealWidth(minIdeal: 0, leaving: namesKeep) {
+                        SessionAssetsButton(workspace: workspace, pane: pane)
+                    }
                 }
                 .layoutPriority(1)
             }

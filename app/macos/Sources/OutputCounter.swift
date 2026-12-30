@@ -5,6 +5,8 @@ import SwiftUI
 struct OutputCounter: View {
     let symbol: String
     let total: Int
+    /// What is counted, for one of them. Nil leaves it to the symbol, where room is short.
+    var noun: String?
     let isLit: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -14,6 +16,9 @@ struct OutputCounter: View {
             Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
             Text(verbatim: "\(total)")
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(total)))
+            if let noun {
+                Text(verbatim: total == 1 ? noun : "\(noun)s").fontWeight(.medium).opacity(0.8)
+            }
         }
         .fontWeight(.semibold)
         .foregroundStyle(.primary)

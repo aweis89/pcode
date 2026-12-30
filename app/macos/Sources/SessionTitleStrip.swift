@@ -232,8 +232,10 @@ struct SessionColumnTitle: View {
                     .help(workspace.sessionSplit.zoomed ? "Hidden while zoomed" : "Hidden until the window is wider")
             }
             HStack(spacing: SessionOutputPill.spacing) {
-                changes
-                SessionAssetsButton(workspace: workspace, pane: pane)
+                changes.layoutPriority(1)
+                SessionAssetsButton(
+                    workspace: workspace, pane: pane,
+                    showsWords: width >= SessionTitles.comfortableTitleWidth + 100)
             }
             // The column can change session, whose totals are not a rise of the last one's.
             .id(pane.id)
