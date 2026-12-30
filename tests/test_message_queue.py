@@ -1852,6 +1852,32 @@ async def test_ctrl_c_drops_a_job_wake_up_and_says_so(tmp_path):
 
 
 @scenario
+async def test_a_job_finishing_after_a_stop_waits_for_the_next_message(tmp_path):
+    async with staged() as stage:
+        stage.send("first")
+        async with stage.hold("tool first"):
+            stage.ctrl_c()
+        await stage.rest()
+        await finished_job(stage, tmp_path)
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert stage.said == ["first"]
+        # A `!command` is not a word to the model, so it stays stopped.
+        stage.send("true", "shell")
+        await stage.rest()
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert stage.said == ["first"]
+        # Still news to the model, whose next request takes it (this one's never does).
+        stage.send("second")
+        await stage.rest()
+        await poll_jobs(stage.controller)
+        await stage.rest()
+        assert stage.said[:2] == ["first", "second"]
+        assert len(stage.said) == 3 and "[j1]" in stage.said[2]
+
+
+@scenario
 async def test_a_provider_wake_up_runs_once_and_beside_a_typed_message():
     async with staged() as stage:
         stage.model.wakes = 1

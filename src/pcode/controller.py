@@ -628,6 +628,8 @@ class SessionController:
         # The messages and slash commands still to run, and the message running.
         self.queue = MessageQueue(activity, self.holds)
         self.turns = Turns()
+        # After a stop, a job that finishes starts no turn until the user's next message.
+        self.job_wakes_held = False
         # For `_check_stalled_queue`: the running `consume`, and since when
         # messages have waited with nothing working.
         self._consume_task: asyncio.Task | None = None
@@ -1637,7 +1639,8 @@ class SessionController:
         because nothing else is going to deliver it.
         """
         registry = getattr(self.runtime, "jobs", None)
-        if registry is None or not self.model:
+        # Held ones stay unannounced, so the next turn's first request tells the model.
+        if registry is None or not self.model or self.job_wakes_held:
             return None
         wakeable = [
             job
@@ -1761,6 +1764,7 @@ class SessionController:
         # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
         self.turns.ask_to_stop(Stop.CTRL_C)
         self.turns.to_continue = False  # A turn stopped for a move stays stopped.
+        self.job_wakes_held = True
         self.clear_queue()
         APP_CONTROL.settle()
         self.mcp_servers.drop_waiting_defaults()
@@ -1779,7 +1783,8 @@ class SessionController:
         # Ctrl+C means "stop working", so a command the turn is waiting on is
         # stopped with it. A typed follow-up takes the other branch and only
         # abandons the wait. Either way a job the model explicitly backgrounded
-        # keeps running: nothing is waiting on it to abandon.
+        # keeps running: nothing is waiting on it to abandon. Its exit starts no
+        # turn, though (`job_wakes_held`), which would undo the stop.
         self.set_cancel_policy("stop")
         if active or starting:
             # Repeated interrupts must not interrupt persistence/auth cleanup.
@@ -2196,6 +2201,8 @@ class SessionController:
                     self.turns.end()
                     self.refresh_busy()
                     return True
+                if not (wake or provider_wake):
+                    self.job_wakes_held = False
                 if provider_wake:
                     self.activity.start_prompt(
                         self._agent_label(), kind="system", detail="Continuing from background work"

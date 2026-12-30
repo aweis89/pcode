@@ -83,8 +83,10 @@ Turn all this off with `pcode config set direnv off`.
 - Typing a follow-up while the agent waits on a command ends the wait, not the
   command. In the default `steering` send mode your message reaches the agent
   right away, and the job keeps running.
-- `Ctrl+C` means stop, so it also stops the command the turn was waiting on. A
-  job the agent explicitly backgrounded keeps running; stop it from `/jobs`.
+- `Ctrl+C` or **Stop** means stop, so it also stops the command the turn was
+  waiting on. A job the agent explicitly backgrounded keeps running (stop it
+  from `/jobs`), but it no longer wakes the agent when it finishes: the agent
+  hears about it at your next message.
 - `pcode config set job_wake off` turns off waking; the agent then hears about
   finished jobs at your next message.
 - Stopping a job stops everything it started, so a server releases its port.
