@@ -158,6 +158,32 @@ import Testing
         #expect(card.layer?.animation(forKey: CALayer.rowArrivalKey) == nil)
     }
 
+    /// `(preview)` goes before `+1 −1` takes its place, and nothing of it is left behind.
+    @Test func anAppliedEditSwapsOnlyTheWordsAfterItsPath() {
+        guard Self.motionAllowed else { return }
+        let card = DiffCardView(frame: CGRect(x: 0, y: 0, width: 600, height: 24))
+        let window = Self.window(card)
+        defer { window.contentView = nil }
+        func configure(isPreview: Bool) {
+            let payload = DiffPayload(
+                callID: "e", path: "a.swift", operation: "edit", patch: "+let a = 1", added: isPreview ? 0 : 1,
+                removed: 0, isPreview: isPreview, truncated: false, depth: 0, toolName: "edit_file")
+            _ = card.configure(
+                payload: payload, isExpanded: false, attributedPatch: NSAttributedString(), width: 600,
+                naturalWidth: 600, typography: Typography.shared.snapshot, theme: Self.theme, documentView: nil,
+                selectedRange: nil, onToggle: {})
+        }
+        configure(isPreview: true)
+        #expect(card.leavingWords.isEmpty)
+        configure(isPreview: false)
+        #expect(card.layer?.animation(forKey: kCATransition) == nil)
+        #expect(card.leavingWords.count == 2)
+        #expect(card.headerText.layer?.mask != nil)
+        card.resetForTranscriptReuse()
+        #expect(card.leavingWords.isEmpty)
+        #expect(card.headerText.layer?.mask == nil)
+    }
+
     @Test func aRenamedRowKeepsItsTurn() {
         var queue = RevealQueue()
         for id in ["preview", "next"] { queue.enqueue(itemID: id, style: .curtain, targetExtent: 24, progress: 3) }

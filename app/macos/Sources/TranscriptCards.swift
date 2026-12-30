@@ -37,6 +37,8 @@ final class DiffCardView: NSView, TranscriptRowHosting {
     private var lastHovered: Bool = false
     /// The edit this row is previewing, so settling that same edit can fade in place.
     private var previewingCallID: String?
+    /// Words of the preview's line still fading out.
+    private(set) var leavingWords: [CALayer] = []
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     /// Re-runs the last `configure` (hovering changes the header text's room).
@@ -153,7 +155,69 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         }
     }
 
+    /// The line as it is drawn now, for its words to leave from.
+    private struct DrawnLine {
+        let text: NSAttributedString
+        let image: CGImage
+        let frame: CGRect
+    }
+
+    private func drawnLine() -> DrawnLine? {
+        guard window != nil, !Motion.appKitReduceMotion, headerText.bounds.width > 1, headerText.bounds.height > 1,
+              let text = headerText.textContentStorage.attributedString,
+              let rep = headerText.bitmapImageRepForCachingDisplay(in: headerText.bounds)
+        else { return nil }
+        headerText.cacheDisplay(in: headerText.bounds, to: rep)
+        return rep.cgImage.map { DrawnLine(text: text, image: $0, frame: headerText.frame) }
+    }
+
+    /// Take the line from `old` to `text`, now set: what both start with dims in place, and the
+    /// words after it go before the new ones come in.
+    private func leave(_ old: DrawnLine, for text: NSAttributedString) {
+        let shared = old.text.string.commonPrefix(with: text.string) as NSString
+        let split = min(
+            old.frame.width,
+            ceil(old.text.attributedSubstring(from: NSRange(location: 0, length: shared.length)).size().width))
+        func ghost(from minX: CGFloat, to maxX: CGFloat, fading duration: CFTimeInterval) {
+            guard maxX > minX, let host = headerView.layer else { return }
+            let part = CALayer()
+            part.contents = old.image
+            part.contentsRect = CGRect(
+                x: minX / old.frame.width, y: 0, width: (maxX - minX) / old.frame.width, height: 1)
+            part.frame = CGRect(
+                x: old.frame.minX + minX, y: old.frame.minY, width: maxX - minX, height: old.frame.height)
+            part.opacity = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = Motion.scaled(duration)
+            fade.timingFunction = Motion.easeOut
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { [weak self] in
+                part.removeFromSuperlayer()
+                self?.leavingWords.removeAll { $0 === part }
+            }
+            host.addSublayer(part)
+            part.add(fade, forKey: "pcode.row.words")
+            CATransaction.commit()
+            leavingWords.append(part)
+        }
+        ghost(from: 0, to: split, fading: Motion.callSettleDuration)
+        ghost(from: split, to: old.frame.width, fading: Motion.wordsLeaveDuration)
+        headerText.setWipeIn(from: split, after: Motion.wordsLeaveDuration)
+    }
+
+    private func cancelSettle() {
+        Motion.cancelCrossfade(glyphView)
+        headerText.setWipeIn(from: nil)
+        elapsedLabel.layer?.removeAllAnimations()
+        leavingWords.forEach { $0.removeFromSuperlayer() }
+        leavingWords.removeAll()
+    }
+
     func resetForTranscriptReuse() {
+        cancelSettle()
         lastHovered = false
         lastIsExpanded = false
         lastCanExpand = false
@@ -353,8 +417,15 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         let padY: CGFloat = 8
         let headerHeight = Self.headerHeight
 
-        // The same edit going from preview to applied: fade between the two looks.
-        if !payload.isPreview, previewingCallID == payload.callID {
+        // The same edit going from preview to applied. Its line swaps only the words after the
+        // path; an open card fades between the two looks.
+        let settles = !payload.isPreview && previewingCallID == payload.callID
+        let settlesLine = settles && !isExpanded && !expansionChanged
+        if settles || expansionChanged { cancelSettle() }
+        let oldLine = settlesLine ? drawnLine() : nil
+        if settlesLine {
+            Motion.crossfadeSettle(glyphView, duration: Motion.callSettleDuration)
+        } else if settles {
             Motion.crossfadeSettle(self, duration: Motion.callSettleDuration)
         }
         previewingCallID = payload.isPreview ? payload.callID : nil
@@ -392,6 +463,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
             width: maxTextWidth,
             height: headerTextHeight)
         let usedWidth = durationWidth == nil ? header.usedWidth(of: headerText) : maxTextWidth
+        if let oldLine { leave(oldLine, for: headerAttr) }
 
         let layout = header.layout(
             usedTextWidth: usedWidth,
@@ -404,6 +476,7 @@ final class DiffCardView: NSView, TranscriptRowHosting {
         if let frame = layout.durationFrame {
             header.styleDuration(elapsedLabel, color: header.durationColor(theme))
             elapsedLabel.frame = frame
+            if settlesLine, window != nil { elapsedLabel.layer?.fadeInPart() }
         }
 
         headerTapButton.isHidden = !canExpand

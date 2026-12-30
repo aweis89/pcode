@@ -93,6 +93,8 @@ enum Motion {
     static let callSettleDuration: CFTimeInterval = 0.24
     static let resultWipeDuration: CFTimeInterval = 0.32
     static let resultWipeEdge: CGFloat = 48
+    /// Words at the end of a line going before others take their place.
+    static let wordsLeaveDuration: CFTimeInterval = 0.10
     /// Ambient breathing pulse for running/active indicators.
     static let pulseDuration: TimeInterval = 0.90
 
@@ -798,7 +800,7 @@ final class PeekRevealHostView: NSView {
 extension NSView {
     /// Uncover this view's text from `start` to its end with a soft edge, for a line that just
     /// got longer. Nil shows it all at once.
-    func setWipeIn(from start: CGFloat?) {
+    func setWipeIn(from start: CGFloat?, after delay: CFTimeInterval = 0) {
         guard let layer, let start, window != nil, !Motion.appKitReduceMotion, bounds.width > 1 else {
             self.layer?.mask = nil
             return
@@ -817,6 +819,10 @@ extension NSView {
         wipe.toValue = [bounds.width / width, 1]
         wipe.duration = Motion.scaled(Motion.resultWipeDuration)
         wipe.timingFunction = Motion.easeOut
+        if delay > 0 {
+            wipe.beginTime = CACurrentMediaTime() + Motion.scaled(delay)
+            wipe.fillMode = .backwards
+        }
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak layer] in
             if layer?.mask === mask { layer?.mask = nil }

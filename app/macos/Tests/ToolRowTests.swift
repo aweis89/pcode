@@ -1282,7 +1282,7 @@ extension TranscriptTests {
             let start = layer.drawn
             layer.lines.values.forEach { $0.removeAllAnimations() }
             layer.show(guides, color: .black, scale: 2)
-            layer.glide(from: start, shift: shift, limit: 400, duration: 0.28, timing: Motion.easeOutCubic)
+            layer.glide(from: start, shift: shift, limit: 400, .fold)
         }
         func movedFrom(_ id: String) -> CGRect? {
             let glide = layer.lines[id]?.animation(forKey: NestingGuideLayer.glideKey) as? CABasicAnimation
