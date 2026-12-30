@@ -400,6 +400,11 @@ final class LiveTranscriptController: ObservableObject {
         return true
     }
 
+    /// Mark the prompt of `turnID` as the one being edited in the composer (nil: none is).
+    func markEditing(turnID: String?) {
+        documentView?.setEditingTurn(turnID)
+    }
+
     /// Whether this controller is drawing into `documentView` (nil: into nothing).
     func isAttached(to documentView: TranscriptDocumentView?) -> Bool {
         self.documentView === documentView

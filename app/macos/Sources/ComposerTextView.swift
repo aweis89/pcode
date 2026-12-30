@@ -561,13 +561,15 @@ final class ComposerTextView: NSTextView {
     // keyboard back to the window on removal, before viewDidMoveToWindow runs.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil, let window, window.firstResponder === self {
-            remountFocusWindow = window
+            remountFocusWindow = ObjectIdentifier(window)
             DispatchQueue.main.async { [weak self] in self?.remountFocusWindow = nil }
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
-    weak var remountFocusWindow: NSWindow?
+    /// Only its identity: a window being freed removes its views too, and a weak reference to
+    /// it then is fatal.
+    var remountFocusWindow: ObjectIdentifier?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

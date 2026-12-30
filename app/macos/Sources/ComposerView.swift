@@ -994,7 +994,7 @@ struct NativeSessionPaneContent: View {
                 showsQuestion: interactive, questionHidesComposer: qHides,
                 editorShown: workerID == nil && !hideComposer)
             if workerID == nil, !hideComposer, let edit = session.promptEdit {
-                PromptEditBar(session: session, edit: edit)
+                PromptEditBar(session: session, edit: edit, accent: Color(nsColor: theme.accent))
             }
             if workerID == nil, !hideComposer, !session.quotes.isEmpty {
                 ComposerQuoteList(quotes: session.quotes, accent: Color(nsColor: theme.accent)) { quote in
