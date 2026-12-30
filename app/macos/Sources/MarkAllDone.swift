@@ -14,13 +14,18 @@ struct MarkAllDone: Identifiable {
         let hold: String?
     }
 
-    let id = UUID()
+    var id = UUID()
     /// Asked on coming to To Do, rather than for.
     let startsFresh: Bool
     let items: [Item]
 
     var free: [Item] { items.filter { $0.hold == nil } }
     var held: [Item] { items.filter { $0.hold != nil } }
+
+    /// What is ticked, given the user's own `chosen` ones.
+    func picked(_ chosen: [String: Bool]) -> Set<String> {
+        Set(items.filter { chosen[$0.id] ?? ($0.hold == nil) }.map(\.id))
+    }
 }
 
 extension SidebarStore {
@@ -46,19 +51,26 @@ extension Workspace {
     func chooseSidebarView(_ mode: SidebarGroupMode) {
         guard sidebarList.groupMode != mode else { return }
         sidebarList.setGroupMode(mode)
-        if mode == .todo { offerFreshStart() }
+        guard mode == .todo else { return }
+        // Once the menu has closed and the view has its rows.
+        DispatchQueue.main.async { [weak self] in self?.offerFreshStart() }
     }
 
     func offerFreshStart() { reviewAllDone(startsFresh: true) }
     func reviewAllDone() { reviewAllDone(startsFresh: false) }
 
-    /// Ask which to mark done, once Git has said which changes were merged since.
+    /// Ask which to mark done. It opens with what is known, and follows as Git says which changes
+    /// were merged since.
     private func reviewAllDone(startsFresh: Bool) {
+        guard sidebarList.groupMode == .todo, sidebarList.markingAllDone == nil else { return }
+        let offer = sidebarList.markAllDone(startsFresh: startsFresh)
+        guard !(startsFresh ? offer.free : offer.items).isEmpty else { return }
+        sidebarList.markingAllDone = offer
         resources.sessionHistory.findHolds(fresh: true) { [weak self] in
-            guard let self, self.sidebarList.groupMode == .todo, self.sidebarList.markingAllDone == nil else { return }
-            let offer = self.sidebarList.markAllDone(startsFresh: startsFresh)
-            guard !(startsFresh ? offer.free : offer.items).isEmpty else { return }
-            self.sidebarList.markingAllDone = offer
+            guard let list = self?.sidebarList, list.markingAllDone?.id == offer.id else { return }
+            var latest = list.markAllDone(startsFresh: startsFresh)
+            latest.id = offer.id
+            list.markingAllDone = latest
         }
     }
 
@@ -83,18 +95,19 @@ extension Workspace {
 }
 
 struct MarkAllDoneSheet: View {
-    let offer: MarkAllDone
-    let finish: (_ picked: Set<String>) -> Void
+    @ObservedObject var list: SidebarStore
+    /// What it opened with.
+    let first: MarkAllDone
+    let finish: (_ offer: MarkAllDone, _ picked: Set<String>) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var picked: Set<String>
+    /// The user's own ticks. The others follow what is known of each session.
+    @State private var chosen: [String: Bool] = [:]
 
-    init(offer: MarkAllDone, finish: @escaping (Set<String>) -> Void) {
-        self.offer = offer
-        self.finish = finish
-        _picked = State(initialValue: Set(offer.free.map(\.id)))
-    }
+    private var offer: MarkAllDone { list.markingAllDone ?? first }
+    private var picked: Set<String> { offer.picked(chosen) }
 
     var body: some View {
+        let offer = offer, picked = picked
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(offer.startsFresh ? "Start fresh?" : "Mark All Done").font(.headline)
@@ -103,8 +116,8 @@ struct MarkAllDoneSheet: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    group("Might still need you", offer.held)
-                    group("Nothing waiting on you", offer.free)
+                    group("Might still need you", offer.held, picked)
+                    group("Nothing waiting on you", offer.free, picked)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -116,7 +129,7 @@ struct MarkAllDoneSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Mark \(picked.count) Done") {
                     dismiss()
-                    finish(picked)
+                    finish(offer, picked)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(picked.isEmpty)
@@ -126,14 +139,16 @@ struct MarkAllDoneSheet: View {
         .frame(width: 420)
     }
 
-    @ViewBuilder private func group(_ title: String, _ items: [MarkAllDone.Item]) -> some View {
+    @ViewBuilder private func group(
+        _ title: String, _ items: [MarkAllDone.Item], _ picked: Set<String>
+    ) -> some View {
         if !items.isEmpty {
             let ids = Set(items.map(\.id)), all = ids.isSubset(of: picked)
             HStack {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 Button(all ? "Deselect All" : "Select All") {
-                    if all { picked.subtract(ids) } else { picked.formUnion(ids) }
+                    for id in ids { chosen[id] = !all }
                 }
                 .buttonStyle(.plain)
                 .font(.subheadline)
@@ -142,9 +157,7 @@ struct MarkAllDoneSheet: View {
             }
             .padding(.top, 4)
             ForEach(items) { item in
-                Toggle(isOn: Binding { picked.contains(item.id) } set: { on in
-                    if on { picked.insert(item.id) } else { picked.remove(item.id) }
-                }) {
+                Toggle(isOn: Binding { picked.contains(item.id) } set: { chosen[item.id] = $0 }) {
                     Text(item.title).lineLimit(1)
                     detail(item).lineLimit(1)
                 }

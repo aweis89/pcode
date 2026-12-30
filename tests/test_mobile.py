@@ -1942,13 +1942,15 @@ def test_a_session_still_to_do_says_why_it_may_need_the_user(tmp_path, host_dir,
     message = {"kind": "Message", "run_id": "a", "markdown": "Should I merge it?"}
     (saved["asks"].directory / "transcript.jsonl").write_text(json.dumps(message) + "\n")
     (saved["unmerged"].directory / "changes.json").write_text("{}")
-    asked = []
+    (saved["failed"].directory / "changes.json").write_text("{}")
+    answer, asked = ["Not merged into master"], []
 
-    def ask_git(record: dict) -> str:
-        asked.append(record)
-        return "Not merged into master" if len(asked) == 1 else ""
+    def unfinished(record: dict, *, ask: bool = True) -> str:
+        if ask:
+            asked.append(record)
+        return answer[0] if ask else "Has uncommitted changes"
 
-    monkeypatch.setattr(mobile_sessions, "unfinished", ask_git)
+    monkeypatch.setattr(mobile_sessions, "unfinished", unfinished)
     shared = {"updated": time.time()}
     for name in ("unread", "pinned"):
         (tmp_path / f"app-{name}.json").write_text(json.dumps(shared | {"sessions": [ids[name]]}))
@@ -1963,15 +1965,29 @@ def test_a_session_still_to_do_says_why_it_may_need_the_user(tmp_path, host_dir,
     def rows() -> dict[str, dict]:
         return {row["title"]: row for row in index.rows()}
 
+    def held() -> dict[str, str]:
+        return {name: row["held"] for name, row in rows().items() if "held" in row}
+
+    def settle() -> None:
+        index.rows()
+        for _ in range(500):
+            if not index._is_asking:
+                return
+            time.sleep(0.01)
+        raise AssertionError("Git was never done")
+
     app_says(0)
-    assert {name: row["held"] for name, row in rows().items() if "held" in row} == {
+    # What the session's record says will do until Git answers, which nothing waits for.
+    assert held()["unmerged"] == "Has uncommitted changes"
+    settle()
+    assert held() == {
         "asks": "Ended with a question", "open": "Pull request is open",
-        "unmerged": "Not merged into master", "failed": "The last turn failed",
+        "unmerged": "Not merged into master", "failed": "Not merged into master",
     }  # fmt: skip
     # The rule in Settings for quiet sessions leaves the same ones.
     app_says(3)
     listed = rows()
-    assert {name for name, row in listed.items() if row["done"]} == {"plain", "failed"}
+    assert {name for name, row in listed.items() if row["done"]} == {"plain"}
     assert listed["plain"]["quiet"] is True  # Not by hand, so a draft on the phone keeps it.
     # Reading a reply starts the wait again, so it isn't gone at once.
     assert index.set_unread(ids["unread"], False)
@@ -1979,11 +1995,22 @@ def test_a_session_still_to_do_says_why_it_may_need_the_user(tmp_path, host_dir,
 
     # Git is asked again after a while, until the changes are in.
     app_says(0)
-    assert len(asked) == 1
-    monkeypatch.setattr(mobile_sessions, "CHANGES_SECONDS", -1)
-    assert "held" not in rows()["unmerged"]
-    rows()
+    settle()
     assert len(asked) == 2
+    monkeypatch.setattr(mobile_sessions, "CHANGES_SECONDS", -1)
+    settle()
+    assert len(asked) == 4
+    # GitHub knows of a squash merge before Git does.
+    done = json.loads((tmp_path / "app-done.json").read_text())
+    (tmp_path / "app-done.json").write_text(json.dumps(done | {"merged_work": [ids["unmerged"]]}))
+    assert "unmerged" not in held()
+    answer[0] = ""
+    app_says(0)
+    settle()
+    assert "unmerged" not in held() and held()["failed"] == "The last turn failed"
+    count = len(asked)
+    settle()
+    assert len(asked) == count
 
 
 CLOSING_QUESTIONS = json.loads((Path(__file__).parent / "data/closing_questions.json").read_text())

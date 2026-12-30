@@ -75,6 +75,20 @@ struct HeldSessionTests {
         // The session's own changes, but for a squash merge that Git can't see.
         facts.unfinished = ["plain": "Not merged into main", "merged": "Not merged into main"]
         #expect(try !isDone("plain") && isDone("merged"))
+        // Known from before launch, until it is checked again.
+        facts.savedBoardWork = ["later": "Pull request is open", "merged": "Pull request is open"]
+        #expect(try !isDone("later") && isDone("merged"))
+    }
+
+    @Test func ticksFollowWhatIsKnownUnlessTheUserChose() {
+        func offer(held: Set<String>) -> MarkAllDone {
+            .init(startsFresh: false, items: ["a", "b", "c"].map {
+                .init(id: $0, title: "", project: "", lastUsed: nil, response: nil, hold: held.contains($0) ? "Why" : nil)
+            })
+        }
+        #expect(offer(held: ["a"]).picked([:]) == ["b", "c"])
+        #expect(offer(held: ["b"]).picked([:]) == ["a", "c"])
+        #expect(offer(held: ["a", "b"]).picked(["a": true, "c": false]) == ["a"])
     }
 
     @Test @MainActor func readingAnOldReplyStartsTheWaitAgain() throws {
@@ -140,6 +154,12 @@ struct HeldSessionTests {
         #expect(store.asking == ["asks"])
         #expect(store.unfinished == ["changed": "Has uncommitted changes"])
         #expect(HistoryStore(defaults: scratch.defaults).unfinished == store.unfinished)
+        // Git can't say: the record's word stands.
+        let config = repo.appendingPathComponent(".git/HEAD"), head = try Data(contentsOf: config)
+        try Data("broken".utf8).write(to: config)
+        await find(fresh: true)
+        #expect(store.unfinished == ["changed": "Has uncommitted changes"])
+        try head.write(to: config)
         // Committed since: known once Git is asked again.
         try git("commit", "-qam", "b")
         await find()
@@ -157,8 +177,9 @@ struct HeldSessionTests {
             listed: saved, archived: [], hosted: [], lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
         store.doneAfterDays = 3
         #expect(store.doneMarks.isEmpty)
-        store.boardWork = ["open"]
+        store.boardWork = ["open": "Pull request is open"]
         store.doneAfterDays = 0
         #expect(Array(store.doneMarks.keys) == ["plain"])
+        #expect(HistoryStore(defaults: scratch.defaults).boardWork == store.boardWork)
     }
 }

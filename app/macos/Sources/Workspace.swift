@@ -3799,6 +3799,7 @@ final class Workspace: ObservableObject {
             doneAfterDays: history.doneAfterDays,
             asking: history.asking,
             unfinished: history.unfinished,
+            savedBoardWork: history.boardWork,
             dismissedWarnings: resources.readState.dismissedWarnings,
             savedForks: history.savedForks,
             starredIDs: history.starredSessionIDs)

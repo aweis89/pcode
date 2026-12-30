@@ -17,6 +17,8 @@ struct SidebarRowFacts {
     var doneAfterDays = SessionDone.defaultQuietDays
     var asking: Set<String> = []
     var unfinished: [String: String] = [:]
+    /// What the Board knew before launch, for sessions it hasn't checked since.
+    var savedBoardWork: [String: String] = [:]
     var dismissedWarnings: [String: String] = [:]
     var savedForks = SavedForks()
     var starredIDs: Set<String> = []
@@ -270,10 +272,14 @@ struct SidebarRowFacts {
 
     /// Why the session's change isn't finished, or nil.
     func openWork(_ id: String) -> String? {
-        if let reason = boardWork(id) { return reason }
-        // A squash merge can look unmerged to Git.
-        if let work = reviewItems[id]?.snapshot, work.status == .done, work.prState == "MERGED" { return nil }
-        return unfinished[id]
+        if let reason = reviewItems[id] == nil ? savedBoardWork[id] : boardWork(id) { return reason }
+        return isMergedOnGitHub(id) ? nil : unfinished[id]
+    }
+
+    /// A squash merge can look unmerged to Git, until it is fetched.
+    func isMergedOnGitHub(_ id: String) -> Bool {
+        guard let work = reviewItems[id]?.snapshot else { return false }
+        return work.status == .done && work.prState == "MERGED"
     }
 
     /// What the Board knows of open work. Not `unverified`: that it can't tell whose changes are

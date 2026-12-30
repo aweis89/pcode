@@ -47,6 +47,7 @@ final class HistoryStore: ObservableObject {
         doneAfterDays = Self.savedDoneAfterDays(in: defaults)
         asking = Set(defaults.stringArray(forKey: Self.askingKey) ?? [])
         unfinished = defaults.dictionary(forKey: Self.unfinishedKey) as? [String: String] ?? [:]
+        boardWork = defaults.dictionary(forKey: Self.boardWorkKey) as? [String: String] ?? [:]
         starredSessionIDs = Set(defaults.stringArray(forKey: Self.starredKey) ?? [])
         mobilePinnedApplied = defaults.double(forKey: Self.mobilePinnedAppliedKey)
         mobilePinWatcher = sharedPinned.map {
@@ -297,7 +298,7 @@ final class HistoryStore: ObservableObject {
             let isMarked = mark.map { $0.done && info.turns <= $0.turns } ?? false
             // Not done however quiet (`SidebarRowFacts.hold`). Unread ones are listed anyway.
             if !isMarked, self.asking.contains(info.id) || self.unfinished[info.id] != nil
-                || self.boardWork.contains(info.id) { return true }
+                || self.boardWork[info.id] != nil { return true }
             return SessionDone.isRecent(
                 mark: mark, lastActivity: info.updatedDate, now: now,
                 quietDays: isMarked && self.doneAfterDays == 0 ? Self.quietDaysBefore : self.doneAfterDays)
@@ -688,7 +689,7 @@ final class HistoryStore: ObservableObject {
         let days = saved ?? Self.quietDaysBefore
         guard days > 0 else { return }
         // The rule everyone had held nothing back.
-        let held = saved == nil ? [] : asking.union(unfinished.keys).union(boardWork).union(inputs().unseenIDs)
+        let held = saved == nil ? [] : asking.union(unfinished.keys).union(boardWork.keys).union(inputs().unseenIDs)
         defaults.set(0, forKey: Self.quietToKeepKey)
         doneMarks = SessionDone.keepingQuiet(doneMarks, sessions: allHistory, held: held, quietDays: days, now: now)
     }
@@ -706,7 +707,7 @@ final class HistoryStore: ObservableObject {
             publish()
         }
     }
-    private static let unfinishedKey = "PCodeWorkspaceOpenWork"
+    private static let unfinishedKey = "PCodeWorkspaceUnfinishedChanges"
     /// Sessions whose own changes aren't committed or merged, and why. Saved too.
     @Published private(set) var unfinished: [String: String] {
         didSet {
@@ -715,9 +716,15 @@ final class HistoryStore: ObservableObject {
             publish()
         }
     }
-    /// Sessions whose work the Board knows to be open (`SidebarRowFacts.boardWork`).
-    var boardWork: Set<String> = [] {
-        didSet { if boardWork != oldValue { publish() } }
+    private static let boardWorkKey = "PCodeWorkspaceBoardWork"
+    /// Sessions whose work the Board knows to be open, and why (`SidebarRowFacts.boardWork`).
+    /// Saved too: checking them again takes a while after launch.
+    var boardWork: [String: String] {
+        didSet {
+            guard boardWork != oldValue else { return }
+            defaults.set(boardWork, forKey: Self.boardWorkKey)
+            publish()
+        }
     }
 
     private struct Hold: Sendable {
@@ -731,6 +738,8 @@ final class HistoryStore: ObservableObject {
 
         /// How long Git's answer about unmerged changes is good for.
         static let seconds: TimeInterval = 60
+        /// One that hangs must not keep the rest from being looked at.
+        static let gitSeconds: TimeInterval = 20
 
         static func find(_ id: String, updated: Date?, known: Hold?, fresh: Bool, root: URL) async -> Hold {
             var hold = known ?? Hold()
@@ -745,7 +754,14 @@ final class HistoryStore: ObservableObject {
             guard hold.changed != changed || isStale else { return hold }
             (hold.changed, hold.asked, hold.unfinished) = (changed, Date(), nil)
             if changed != nil, let recorded = RecordedChanges.load(sessionID: id, sessions: root) {
-                hold.unfinished = await GitDiffProvider().unfinished(recorded)
+                let answer = Task { await GitDiffProvider().unfinished(recorded) }
+                // Stopped, Git counts as having failed.
+                let limit = Task {
+                    try await Task.sleep(for: .seconds(gitSeconds))
+                    answer.cancel()
+                }
+                hold.unfinished = await answer.value
+                limit.cancel()
             }
             return hold
         }

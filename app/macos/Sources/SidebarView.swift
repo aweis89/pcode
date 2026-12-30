@@ -184,7 +184,7 @@ private struct SidebarSessionControls: View {
             onAddProject: { workspace.openDirectoryPicker() }
         )
         .sheet(item: $list.markingAllDone) { offer in
-            MarkAllDoneSheet(offer: offer) { workspace.finish(offer, picked: $0) }
+            MarkAllDoneSheet(list: list, first: offer) { workspace.finish($0, picked: $1) }
         }
         .disabled(searching)
     }
@@ -522,7 +522,7 @@ private struct SidebarSessionList: View, Equatable {
                         } else if list.groupMode == .status || list.groupMode == .todo {
                             if list.groupMode == .todo, toDoNote == "pending" {
                                 ToDoNote(
-                                    onStartFresh: !list.canMarkAllDone ? nil : {
+                                    onStartFresh: list.markAllDone().free.isEmpty ? nil : {
                                         toDoNote = "seen"
                                         workspace.offerFreshStart()
                                     },

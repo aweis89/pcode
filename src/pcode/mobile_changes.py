@@ -264,41 +264,59 @@ def _merge_state(merged: bool, pushed: bool | None) -> str:
 
 
 def _standing(tree: dict) -> tuple[str, str] | None:
-    """Where a recorded worktree's changes stand. The record is from the session's last turn,
-    and the user can have committed or merged since."""
-    base = tree["base"]
+    """Where a recorded worktree's changes stand, None when there is no telling."""
     try:
-        if _is_there(tree):
-            # Its own files: the record leaves out what else lies around there.
-            names = [name for file in tree["files"] for name in (file["path"], *file["names"])]
-            if _git(Path(tree["root"]), "status", "--porcelain", "--", *names):
-                return UNCOMMITTED, base
-        elif tree["uncommitted"]:
-            return None  # Some of it went with the worktree, whatever became of the rest.
-        if not base or not tree["commits"]:
-            return None
-        merged, pushed = tree["merged"], tree["pushed"]
-        if tree["unlanded"] and not (merged and pushed is not False):
-            main = Path(tree["main"])
-            tip = tree["head"] or tree["unlanded"][-1]
-            merged, pushed = _landed(main, main, tip, base, tree["unlanded"])
-        return _merge_state(merged, pushed), base
+        return _ask_standing(tree)
     except OSError, subprocess.SubprocessError, worktree.WorktreeError:
         return None
 
 
-def unfinished(record: dict) -> str:
+def _ask_standing(tree: dict) -> tuple[str, str] | None:
+    """The record is from the session's last turn, and the user can have committed or merged
+    since. Raises when Git fails, which says nothing either way."""
+    base, main = tree["base"], Path(tree["main"])
+    if _is_there(tree):
+        root = Path(tree["root"])
+        # Its own files: the record leaves out what else lies around there.
+        names = [name for file in tree["files"] for name in (file["path"], *file["names"])]
+        if _git(root, "status", "--porcelain", "--", *names):
+            return UNCOMMITTED, base
+        if base and not tree["commits"]:  # The user committed them, or took them back.
+            return _merge_state(*_landed(main, root, "HEAD", base, ["HEAD"])), base
+    elif tree["uncommitted"]:
+        return None  # Some of it went with the worktree, whatever became of the rest.
+    if not base or not tree["commits"]:
+        return None
+    merged, pushed = tree["merged"], tree["pushed"]
+    if tree["unlanded"] and not (merged and pushed is not False):
+        tip = tree["head"] or tree["unlanded"][-1]
+        merged, pushed = _landed(main, main, tip, base, tree["unlanded"])
+    return _merge_state(merged, pushed), base
+
+
+def unfinished(record: dict, *, ask: bool = True) -> str:
     """Why the changes in a session's `changes.json` aren't finished, empty when they are merged
-    or there is no telling. Pcode.app has the same (`RecordedChanges.unfinished`)."""
+    or nothing is left to tell by. Goes by the record alone unless it may `ask` Git, and where
+    Git fails. Pcode.app has the same (`GitDiffProvider.unfinished`)."""
     trees = [record] if "root" in record else []
     trees = [tree for tree in trees + (record.get("worktrees") or []) if tree.get("files")]
-    # The record often settles it without asking Git.
-    open_trees = [tree for tree in trees if tree["uncommitted"] or not tree["merged"]]
-    known = [each for each in map(_standing, open_trees) if each]
-    state, base = min(known, key=lambda each: _FURTHEST.index(each[0]), default=("", ""))
+    known = []
+    for tree in trees:
+        if tree["merged"] and not tree["uncommitted"]:
+            continue
+        if not Path(tree["main"]).is_dir() or (tree["uncommitted"] and not _is_there(tree)):
+            continue  # What there was to finish is gone.
+        recorded = UNCOMMITTED if tree["uncommitted"] else UNMERGED
+        try:
+            known.append(_ask_standing(tree) if ask else (recorded, tree["base"]))
+        except OSError, subprocess.SubprocessError, worktree.WorktreeError:
+            known.append((recorded, tree["base"]))
+    state, base = min(
+        filter(None, known), key=lambda each: _FURTHEST.index(each[0]), default=("", "")
+    )
     if state == UNCOMMITTED:
         return "Has uncommitted changes"
-    return f"Not merged into {base}" if state == UNMERGED else ""
+    return f"Not merged into {base}" if state == UNMERGED and base else ""
 
 
 def _by_checkout(paths: list[Path]) -> dict[Path, list[str]]:

@@ -28,12 +28,15 @@ final class DoneShare {
         let needingAction: [String]
         /// Why the work of a session isn't finished (`SidebarRowFacts.boardWork`).
         let openWork: [String: String]
+        /// Sessions whose pull request GitHub says is merged.
+        let mergedWork: [String]
         let mobileApplied: Double
 
         enum CodingKeys: String, CodingKey {
             case updated, sessions
             case needingAction = "needing_action"
             case openWork = "open_work"
+            case mergedWork = "merged_work"
             case afterDays = "after_days"
             case mobileApplied = "mobile_applied"
         }
@@ -56,6 +59,7 @@ final class DoneShare {
     private var isSharing = false
     private var needingAction: Set<String> = []
     private var openWork: [String: String] = [:]
+    private var mergedWork: Set<String> = []
     fileprivate var warnings: AnyCancellable?
     /// Highest `updated` of the phone choices already applied here.
     private(set) var applied: Double {
@@ -96,10 +100,11 @@ final class DoneShare {
     }
 
     func setWork(
-        needingAction ids: Set<String>, open: [String: String], marks: [String: DoneMark], afterDays: Int
+        needingAction ids: Set<String>, open: [String: String], merged: Set<String>,
+        marks: [String: DoneMark], afterDays: Int
     ) {
-        guard ids != needingAction || open != openWork else { return }
-        (needingAction, openWork) = (ids, open)
+        guard ids != needingAction || open != openWork || merged != mergedWork else { return }
+        (needingAction, openWork, mergedWork) = (ids, open, merged)
         write(marks, afterDays: afterDays)
     }
 
@@ -114,6 +119,7 @@ final class DoneShare {
             },
             needingAction: needingAction.sorted(),
             openWork: openWork,
+            mergedWork: mergedWork.sorted(),
             mobileApplied: applied)
         do {
             try FileManager.default.createDirectory(
@@ -146,10 +152,17 @@ extension Workspace {
     func shareWorkNeedingAction() {
         let history = resources.sessionHistory
         let facts = rowFacts
-        let open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.boardWork(id).map { (id, $0) } })
-        history.boardWork = Set(open.keys)
+        var open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.boardWork(id).map { (id, $0) } })
+        // What was known before launch holds until its project has been checked.
+        for (id, reason) in history.boardWork where reviewItems[id] == nil {
+            guard let project = history.historyByID[id]?.normalizedProjectPath ?? (history.hasLoaded ? nil : ""),
+                  workMonitor.policies[project] == nil else { continue }
+            open[id] = reason
+        }
+        history.boardWork = open
         history.doneShare?.setWork(
             needingAction: Set(reviewItems.keys.filter(facts.workNeedsAction)), open: open,
+            merged: Set(reviewItems.keys.filter(facts.isMergedOnGitHub)),
             marks: history.doneMarks, afterDays: history.doneAfterDays)
     }
 
