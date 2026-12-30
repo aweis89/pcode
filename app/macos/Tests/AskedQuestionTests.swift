@@ -400,16 +400,33 @@ struct AskedQuestionTests {
     @Test func theShortcutPrefersTheQuestionInFront() {
         let shortcut = QuestionShortcut()
         var toggles = 0
-        shortcut.claim("a") { toggles += 1 }
+        let card = UUID(), button = UUID(), other = UUID()
+        shortcut.claim("a", owner: card) { toggles += 1 }
         #expect(shortcut.sessionCard == "a")
         shortcut.press()
         #expect(toggles == 1)
-        // A card going away late doesn't take the shortcut from the one that has it now.
-        shortcut.claim("b") {}
-        shortcut.release("a")
+        // A card going away late doesn't take the shortcut from the one that has it now, nor
+        // from its own question's button in the editor.
+        shortcut.claim("a", owner: button) { toggles += 10 }
+        shortcut.release(owner: card)
+        shortcut.press()
+        #expect(toggles == 11)
+        shortcut.claim("b", owner: other) {}
+        shortcut.release(owner: button)
         #expect(shortcut.sessionCard == "b")
-        shortcut.release("b")
+        shortcut.release(owner: other)
         #expect(shortcut.sessionCard == nil)
+    }
+
+    /// A draft in the editor folds a question that arrives, not one the user opens.
+    @Test func openingAQuestionIsAskedForOnce() {
+        let (draft, _) = self.draft([store])
+        #expect(!draft.takeOpenRequest())
+        draft.folded = true
+        draft.open()
+        #expect(!draft.folded)
+        #expect(draft.takeOpenRequest())
+        #expect(!draft.takeOpenRequest())
     }
 
     @Test func whatIsViewedFollowsTheWindowInFront() {

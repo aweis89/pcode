@@ -594,6 +594,9 @@ struct NativeSessionPaneContent: View {
                     session: session, raw: activeContext, scale: controlScale, interactive: interactive,
                     popoverShown: $contextPopoverShown)
             }
+            if interactive, session.pendingApproval == nil, let workspace {
+                SessionQuestionButton(workspace: workspace, pane: pane, scale: controlScale)
+            }
             if showsMic {
                 DictationMicButton(session: session, scale: controlScale, interactive: interactive)
                     .quickCornerBadge(.app(.dictate), in: quickKeysWorkspace, pane: pane)
@@ -988,7 +991,8 @@ struct NativeSessionPaneContent: View {
         return VStack(spacing: Self.stripCardSpacing) {
             cards(
                 verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
-                showsQuestion: interactive, questionHidesComposer: qHides)
+                showsQuestion: interactive, questionHidesComposer: qHides,
+                editorShown: workerID == nil && !hideComposer)
             if workerID == nil, !hideComposer, let edit = session.promptEdit {
                 PromptEditBar(session: session, edit: edit)
             }
@@ -1138,7 +1142,8 @@ struct NativeSessionPaneContent: View {
     }
 
     @ViewBuilder private func cards(
-        verticalPadding: CGFloat, paneHeight: CGFloat, showsQuestion: Bool, questionHidesComposer: Bool
+        verticalPadding: CGFloat, paneHeight: CGFloat, showsQuestion: Bool, questionHidesComposer: Bool,
+        editorShown: Bool
     ) -> some View {
         if let approval = session.pendingApproval {
             ApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
@@ -1152,7 +1157,8 @@ struct NativeSessionPaneContent: View {
                     : max(120, min(320, paneHeight * 0.4)),
                 verticalPadding: verticalPadding,
                 hidesEditor: questionHidesComposer,
-                keepsEditor: keepsEditorForDraft)
+                keepsEditor: keepsEditorForDraft,
+                foldsIntoEditor: editorShown)
         }
         switch session.connection {
         case .needsTrust(let key, let code):
