@@ -107,6 +107,10 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
 - A tool refused with `paused` polls `status` until the user is done or sends a message
   (`gui_sandbox._call`). A look then goes ahead; a click or key does not, since it was meant
   for what the agent saw before.
+- `antigravity:` and `grok:` sessions get the tools over the MCP bridge (`antigravity_tools.py`),
+  not always loaded: their schemas are ~1,350 tokens of `agy`'s 20,000. `agy` drops a call after
+  three minutes, so there `_call` stops waiting at `MAX_WAIT_SECONDS`, for the user or for a
+  prompt, and a hand-back then starts a turn as it does after a message.
 - App to host: `gui_control("used" | "taken" | "released" | "closed")`, kept in `app_control.py`. The model
   hears of it at its next request. Hand Back starts a turn (`source: "handback"`) only if a
   message had ended the agent's wait, and it hasn't looked at the app since. Stop cancels it.

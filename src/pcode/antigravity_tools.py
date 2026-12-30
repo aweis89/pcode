@@ -5,7 +5,7 @@ planning tools, so pcode does not duplicate those. Everything that belongs to
 pcode itself — delegation to workers on other providers (`delegate_task`,
 `manage_worker`, `task_worktree`), `/advisor`, spilled tool-output retrieval
 (`read_tool_result`, `grep_tool_result`), and pcode extensions that Antigravity
-doesn't replace (`/browser`, `session_history`, `conductor`, `share_secret` with a
+doesn't replace (`/browser`, `gui_sandbox`, `session_history`, `conductor`, `share_secret` with a
 shell for commands that need a secret (`bridged_shell.py`), or any extension
 with `bridge_to_acp = True`) — is offered the ordinary ACP way, as a stdio MCP
 server in `session/new` and `session/resume`. So is every tool of the MCP
@@ -760,6 +760,7 @@ class ToolBridge:
         self._server: asyncio.Server | None = None
         self._dir: str | None = None
         self._calls: set[asyncio.Task] = set()
+        self._sequential = asyncio.Lock()
         self._listed: list[dict] = []
         self._instructions_text: str = ""
 
@@ -1065,6 +1066,12 @@ class ToolBridge:
             # the turn's own retry budget.
             return _allowed(await manager.handle_call(call, wrap_validation_errors=False))
 
+        definition = manager.get_tool_def(name)
+        if definition is not None and definition.sequential:
+            # Pydantic AI's own loop keeps these in order, but a bridged call skips it.
+            # Nothing above awaits once the turn runs, so calls queue as they arrived.
+            async with self._sequential:
+                return _content(await handle())
         if name != "delegate_task":
             return _content(await handle())
         await _emit_bridged(ctx, BridgedToolStarted(call=call))

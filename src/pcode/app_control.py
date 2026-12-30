@@ -67,6 +67,11 @@ class AppControl:
         """The agent was told the user has the apps, and will hear when they don't."""
         self.held = self._blocked = True
 
+    @property
+    def awaiting_return(self) -> bool:
+        """Whether the agent was told to stop waiting, and the user still has the apps."""
+        return self._blocked
+
     def acted(self) -> None:
         """The app let the agent do something, so nobody holds it."""
         self.held = self._told = False

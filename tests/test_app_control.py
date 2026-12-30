@@ -43,11 +43,14 @@ class App:
         return {"ok": True, "message": "Done.", "tree": "@g1 AXButton", "count": 1}
 
 
-def call(app, name, *args, pending=lambda: False, **kwargs):
+def call(app, name, *args, pending=lambda: False, model=None, **kwargs):
     pcode = SimpleNamespace(id="ext.gui_sandbox", ui=ExtensionUI(gui_action=app))
     tool = gui_sandbox_capability(pcode).get_toolset().tools[name]
     ctx = SimpleNamespace(
-        tool_call_id="c", run_id="r", capabilities={"s": Steering(lambda: [], pending)}
+        tool_call_id="c",
+        run_id="r",
+        capabilities={"s": Steering(lambda: [], pending)},
+        model=model,
     )
     return asyncio.run(asyncio.wait_for(tool.function(ctx, *args, **kwargs), timeout=10))
 
@@ -74,6 +77,53 @@ def test_a_message_ends_the_wait_and_the_hand_back_then_carries_on(control):
     control.report("released")
     assert control.take_return() == RETURNED
     assert control.take_return() is None and control.take_note() is None
+
+
+AGY = SimpleNamespace(system="antigravity")
+
+
+def test_a_cli_that_limits_calls_stops_waiting_first_and_the_hand_back_carries_on(
+    control, monkeypatch
+):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.02)
+    control.report("taken")
+    app = App(polls=float("inf"))
+    said = call(app, "gui_click", model=AGY, ref="@g3")
+    assert "still has it" in said and "sent a message" not in said
+    # Asked again, it is told the same at once instead of waiting as long again.
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 60)
+    assert "still has it" in call(app, "gui_tree", model=AGY)
+    assert app.done == []
+    control.report("released")
+    assert control.take_return() == RETURNED
+
+
+def test_a_cli_that_limits_calls_still_waits_for_a_quick_hand_back(control):
+    app = App(polls=3)
+    assert "@g1" in call(app, "gui_tree", model=AGY)
+    assert app.done == ["tree"]
+
+
+def test_a_cli_that_limits_calls_promises_no_hand_back_when_the_user_only_clicked(
+    control, monkeypatch
+):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.02)
+    app = App(polls=float("inf"), held=False)
+    assert "still using the app" in call(app, "gui_tree", model=AGY)
+    control.report("used")
+    assert control.take_return() is None
+
+
+@pytest.mark.parametrize("model", [AGY, None])
+def test_only_a_cli_that_limits_calls_gives_up_on_an_unanswered_prompt(control, monkeypatch, model):
+    monkeypatch.setattr(gui_sandbox, "MAX_WAIT_SECONDS", 0.02)
+
+    async def app(action, params=None):
+        await asyncio.sleep(0.1)
+        return {"ok": True, "name": "My", "pid": 1, "windows": 1}
+
+    said = call(app, "gui_launch", "/tmp/My.app", model=model)
+    assert said.startswith("Error: Pcode.app has not answered yet" if model else "Launched My")
 
 
 def test_a_hand_back_the_agent_was_not_waiting_for_starts_nothing(control):
