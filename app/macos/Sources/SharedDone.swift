@@ -174,7 +174,8 @@ extension Workspace {
         let pending = share.pending()
         guard !pending.isEmpty else { return }
         share.markApplied(pending)
-        var decided: [String: Bool] = [:], needingAction: Set<String> = [], needsReload = false
+        var decided: [String: Bool] = [:], dates: [String: Date] = [:]
+        var needingAction: Set<String> = [], needsReload = false
         for choice in pending {
             let id = choice.session
             let disk = SessionInfo.diskReadState(sessionID: id)
@@ -199,8 +200,10 @@ extension Workspace {
                 needsReload = true
             }
             decided[id] = choice.done
+            // Not when they arrive here, together if the app was closed: Done lists the last one first.
+            dates[id] = Date(timeIntervalSince1970: choice.updated)
         }
-        history.setDone(decided, needingAction: needingAction)
+        history.setDone(decided, needingAction: needingAction, dates: dates)
         if needsReload { history.scheduleReload() }
     }
 

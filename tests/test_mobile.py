@@ -1712,7 +1712,22 @@ def test_phone_done_marks_sync_with_pcode_app(tmp_path, host_dir):
     assert index.set_done({"no-such-session": None}, True) is False
 
 
-def test_a_session_still_to_do_is_listed_past_the_limit(tmp_path, host_dir, monkeypatch):
+def test_a_done_session_says_when_it_was_done(tmp_path, host_dir):
+    used = "2026-01-01T00:00:00+00:00"
+    marked, quiet, open_ = (
+        saved_session(tmp_path, title=title, turns=1, status="complete", updated=updated)
+        for title, updated in (("marked", used), ("quiet", used), ("open", now()))
+    )
+    index = mobile.SessionIndex()
+    before = time.time()
+    assert index.set_done({marked.info.id: None}, True)
+    rows = {row["title"]: row for row in index.rows()}
+    assert rows["marked"]["done_at"] >= before
+    assert rows["quiet"]["done_at"] == rows["quiet"]["updated"]  # By itself: when last used.
+    assert "done_at" not in rows["open"]
+
+
+def test_sessions_to_do_or_just_done_are_listed_past_the_limit(tmp_path, host_dir, monkeypatch):
     monkeypatch.setattr(mobile_sessions, "SESSION_LIMIT", 0)
     marked, open_ = (
         saved_session(tmp_path, title=title, turns=1, status="complete", updated=now())
@@ -1720,6 +1735,11 @@ def test_a_session_still_to_do_is_listed_past_the_limit(tmp_path, host_dir, monk
     )
     index = mobile.SessionIndex()
     assert index.set_done({marked.info.id: None}, True)
+    assert {row["title"] for row in index.rows()} == {"marked", "open"}
+    with monkeypatch.context() as patch:
+        patch.setattr(mobile_sessions, "TODO_LIMIT", 0)
+        assert [row["title"] for row in index.rows()] == ["marked"]
+    monkeypatch.setattr(mobile_sessions, "JUST_DONE_SECONDS", -1)
     assert [row["title"] for row in index.rows()] == ["open"]
 
 

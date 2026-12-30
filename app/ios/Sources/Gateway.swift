@@ -184,6 +184,7 @@ final class Gateway {
     private struct PendingToggle: Equatable {
         let value: Bool
         let tag: UUID
+        var at = Date.now
     }
 
     private var connection: Task<Void, Never>?
@@ -425,6 +426,12 @@ final class Gateway {
         return done && !(session.quiet == true && hasDraft(session.id))
     }
 
+    /// When `session` was done, to list the last one first. Just marked here, that is now.
+    func doneAt(_ session: Session) -> Double {
+        if let pending = pendingDone[session.id], pending.value { return pending.at.timeIntervalSince1970 }
+        return session.doneAt ?? session.updated
+    }
+
     /// What marking `session` would make it in To Do: done, to do again, or nil when it can't
     /// be decided now.
     func doneTarget(_ session: Session) -> Bool? {
@@ -435,8 +442,8 @@ final class Gateway {
     /// failed, or nil.
     @discardableResult
     func setDone(_ done: Bool, for sessions: [Session]) -> Task<String?, Never> {
-        let tag = UUID()
-        for session in sessions { pendingDone[session.id] = PendingToggle(value: done, tag: tag) }
+        let tag = UUID(), now = Date.now
+        for session in sessions { pendingDone[session.id] = PendingToggle(value: done, tag: tag, at: now) }
         // Which turn this is about: one with a newer reply by then stays in To Do.
         let named = sessions.map { session in
             var item = ["session": session.id]
