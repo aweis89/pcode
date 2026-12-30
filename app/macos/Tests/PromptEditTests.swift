@@ -146,6 +146,29 @@ struct PromptEditTests {
         #expect(marks() == [false, false])
     }
 
+    @Test func everyPromptStyleOutlinesTheEditedPromptWithoutCoveringOrMovingIt() {
+        let theme = TranscriptTheme.make(background: .black, foreground: .white)
+        for style in PromptStyle.allCases {
+            let row = PromptRowView(frame: .zero)
+            // Long enough to run under the buttons where a style puts them over the text.
+            let text = String(repeating: "a long prompt ", count: 40)
+            func configure(edited: Bool) -> CGFloat {
+                row.configure(
+                    attributedText: NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)]),
+                    isSidePrompt: false, style: style, width: 600, theme: theme, selectedRange: nil, promptText: text,
+                    turnActions: TurnRowActions(
+                        turnID: "t1", promptText: text, isActiveHead: true, isBusy: false, onEdit: {},
+                        onBranchFromHere: nil, onBuildMoreMenu: nil, isBeingEdited: edited))
+            }
+            let height = configure(edited: false)
+            #expect(configure(edited: true) == height, "\(style)")
+            #expect(row.hasEditOutline, "\(style)")
+            #expect(!(row.hasOpaqueActionBackdrop && row.isActionBarVisible), "\(style)")
+            _ = configure(edited: false)
+            #expect(!row.hasEditOutline, "\(style)")
+        }
+    }
+
     @Test func quotesAndTextOutliveAnEdit() throws {
         let session = makeSession()
         defer { session.stop() }

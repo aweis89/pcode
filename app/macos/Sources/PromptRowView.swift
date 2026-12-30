@@ -139,6 +139,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     var selectableTextLength: Int { primaryTextView?.textContentStorage.attributedString?.length ?? 0 }
     var hasVisibleSurface: Bool { !surfaceLayer.isHidden && surfaceLayer.backgroundColor != nil }
     var surfaceFrame: CGRect { surfaceLayer.frame }
+    var hasEditOutline: Bool { !surfaceLayer.isHidden && surfaceLayer.borderWidth == 1.5 }
     var actionBarFrame: CGRect { actionBarView.frame }
     var hasOpaqueActionBackdrop: Bool { needsOpaqueActionBackdrop }
     var isActionBarVisible: Bool { !actionBarView.isHidden && actionBarView.alphaValue > 0.5 }
@@ -847,6 +848,10 @@ final class PromptRowView: NSView, TranscriptRowHosting {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // The bar style has no surface of its own to outline.
+        if style == .bar, isBeingEdited, surfaceRect.isEmpty {
+            surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
+        }
         surfaceLayer.frame = surfaceRect
         surfaceLayer.isHidden = surfaceRect.isEmpty
         topDivider.frame = topRuleRect
@@ -1103,7 +1108,8 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         guard let theme = lastTheme else { return }
         let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.08)
 
-        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil || isBeingEdited
+        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
+            || (isBeingEdited && !needsOpaqueActionBackdrop)
         // At rest as quiet as an answer's actions; hidden where they would cover the prompt.
         actionBarView.alphaValue = showBar ? 1.0 : (isRelay || needsOpaqueActionBackdrop) ? 0.0 : Self.restingBarAlpha
 
@@ -1249,6 +1255,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             }
             if isBeingEdited {
                 surfaceLayer.borderWidth = 1.5
+                if lastStyle == .bar { surfaceLayer.cornerRadius = 6 }
                 surfaceLayer.borderColor = accent.cgColor
             }
             CATransaction.commit()
