@@ -423,8 +423,8 @@ extension TranscriptDocumentView {
         var chipFrame: CGRect?
         /// The rows below the prompt, as pictures, top to bottom.
         var rows: [EditFoldPicture] = []
-        /// The rows above it. Those that end up out of sight are unmounted at once, so their
-        /// pictures make the trip for them.
+        /// The rows above it. AppKit draws none that end up out of sight, so their pictures
+        /// make the trip for them.
         var above: [String: EditFoldPicture] = [:]
     }
 
@@ -474,7 +474,8 @@ extension TranscriptDocumentView {
                 from: shift, limit: .infinity, duration: glide, timing: Motion.editFoldTiming)
         }
 
-        let leaving = start.above.filter { mountedViews[$0.key] == nil }.values
+        let sight = enclosingScrollView?.contentView.bounds ?? .zero
+        let leaving = start.above.filter { mountedViews[$0.key]?.frame.intersects(sight) != true }.values
         if !leaving.isEmpty {
             let group = CALayer()
             CATransaction.begin()
