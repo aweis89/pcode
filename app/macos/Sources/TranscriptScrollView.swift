@@ -235,6 +235,11 @@ final class WorkspacePreview: NSView {
         window?.contentView?.superview?.subviews.last { $0 is WorkspacePreview } as? WorkspacePreview
     }
 
+    /// Whether the large view covers `window`, which then has the size keys to itself.
+    static func showsMedia(in window: NSWindow?) -> Bool {
+        active(in: window)?.subviews.contains { $0 is MediaViewer } == true
+    }
+
     static func dismissActive(in window: NSWindow?) -> Bool {
         guard let overlay = active(in: window) else { return false }
         overlay.dismiss()

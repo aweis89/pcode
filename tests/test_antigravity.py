@@ -2965,6 +2965,140 @@ def test_browser_tools_screenshots_and_instructions_are_bridged_when_enabled(fak
     ]
 
 
+def test_gui_sandbox_is_bridged_with_its_screenshots_and_instructions(
+    fake_agy, tmp_path, monkeypatch
+):
+    import base64
+
+    from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
+    from pcode.gui_sandbox import INSTRUCTIONS
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    sent = []
+
+    async def app(action, params=None):
+        sent.append((action, params))
+        return {"ok": True, "png_base64": base64.b64encode(png).decode()}
+
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.platform", "darwin")
+        extension = load_extension(
+            Extension("gui_sandbox", BUNDLED_DIR / "gui_sandbox.py", "bundled"),
+            tmp_path,
+            ExtensionUI(gui_action=app),
+            set(),
+            set(),
+        )
+    assert extension.error is None
+
+    async def go():
+        agent = Agent(
+            AcpModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            # As `create_agent` adds it: deferred extensions load for agy's request.
+            capabilities=[*extension.capabilities, antigravity_tools.LoadBridgedCapabilities()],
+        )
+        return await streamed(agent, mcp_prompt("gui_screenshot", {"close_up": True}))
+
+    assert run(go()).output.startswith("tool said: Screenshot captured (1440x810).")
+    assert sent == [("screenshot", {"close_up": True})]
+    [listed] = [e for e in fake_agy() if "mcp_tools" in e]
+    assert {t["name"] for t in listed["mcp_tools"]} == {
+        "gui_launch",
+        "gui_screenshot",
+        "gui_record",
+        "gui_tree",
+        "gui_click",
+        "gui_type",
+        "gui_press",
+        "gui_scroll",
+        "gui_close",
+    }
+    # Rarely needed, so none takes room in every session's prompt.
+    assert not any("_meta" in t for t in listed["mcp_tools"])
+    assert INSTRUCTIONS in listed["mcp_initialize"]["instructions"]
+    [called] = [e for e in fake_agy() if "mcp_result" in e]
+    text, image = called["mcp_result"]["result"]["content"]
+    assert text["type"] == "text"
+    assert image == {
+        "type": "image",
+        "data": base64.b64encode(png).decode(),
+        "mimeType": "image/png",
+    }
+
+
+def test_bridged_sequential_tools_run_one_at_a_time_in_the_order_they_arrived(monkeypatch):
+    """`handle_call` ignores `sequential`: pcode's own loop is what honours it."""
+    from pydantic_ai.tools import ToolDefinition
+
+    log = []
+
+    class Manager:
+        def get_tool_def(self, name):
+            return ToolDefinition(name=name, sequential=name.startswith("gui_"))
+
+        async def handle_call(self, call, **kwargs):
+            log.append(f"{call.tool_name} starts")
+            await asyncio.sleep(0.02 if call.tool_name == "gui_click" else 0)
+            log.append(f"{call.tool_name} ends")
+            return "ok"
+
+    names = ["gui_click", "gui_screenshot", "other"]
+    monkeypatch.setattr(antigravity_tools, "_revealed", lambda manager, name: manager)
+    monkeypatch.setattr(antigravity_tools.ToolBridge, "_exposed", lambda self, ctx: names)
+
+    async def go():
+        bridge = antigravity_tools.ToolBridge()
+        bridge.begin_turn(SimpleNamespace(tool_manager=Manager()))
+        await asyncio.gather(*(bridge._run(name, {}) for name in names))
+
+    run(go())
+    gui = [line for line in log if line.startswith("gui_")]
+    assert gui == [
+        "gui_click starts",
+        "gui_click ends",
+        "gui_screenshot starts",
+        "gui_screenshot ends",
+    ]
+    assert log.index("other ends") < log.index("gui_click ends")  # Not held up by them.
+
+
+def test_a_bridged_call_queued_too_long_is_not_sent_and_leaves_the_queue_working(monkeypatch):
+    """agy's limit runs from when it sent the call, so queueing counts against it."""
+    from pydantic_ai.tools import ToolDefinition
+
+    ran = []
+
+    class Manager:
+        def get_tool_def(self, name):
+            return ToolDefinition(name=name, sequential=True)
+
+        async def handle_call(self, call, **kwargs):
+            ran.append((call.tool_name, antigravity_tools.bridged_shell.CALL_ARRIVED.get()))
+            await asyncio.sleep(0.2 if call.tool_name == "gui_launch" else 0)
+            return "ok"
+
+    monkeypatch.setattr(antigravity_tools, "_revealed", lambda manager, name: manager)
+    monkeypatch.setattr(
+        antigravity_tools.ToolBridge, "_exposed", lambda self, ctx: ["gui_launch", "gui_click"]
+    )
+    monkeypatch.setattr(antigravity_tools.bridged_shell, "MAX_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(antigravity_tools.bridged_shell, "ACT_SECONDS", 0.0)
+
+    async def go():
+        bridge = antigravity_tools.ToolBridge()
+        bridge.begin_turn(SimpleNamespace(tool_manager=Manager()))
+        _, queued = await asyncio.gather(
+            bridge._run("gui_launch", {}), bridge._run("gui_click", {}), return_exceptions=True
+        )
+        assert "Nothing was done" in str(queued)
+        assert [name for name, _ in ran] == ["gui_launch"]
+        assert await bridge._run("gui_click", {}) == [{"type": "text", "text": "ok"}]
+
+    run(go())
+    assert all(arrived is not None for _, arrived in ran)
+
+
 def test_core_tools_bridged_extensions_and_opt_in_extension_are_exposed(fake_agy, tmp_path):
     from pydantic_ai.capabilities import Capability
 

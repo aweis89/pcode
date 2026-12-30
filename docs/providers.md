@@ -296,8 +296,9 @@ How the rest of pcode maps onto `agy acp`:
 
 - Built-in file, shell, web search, and plan tools stay on Antigravity's own
   implementations (not duplicated). pcode bridges its unique tools over MCP:
-  delegation, `/advisor`, `/browser`, `session_history`, `conductor`, spilled
-  tool-output handles (`read_tool_result`, `grep_tool_result`),
+  delegation, `/advisor`, `/browser`, the [GUI Sandbox](app/gui-sandbox.md),
+  `session_history`, `conductor`, spilled tool-output handles
+  (`read_tool_result`, `grep_tool_result`),
   [shared secrets](guide/sharing-secrets.md) (with a shell only for
   commands that use one), any extension
   setting `pcode.bridge_to_acp = True`, and every `/mcp enable` server using

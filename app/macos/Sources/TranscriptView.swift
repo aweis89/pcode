@@ -860,9 +860,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     let name = button.file.lastPathComponent
                     if button.isShowing {
                         actions.append(action(button.clickName) { [weak button] in button?.performClick(nil) })
-                        if button.kind.plays {
-                            actions.append(action("Open large view of \(name)") { [weak button] in button?.openLarge() })
-                        }
+                        if let other = button.otherAction { actions.append(action(other.name, other.perform)) }
                         if onAskAbout != nil {
                             actions.append(action("Add \(name) to message") { [weak button] in button?.askAbout() })
                         }

@@ -44,6 +44,7 @@ class AppControl:
         self._used = False  # Not yet told.
         self._told = False  # Once is enough until the agent acts there again.
         self._blocked = False  # The agent gave up waiting for a hand-back.
+        self._blocked_run: str | None = None  # The run that did.
         self._returned = False  # It came.
 
     def report(self, event: str) -> None:
@@ -63,9 +64,17 @@ class AppControl:
             self.held = self._told = False
             self._returned, self._blocked = self._blocked, False
 
-    def gave_up_waiting(self) -> None:
+    def gave_up_waiting(self, run_id: str | None = None) -> None:
         """The agent was told the user has the apps, and will hear when they don't."""
         self.held = self._blocked = True
+        self._blocked_run = run_id
+
+    def told_to_stop(self, run_id: str | None) -> bool:
+        """Whether this very run gave up waiting, and the user still has the apps.
+
+        A side question shares this state, and must not cost the main turn its own wait.
+        """
+        return self._blocked and run_id is not None and run_id == self._blocked_run
 
     def acted(self) -> None:
         """The app let the agent do something, so nobody holds it."""
