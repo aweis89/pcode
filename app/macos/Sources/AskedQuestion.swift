@@ -382,6 +382,7 @@ struct QuestionForm<FooterLeading: View>: View {
         }
         .font(.system(size: 11.5))
         .frame(minHeight: 18)
+        .opacity(draft.isBusy ? 0.4 : 1)
     }
 
     private var ownAnswer: some View {

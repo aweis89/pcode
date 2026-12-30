@@ -620,6 +620,7 @@ private struct QuestionStepBody: View {
             }
         }
         .font(.footnote)
+        .opacity(draft.isBusy ? 0.45 : 1)
     }
 
     private var ownAnswerRow: some View {
