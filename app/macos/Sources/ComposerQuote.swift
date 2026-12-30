@@ -124,13 +124,7 @@ extension ComposerSession {
             _ = insertPasted(
                 [.init(reference: PastedImage.reference(picture), savedPath: picture, unsendable: nil)], into: textView)
         }
-        // The docked sub-agents tray hides the composer, quote and all.
-        if let overview = mountedOverview {
-            MainActor.assumeIsolated {
-                if overview.hidesComposerWhenDocked { overview.setComposerVisibleWhileDocked(true) }
-            }
-        }
-        focus()
+        revealAndFocus()
     }
 
     /// True, with a word on why, while quotes are attached: they are this session's own

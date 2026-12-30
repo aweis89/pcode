@@ -132,6 +132,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
     /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag). Set it with
     /// the transcript's `applyTreeSnapshot`, which also refreshes the rows that show it.
     var treeSnapshot = TranscriptTreeSnapshot()
+    /// The turn whose prompt is being edited. Set it with the transcript's `setEditingTurn`.
+    var editingTurnID: String?
 
     private let view: ViewActions
 
@@ -173,7 +175,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
             },
             onBuildMoreMenu: { [weak self] in
                 self?.turnMoreMenu(for: turn, answerMarkdown: copyMarkdown)
-            })
+            },
+            isBeingEdited: turn.isPromptRow && editingTurnID == turnID)
     }
 
     /// Only Edit, for a prompt the user can see as sent before its turn has an ID.

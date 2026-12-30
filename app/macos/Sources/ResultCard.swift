@@ -863,7 +863,7 @@ struct PaneResultView: View {
     private var directory: String { pane.workDirectory }
 
     private var changes: [FileDiff] {
-        watch.files(edits: changesStore.sessionFiles, in: directory, isRunning: pane.isTurnInFlight)
+        watch.files(edits: changesStore.sessionFiles, in: directory, isRunning: changesStore.isTurnRunning)
     }
 
     private var actions: ResultCardActions {

@@ -28,6 +28,11 @@ final class SessionAttentionStore: ObservableObject {
         return bySession[sessionID]
     }
 
+    /// The question the session is waiting on, if that is what it wants.
+    func question(for sessionID: String?) -> SessionAttention? {
+        event(for: sessionID).flatMap { $0.kind == "question" ? $0 : nil }
+    }
+
     func showTraffic(_ event: SessionTraffic) {
         let cues = event.cues(now: Date())
         guard let expires = cues.values.first?.expires else { return }

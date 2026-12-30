@@ -191,7 +191,7 @@ struct WorkGlance: Equatable {
     }
 
     var help: String {
-        [status?.help ?? "", otherPullRequestsLabel ?? "", "Click for details"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [lines.map { "\($0.filesLabel) changed" } ?? "", status?.help ?? "", otherPullRequestsLabel ?? "", "Click for details"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -330,7 +330,9 @@ final class WorkWatch: ObservableObject {
         }
     }
 
-    /// The session's changes: `edits` are what its edit tools reported.
+    /// The session's changes: `edits` are what its edit tools reported. `isRunning` is the
+    /// changes store's, which lasts until the turn's final record is in: without that, a file
+    /// edited last would drop out of the count and come back.
     func files(edits: [FileDiff], in directory: String, isRunning: Bool) -> [FileDiff] {
         recorded?.files(with: edits, in: directory, isRunning: isRunning) ?? edits
     }
@@ -636,7 +638,7 @@ struct WorkWatcher: View {
         let item = pane.sessionID.flatMap { resources.reviewItems[$0] }
         let review = item?.snapshot
         let changes = watch.files(
-            edits: changesStore.sessionFiles, in: pane.workDirectory, isRunning: pane.isTurnInFlight)
+            edits: changesStore.sessionFiles, in: pane.workDirectory, isRunning: changesStore.isTurnRunning)
         let mergeCheck = mergeCheck(review: review, changes: changes)
         let recordCheck = WorkWatch.RecordCheck(sessionID: pane.sessionID, isRunning: pane.isTurnInFlight)
         let prCheck = WorkWatch.PRCheck(pane: pane, workspace: workspace)
@@ -713,15 +715,18 @@ struct WorkWatcher: View {
 /// of the session. Strong enough to read as something to click.
 struct SessionOutputPill: ViewModifier {
     static let spacing: CGFloat = 5
+    static let height: CGFloat = 20
     let isActive: Bool
+    /// None beside an `OutputCounter`, which fills the pill's end itself.
+    var padding = EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
 
     func body(content: Content) -> some View {
         content
             .font(.system(size: 11, weight: .medium).monospacedDigit())
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 8)
-            .frame(height: 20)
+            .padding(padding)
+            .frame(height: Self.height)
             .background(Capsule(style: .continuous).fill(Color.primary.opacity(isActive ? 0.15 : 0.09)))
             .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(isActive ? 0.18 : 0.12)))
             .contentShape(Capsule())
@@ -733,10 +738,14 @@ struct WorkStatusButton<Details: View>: View {
     let glance: WorkGlance?
     /// Off where the words would take their room from the session's name.
     var showsWords = true
+    /// The file total just went up.
+    var isLit = false
     var onShow: (() -> Void)?
     @ViewBuilder let details: (_ close: @escaping () -> Void) -> Details
     @State private var isShown = false
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
@@ -771,13 +780,16 @@ struct WorkStatusButton<Details: View>: View {
     private func label(_ glance: WorkGlance, showsText: Bool) -> some View {
         HStack(spacing: 4) {
             if let lines = glance.lines {
-                if lines.isEmpty {
-                    Text(lines.filesLabel).foregroundStyle(.secondary)
-                } else {
-                    Text(verbatim: "+\(WorkGlance.compactCount(lines.added))")
-                        .foregroundStyle(Color.green.opacity(0.88))
-                    Text(verbatim: "\u{2212}\(WorkGlance.compactCount(lines.removed))")
-                        .foregroundStyle(Color.red.opacity(0.88))
+                OutputCounter(symbol: "plus.forwardslash.minus", total: lines.files, isLit: isLit)
+                if !lines.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(verbatim: "+\(WorkGlance.compactCount(lines.added))")
+                            .foregroundStyle(addedColor)
+                        Text(verbatim: "\u{2212}\(WorkGlance.compactCount(lines.removed))")
+                            .foregroundStyle(removedColor)
+                    }
+                    // At once: fading, the old counts show through the new ones.
+                    .contentTransition(.identity)
                 }
             }
             if let status = glance.status {
@@ -800,7 +812,18 @@ struct WorkStatusButton<Details: View>: View {
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.secondary)
         }
-        .modifier(SessionOutputPill(isActive: hovered || isShown))
+        .modifier(SessionOutputPill(
+            isActive: hovered || isShown,
+            padding: .init(top: 0, leading: glance.lines == nil ? 8 : 0, bottom: 0, trailing: 8)))
+        .animation(Motion.outputCount(reduceMotion: reduceMotion), value: glance.lines?.files)
+    }
+
+    private var addedColor: Color {
+        colorScheme == .dark ? .mint : Color(red: 0, green: 0.42, blue: 0.27)
+    }
+
+    private var removedColor: Color {
+        colorScheme == .dark ? Color(red: 1, green: 0.47, blue: 0.47) : Color(red: 0.74, green: 0.12, blue: 0.17)
     }
 }
 
@@ -838,6 +861,7 @@ struct WorkTitleStatus: View {
     var linkedPullRequest: Int?
     var onShow: (() -> Void)?
     @ObservedObject private var watch: WorkWatch
+    @State private var isLit = false
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     init(
@@ -854,7 +878,10 @@ struct WorkTitleStatus: View {
     }
 
     var body: some View {
-        WorkStatusButton(glance: watch.glance?.omittingNumber(linkedPullRequest), showsWords: showsWords, onShow: onShow) { close in
+        WorkStatusButton(
+            glance: watch.glance?.omittingNumber(linkedPullRequest), showsWords: showsWords, isLit: isLit,
+            onShow: onShow
+        ) { close in
             WorkDetails {
                 PaneResultView(
                     pane: pane, workspace: workspace, scope: .work, theme: .make(for: surfaceColors),
@@ -869,6 +896,7 @@ struct WorkTitleStatus: View {
             }
         }
         .background { WorkWatcher(pane: pane, workspace: workspace) }
+        .background { OutputRiseWatcher(pane: pane, total: watch.glance?.lines?.files ?? 0, isLit: $isLit) }
         // Two sessions in one folder have the same checks to run, for different watches.
         .id(pane.id)
     }

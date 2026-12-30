@@ -41,14 +41,27 @@ final class QuestionDraft: ObservableObject {
     /// The option the arrow keys are on.
     @Published private(set) var highlighted: Int?
     @Published private(set) var phase = Phase.answering
-    /// Folded to one line in its session, to read what led to it.
+    /// Put away in its session, to read what led to it.
     @Published var folded = false
+    private var openRequested = false
     private let deliver: @MainActor (String) async -> Bool
 
     init(_ questions: [AskedQuestion], deliver: @escaping @MainActor (String) async -> Bool) {
         self.questions = questions
         self.deliver = deliver
         answers = questions.map { _ in Answer() }
+    }
+
+    /// The user asked to see it again, which a draft in the editor doesn't stop.
+    func open() {
+        openRequested = true
+        folded = false
+    }
+
+    /// Whether the user just opened it, once: the card then takes the keyboard.
+    func takeOpenRequest() -> Bool {
+        defer { openRequested = false }
+        return openRequested
     }
 
     var current: AskedQuestion { questions[step] }
@@ -643,7 +656,7 @@ struct SessionQuestionScope<Content: View>: View {
         }
 
         var body: some View {
-            if let id = pane.sessionID, let event = attentionStore.event(for: id), event.kind == "question" {
+            if let event = attentionStore.question(for: pane.sessionID) {
                 DraftObserver(draft: attentionStore.notificationWatcher.draft(for: event), content: content)
             } else {
                 content(false)
@@ -667,6 +680,8 @@ struct SessionQuestionHost: View {
     let verticalPadding: CGFloat
     let hidesEditor: Bool
     let keepsEditor: Bool
+    /// The editor is there to hold a folded question (`SessionQuestionButton`).
+    let foldsIntoEditor: Bool
 
     init(
         workspace: Workspace,
@@ -674,7 +689,8 @@ struct SessionQuestionHost: View {
         maxHeight: CGFloat,
         verticalPadding: CGFloat = 0,
         hidesEditor: Bool = false,
-        keepsEditor: Bool = false
+        keepsEditor: Bool = false,
+        foldsIntoEditor: Bool = false
     ) {
         attentionStore = workspace.resources.attention
         self.pane = pane
@@ -682,6 +698,7 @@ struct SessionQuestionHost: View {
         self.verticalPadding = verticalPadding
         self.hidesEditor = hidesEditor
         self.keepsEditor = keepsEditor
+        self.foldsIntoEditor = foldsIntoEditor
     }
 
     /// Whether an expanded question should hide the composer editor to make room.
@@ -699,9 +716,8 @@ struct SessionQuestionHost: View {
     /// Returns true only when an active unfolded question was folded.
     @MainActor @discardableResult
     static func foldActiveQuestion(in workspace: Workspace?, pane: SessionPane) -> Bool {
-        guard let workspace, let id = pane.sessionID,
-              let event = workspace.resources.attention.event(for: id),
-              event.kind == "question" else { return false }
+        guard let workspace,
+              let event = workspace.resources.attention.question(for: pane.sessionID) else { return false }
         let draft = workspace.resources.attention.notificationWatcher.draft(for: event)
         guard !draft.folded else { return false }
         draft.folded = true
@@ -709,15 +725,24 @@ struct SessionQuestionHost: View {
     }
 
     var body: some View {
-        if let id = pane.sessionID, let event = attentionStore.event(for: id), event.kind == "question" {
+        if let event = attentionStore.question(for: pane.sessionID) {
             let watcher = attentionStore.notificationWatcher
-            SessionQuestionCard(
-                event: event, maxHeight: maxHeight, composer: pane.composer,
-                dismiss: { attentionStore.dismiss(event.sessionID) },
-                hidesEditor: hidesEditor,
-                keepsEditor: keepsEditor,
-                draft: watcher.draft(for: event), watcher: watcher)
-                .id(event.id).padding(.vertical, verticalPadding)
+            let draft = watcher.draft(for: event)
+            UnlessFolded(draft: draft, applies: foldsIntoEditor) {
+                SessionQuestionCard(
+                    event: event, maxHeight: maxHeight, composer: pane.composer,
+                    hidesEditor: hidesEditor,
+                    keepsEditor: keepsEditor,
+                    draft: draft, watcher: watcher)
+                    .id(event.id).padding(.vertical, verticalPadding)
+            }
         }
+    }
+
+    private struct UnlessFolded<Card: View>: View {
+        @ObservedObject var draft: QuestionDraft
+        let applies: Bool
+        @ViewBuilder let card: Card
+        var body: some View { if !(applies && draft.folded) { card } }
     }
 }

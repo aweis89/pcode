@@ -1295,7 +1295,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func invalidateTurnActionRowStates() {
+    func invalidateTurnActionRowStates() {
         var invalidated = false
         for item in items {
             switch item.payload {

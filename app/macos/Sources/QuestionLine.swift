@@ -9,17 +9,22 @@ final class QuestionShortcut: ObservableObject {
 
     /// The event whose card in its own session has the shortcut.
     @Published private(set) var sessionCard: String?
+    private var owner: UUID?
     private var toggleCard: (() -> Void)?
     var panelWaiting = false { didSet { update() } }
 
-    func claim(_ id: String, toggle: @escaping () -> Void) {
+    /// `owner` is the view claiming it: folding swaps the card for the editor's button, and
+    /// the one leaving must not release what the other has just claimed.
+    func claim(_ id: String, owner: UUID, toggle: @escaping () -> Void) {
+        self.owner = owner
         toggleCard = toggle
         if sessionCard != id { sessionCard = id }
         update()
     }
 
-    func release(_ id: String) {
-        guard sessionCard == id else { return }
+    func release(owner: UUID) {
+        guard self.owner == owner else { return }
+        self.owner = nil
         sessionCard = nil
         toggleCard = nil
         update()
@@ -31,6 +36,34 @@ final class QuestionShortcut: ObservableObject {
 
     private func update() {
         GlobalHotkeys.shared.questionWaiting = panelWaiting || sessionCard != nil
+    }
+}
+
+private extension View {
+    /// Has the global shortcut work `event`'s question here while its session is in front.
+    func claimsQuestionShortcut(
+        for event: SessionAttention, watcher: NotificationWatcher, toggle: @escaping () -> Void
+    ) -> some View {
+        modifier(QuestionShortcutClaim(event: event, watcher: watcher, toggle: toggle))
+    }
+}
+
+private struct QuestionShortcutClaim: ViewModifier {
+    let event: SessionAttention
+    @ObservedObject var watcher: NotificationWatcher
+    let toggle: () -> Void
+    @State private var owner = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: watcher.viewedSessionID == event.sessionID, initial: true) { _, viewed in
+                if viewed {
+                    QuestionShortcut.shared.claim(event.id, owner: owner, toggle: toggle)
+                } else {
+                    QuestionShortcut.shared.release(owner: owner)
+                }
+            }
+            .onDisappear { QuestionShortcut.shared.release(owner: owner) }
     }
 }
 
@@ -104,13 +137,15 @@ struct QuestionSummary: View {
 struct QuestionFoldMark: View {
     let open: Bool
     let shortcut: String?
+    /// In a session it folds down into the editor; the floating panel's folds up.
+    var foldsDown = false
 
     var body: some View {
         HStack(spacing: 8) {
             if let shortcut {
                 QuickKeycap(key: shortcut, size: .small).accessibilityLabel("Shortcut \(shortcut)")
             }
-            Image(systemName: open ? "chevron.up" : "chevron.down")
+            Image(systemName: open != foldsDown ? "chevron.up" : "chevron.down")
                 .font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
                 .frame(width: 16, height: 22).accessibilityHidden(true)
         }
@@ -160,13 +195,77 @@ struct QuestionKeyHints: View {
 
 // MARK: In the session
 
-/// The question a session is waiting on. It folds to one line, so the transcript above can be
-/// read before answering.
+/// A folded question, as a button in its session's editor. It stays until the question is
+/// answered, dismissed or settled by another message.
+struct SessionQuestionButton: View {
+    @ObservedObject private var attentionStore: SessionAttentionStore
+    @ObservedObject var pane: SessionPane
+    let scale: CGFloat
+
+    init(workspace: Workspace, pane: SessionPane, scale: CGFloat) {
+        attentionStore = workspace.resources.attention
+        self.pane = pane
+        self.scale = scale
+    }
+
+    var body: some View {
+        if let event = attentionStore.question(for: pane.sessionID) {
+            let watcher = attentionStore.notificationWatcher
+            FoldedQuestionButton(
+                event: event, draft: watcher.draft(for: event), watcher: watcher, scale: scale,
+                dismiss: { attentionStore.dismiss(event.sessionID) })
+                .id(event.id)
+        }
+    }
+}
+
+private struct FoldedQuestionButton: View {
+    let event: SessionAttention
+    @ObservedObject var draft: QuestionDraft
+    let watcher: NotificationWatcher
+    let scale: CGFloat
+    let dismiss: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
+
+    private var question: String { event.asks.first?.question ?? event.message }
+
+    var body: some View {
+        if draft.folded {
+            let side = ComposerToolbarLayout.buttonSide * scale
+            Button { draft.open() } label: {
+                Image(systemName: "questionmark.bubble.fill")
+                    .font(.system(size: 12 * scale, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: side, height: side)
+                    .background(
+                        Color.accentColor.opacity(
+                            (colorScheme == .dark ? 0.20 : 0.13) + (hovering ? 0.10 : 0)),
+                        in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            // Pressed, it goes from under the pointer without a hover ending.
+            .onDisappear { hovering = false }
+            .help("Open the question: \(question)")
+            .accessibilityLabel("Open the question")
+            .accessibilityValue(question)
+            .contextMenu {
+                Button("Open Question") { draft.open() }
+                Button("Dismiss Without Answering", action: dismiss)
+            }
+            .claimsQuestionShortcut(for: event, watcher: watcher) { draft.open() }
+        }
+    }
+}
+
+/// The question a session is waiting on. It folds into the editor (`SessionQuestionButton`), so
+/// the transcript can be read before answering, or to one line where there is no editor.
 struct SessionQuestionCard: View {
     let event: SessionAttention
     let maxHeight: CGFloat
     let composer: ComposerSession
-    let dismiss: () -> Void
     /// True while this card is hiding the composer editor below it.
     var hidesEditor = false
     /// True when the editor already holds a draft/edit/quote/popover so a newly arriving
@@ -222,15 +321,11 @@ struct SessionQuestionCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from the agent")
         .onChange(of: viewed, initial: true) { _, viewed in
-            if viewed {
-                QuestionShortcut.shared.claim(event.id, toggle: toggle)
-                if hidesEditor, !draft.folded {
-                    claimAbandonedKeyboard { keys.focus() }
-                }
-            } else {
-                QuestionShortcut.shared.release(event.id)
+            if viewed, hidesEditor, !draft.folded {
+                claimAbandonedKeyboard { keys.focus() }
             }
         }
+        .claimsQuestionShortcut(for: event, watcher: watcher, toggle: toggle)
         .onChange(of: hidesEditor, initial: true) { _, hidden in
             syncQuestionFocusRegistration(hidden: hidden)
             if hidden, !draft.folded {
@@ -238,7 +333,10 @@ struct SessionQuestionCard: View {
             }
         }
         .onChange(of: !draft.folded, initial: true) { _, expanded in
-            if expanded, keepsEditor {
+            if expanded, draft.takeOpenRequest() {
+                // Once the card is in the window, which it isn't yet if the editor held it.
+                DispatchQueue.main.async { MainActor.assumeIsolated { keys.focus() } }
+            } else if expanded, keepsEditor {
                 draft.folded = true
                 return
             }
@@ -249,7 +347,6 @@ struct SessionQuestionCard: View {
         }
         .onDisappear {
             composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
-            QuestionShortcut.shared.release(event.id)
             // Answered or dismissed in this pane: once the hidden editor remounts in the same
             // window and nothing else took focus, hand the keyboard back to it.
             let window = keys.view?.window ?? keys.lastWindow ?? composer.textView?.window
@@ -270,7 +367,7 @@ struct SessionQuestionCard: View {
                     HStack(spacing: 8) {
                         QuestionSummary(event: event)
                         Spacer(minLength: 4)
-                        QuestionFoldMark(open: false, shortcut: shortcut)
+                        QuestionFoldMark(open: false, shortcut: shortcut, foldsDown: true)
                     }
                     .frame(minHeight: 40)
                     .contentShape(Rectangle())
@@ -297,27 +394,15 @@ struct SessionQuestionCard: View {
                 .layoutPriority(1)
                 Spacer(minLength: 4)
                 Button { fold() } label: {
-                    QuestionFoldMark(open: true, shortcut: shortcut)
+                    QuestionFoldMark(open: true, shortcut: shortcut, foldsDown: true)
                         .frame(minHeight: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Fold to one line to show the editor")
-                .accessibilityLabel("Fold to one line")
-                .accessibilityHint("Folds to one line and shows the editor")
+                .help("Put the question away in the editor")
+                .accessibilityLabel("Fold question")
+                .accessibilityHint("Puts the question away and shows the editor")
             }
-            Button {
-                let hadKeyboard = held || typing
-                composer.questionCover.setFocus(id: focusRegistrationID, view: nil, focus: nil)
-                if hadKeyboard { composer.focus() }
-                dismiss()
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss without answering")
-            .accessibilityLabel("Dismiss question")
         }
     }
 
@@ -346,8 +431,7 @@ struct SessionQuestionCard: View {
     }
 
     private func open() {
-        draft.folded = false
-        keys.focus()
+        if draft.folded { draft.open() } else { keys.focus() }
     }
 
     private func fold() {

@@ -209,7 +209,7 @@ struct PeekHeader<Title: View, Status: View>: View {
 
     /// Space kept clear on each side of the centered name: three 26pt buttons 6pt apart, plus a gap.
     private static var buttonsClearance: CGFloat { 102 }
-    private static var leadingMaxWidth: CGFloat { 240 }
+    private static var leadingMaxWidth: CGFloat { 274 }
     /// The status drops its words before the name has less than this.
     private static var minTitleWidth: CGFloat { 180 }
 
