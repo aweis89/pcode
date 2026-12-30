@@ -59,6 +59,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     let itemKind: TranscriptItem.Kind = .prompt
     let promptLabelView = NSTextField(labelWithString: "")
     let quoteStack = PromptQuoteStack()
+    let answerStack = PromptAnswerStack()
     let textView = TextKit2BlockView()
     let imageGrid = ThumbnailGrid()
     let lineCards = LineCardStack()
@@ -166,6 +167,9 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         quoteStack.isHidden = true
         addSubview(quoteStack)
 
+        answerStack.isHidden = true
+        addSubview(answerStack)
+
         addSubview(textView)
         addSubview(imageGrid)
         addSubview(lineCards)
@@ -269,6 +273,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
     func setMarkedTerms(_ terms: SearchTerms?) {
         primaryTextView?.markedTerms = terms
         quoteStack.setMarkedTerms(terms)
+        answerStack.setMarkedTerms(terms)
     }
 
     func setHovered(_ hovered: Bool) {
@@ -297,6 +302,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptLabelView.stringValue = ""
         lastHeaderLabelNaturalWidth = 0
         quoteStack.resetForReuse()
+        answerStack.resetForReuse()
         imageGrid.show([], row: "", width: 0, ask: nil)
         lineCards.cards.forEach { $0.open = nil }
         needsOpaqueActionBackdrop = false
@@ -369,6 +375,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
         applyActionAppearance()
+        answerStack.applyColors()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -421,6 +428,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         promptLabel: String = "",
         quotes: [ComposerQuote] = [],
         expandedQuotes: Set<Int> = [],
+        answers: [AnsweredQuestion] = [],
         typography: TypographySnapshot = Typography.shared.snapshot,
         images: [URL] = [],
         lines: [ReferencedLines] = [],
@@ -451,10 +459,11 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         eventAction.setAccessibilityLabel(nil)
         eventIcon.isHidden = true
         // Pictures alone have no words above them.
-        let hasText = attributedText.length > 0
         let hasQuotes = !quotes.isEmpty && event == nil
+        let hasAnswers = !answers.isEmpty && event == nil && !hasQuotes
+        let hasText = attributedText.length > 0 && !hasAnswers
         let hasHeaderLabel = hasQuotes && !promptLabel.isEmpty
-        let hasAboveAttachments = hasText || hasQuotes
+        let hasAboveAttachments = hasText || hasQuotes || hasAnswers
         textView.isHidden = !hasText
         lastTheme = theme
         lastIsSide = isSidePrompt || isRelay
@@ -464,12 +473,55 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         self.siblingActions = siblingActions
 
         let quoteBaseWeight = style.bodyWeight(base: typography.weight)
+        let answerCodePillFill: NSColor = style == .bar
+            ? theme.inlineCodeFill
+            : (theme.isDark
+                ? NSColor(srgbRed: 0.50, green: 0.62, blue: 0.86, alpha: 0.18)
+                : NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.10))
         func clearHeaderAndQuotes() {
             promptLabelView.isHidden = true
             promptLabelView.frame = .zero
             lastHeaderLabelNaturalWidth = 0
             quoteStack.resetForReuse()
             quoteStack.frame = .zero
+            answerStack.resetForReuse()
+            answerStack.frame = .zero
+        }
+        func measureAnswers(maxWidth: CGFloat) -> CGSize {
+            guard hasAnswers else {
+                answerStack.resetForReuse()
+                answerStack.frame = .zero
+                return .zero
+            }
+            return answerStack.configure(
+                answers: answers,
+                width: maxWidth,
+                typography: typography,
+                theme: theme,
+                baseWeight: quoteBaseWeight,
+                inlineCodeFill: answerCodePillFill,
+                isSide: lastIsSide
+            )
+        }
+        func placeAnswers(x: CGFloat, y: CGFloat, width: CGFloat, maxWidth: CGFloat, measured: CGSize) -> CGFloat {
+            guard hasAnswers else { return 0 }
+            let placedHeight: CGFloat
+            if width < maxWidth {
+                placedHeight = answerStack.configure(
+                    answers: answers,
+                    width: width,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: quoteBaseWeight,
+                    inlineCodeFill: answerCodePillFill,
+                    isSide: lastIsSide
+                ).height
+            } else {
+                answerStack.updateDividerWidths(width)
+                placedHeight = measured.height
+            }
+            answerStack.frame = CGRect(x: x, y: y, width: width, height: placedHeight)
+            return placedHeight
         }
         func measureHeaderAndQuotes(maxWidth: CGFloat) -> (labelHeight: CGFloat, quotesSize: CGSize, naturalWidth: CGFloat) {
             var labelHeight: CGFloat = 0
@@ -589,6 +641,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             if folded { clearHeaderAndQuotes() }
             let quotesMeasured = folded ? (labelHeight: CGFloat(0), quotesSize: CGSize.zero, naturalWidth: CGFloat(0))
                 : measureHeaderAndQuotes(maxWidth: maxTextWidth)
+            let answersMeasured = folded ? CGSize.zero : measureAnswers(maxWidth: maxTextWidth)
             let naturalWidth = folded || !hasText ? 0 : ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
@@ -600,7 +653,7 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             // Hug the text as laid out, not the measured width with its slack, so both sides
             // get the same padding. Indented blocks (fenced code) fill the width they were given.
             let hugWidth = !hasText ? 0 : (indentPadding > 0 ? textWidth : min(textWidth, ceil(textView.visibleTextMaxX)))
-            var bodyWidth = max(hugWidth, quotesMeasured.naturalWidth, attachmentsWidth)
+            var bodyWidth = max(hugWidth, quotesMeasured.naturalWidth, answersMeasured.width, attachmentsWidth)
             var header: CGFloat = 0
             if let event {
                 bodyWidth = layoutRelayHeader(event, theme: theme, inset: padX, bodyWidth: bodyWidth, limit: maxTextWidth)
@@ -613,8 +666,11 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let aboveTextHeight = folded ? 0
                 : placeHeaderAndQuotes(
                     x: pillX + padX, y: contentTopY, width: bodyWidth, maxWidth: maxTextWidth, measured: quotesMeasured)
-            textView.frame = CGRect(x: pillX + padX, y: contentTopY + aboveTextHeight, width: textWidth, height: textHeight)
-            let stackHeight = aboveTextHeight + textHeight
+            let answersHeight = folded ? 0
+                : placeAnswers(
+                    x: pillX + padX, y: contentTopY + aboveTextHeight, width: bodyWidth, maxWidth: maxTextWidth, measured: answersMeasured)
+            textView.frame = CGRect(x: pillX + padX, y: contentTopY + aboveTextHeight + answersHeight, width: textWidth, height: textHeight)
+            let stackHeight = aboveTextHeight + answersHeight + textHeight
             promptHeight = header + stackHeight + padY * 2
                 + placeAttachments(x: pillX + padX, below: header + padY + stackHeight, width: maxTextWidth)
             accentBar.isHidden = true
@@ -628,21 +684,24 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let padY: CGFloat = 10
             let maxTextWidth = max(1, width - padX * 2)
             let quotesMeasured = measureHeaderAndQuotes(maxWidth: maxTextWidth)
+            let answersMeasured = measureAnswers(maxWidth: maxTextWidth)
             let naturalWidth = !hasText ? 0 : ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let attachmentsWidth = widestAttachment(in: maxTextWidth)
-            let bodyWidth = max(hasText ? textWidth : 0, quotesMeasured.naturalWidth, attachmentsWidth)
+            let bodyWidth = max(hasText ? textWidth : 0, quotesMeasured.naturalWidth, answersMeasured.width, attachmentsWidth)
             let pillWidth = min(width, bodyWidth + padX * 2)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
             let aboveTextHeight = placeHeaderAndQuotes(
                 x: padX, y: padY, width: bodyWidth, maxWidth: maxTextWidth, measured: quotesMeasured)
-            textView.frame = CGRect(x: padX, y: padY + aboveTextHeight, width: textWidth, height: textHeight)
+            let answersHeight = placeAnswers(
+                x: padX, y: padY + aboveTextHeight, width: bodyWidth, maxWidth: maxTextWidth, measured: answersMeasured)
+            textView.frame = CGRect(x: padX, y: padY + aboveTextHeight + answersHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            let stackHeight = aboveTextHeight + textHeight
+            let stackHeight = aboveTextHeight + answersHeight + textHeight
             promptHeight = stackHeight + padY * 2
                 + placeAttachments(x: padX, below: padY + stackHeight, width: maxTextWidth)
             surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
@@ -658,14 +717,17 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let columnX = max(0, bandColumn?.originX ?? 0) + inset
             let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
             let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
+            let answersMeasured = measureAnswers(maxWidth: textWidth)
             let aboveTextHeight = placeHeaderAndQuotes(
                 x: columnX, y: topPad, width: textWidth, maxWidth: textWidth, measured: quotesMeasured)
+            let answersHeight = placeAnswers(
+                x: columnX, y: topPad + aboveTextHeight, width: textWidth, maxWidth: textWidth, measured: answersMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: columnX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
+            textView.frame = CGRect(x: columnX, y: topPad + aboveTextHeight + answersHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            let stackHeight = aboveTextHeight + textHeight
+            let stackHeight = aboveTextHeight + answersHeight + textHeight
             promptHeight = stackHeight + topPad + bottomPad
                 + placeAttachments(x: columnX, below: topPad + stackHeight, width: textWidth)
             lastBandSize = CGSize(width: width, height: promptHeight)
@@ -756,13 +818,16 @@ final class PromptRowView: NSView, TranscriptRowHosting {
             let textX: CGFloat = min(15, floor(width * 0.25))
             let textWidth = max(1, width - textX - 4)
             let quotesMeasured = measureHeaderAndQuotes(maxWidth: textWidth)
+            let answersMeasured = measureAnswers(maxWidth: textWidth)
             let aboveTextHeight = placeHeaderAndQuotes(
                 x: textX, y: topPad, width: textWidth, maxWidth: textWidth, measured: quotesMeasured)
+            let answersHeight = placeAnswers(
+                x: textX, y: topPad + aboveTextHeight, width: textWidth, maxWidth: textWidth, measured: answersMeasured)
             let textHeight = configureText(width: textWidth)
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: textX, y: topPad + aboveTextHeight, width: textWidth, height: textHeight)
+            textView.frame = CGRect(x: textX, y: topPad + aboveTextHeight + answersHeight, width: textWidth, height: textHeight)
             accentBar.isHidden = false
-            let stackHeight = aboveTextHeight + textHeight
+            let stackHeight = aboveTextHeight + answersHeight + textHeight
             let attachmentsHeight = placeAttachments(x: textX, below: topPad + stackHeight, width: textWidth)
             accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, stackHeight + attachmentsHeight - 2))
             promptHeight = stackHeight + attachmentsHeight + topPad + bottomPad
@@ -969,13 +1034,15 @@ final class PromptRowView: NSView, TranscriptRowHosting {
         branchSwitcherView.frame = .zero
 
         if hasActionBar {
-            let isSingleLine = quoteStack.isHidden && promptLabelView.isHidden && textView.frame.height <= 28
+            let isSingleLine = quoteStack.isHidden && answerStack.isHidden && promptLabelView.isHidden && textView.frame.height <= 28
             let topLineEndX: CGFloat = !promptLabelView.isHidden
                 ? contentMinX + lastHeaderLabelNaturalWidth
                 : (!quoteStack.isHidden
                     ? quoteStack.frame.minX + quoteStack.firstLineMaxX
-                    : textView.frame.minX + textView.firstLineFrame.maxX)
-            let hasTopLine = !promptLabelView.isHidden || !quoteStack.isHidden || !textView.firstLineFrame.isEmpty
+                    : (!answerStack.isHidden
+                        ? answerStack.frame.minX + answerStack.firstLineMaxX
+                        : textView.frame.minX + textView.firstLineFrame.maxX))
+            let hasTopLine = !promptLabelView.isHidden || !quoteStack.isHidden || !answerStack.isHidden || !textView.firstLineFrame.isEmpty
             switch style {
             case .rightPill:
                 let outsideX = surfaceRect.minX - pillWidth - 6

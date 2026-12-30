@@ -531,6 +531,52 @@ struct PendingPromptText: View {
                     prose(split.text)
                 }
             }
+        } else if let answers = AnsweredQuestion.parse(text) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(answers.prefix(Self.maxQuotes).enumerated()), id: \.offset) { _, entry in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Group {
+                            if !entry.header.isEmpty {
+                                let topic = Text(entry.header).fontWeight(.semibold).foregroundStyle(accent)
+                                let dot = Text(" · ").foregroundStyle(foreground.opacity(0.45))
+                                let question = Text(entry.question).foregroundStyle(foreground.opacity(0.68))
+                                Text("\(topic)\(dot)\(question)")
+                            } else {
+                                Text(entry.question).foregroundStyle(foreground.opacity(0.68))
+                            }
+                        }
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        if entry.skipped && entry.picked.isEmpty && entry.typed.isEmpty {
+                            Text(AnsweredQuestion.skippedText)
+                                .font(.system(size: 13).italic())
+                                .foregroundStyle(foreground.opacity(0.68))
+                        } else {
+                            if !entry.picked.isEmpty {
+                                HStack(spacing: 5) {
+                                    ForEach(entry.picked, id: \.self) { option in
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                            Text(verbatim: option).font(.system(size: 12.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(accent)
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                }
+                            }
+                            if !entry.typed.isEmpty {
+                                prose(entry.typed)
+                            }
+                        }
+                    }
+                }
+                if answers.count > Self.maxQuotes {
+                    Text("+\(answers.count - Self.maxQuotes) more")
+                        .font(.system(size: 11))
+                        .foregroundStyle(foreground.opacity(0.5))
+                }
+            }
         } else {
             prose(text)
         }

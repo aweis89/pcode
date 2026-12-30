@@ -732,15 +732,20 @@ struct PromptBubble: View {
     }
 
     var body: some View {
+        let answers = AnsweredQuestion.parse(text)
         VStack(alignment: .leading, spacing: 6) {
-            if !text.isEmpty {
-                Text(text)
-                    .font(.body)
-                    .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
-            }
-            if isLong {
-                Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
-                    .font(.footnote.weight(.medium))
+            if let answers {
+                AnsweredQuestionsList(answers: answers)
+            } else {
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.body)
+                        .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
+                }
+                if isLong {
+                    Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
+                        .font(.footnote.weight(.medium))
+                }
             }
             let images = files.filter(\.isImage)
             if !images.isEmpty { PromptPictures(images: images) }
@@ -752,8 +757,12 @@ struct PromptBubble: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(scheme == .dark ? 0.3 : 0.14), in: .rect(cornerRadius: 18))
+        .padding(.vertical, answers == nil ? 10 : 12)
+        .background(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.10), in: .rect(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.16), lineWidth: answers == nil ? 0 : 0.5)
+        )
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
         .contextMenu {
             if hasActions {
@@ -773,6 +782,116 @@ struct PromptBubble: View {
         .frame(maxWidth: 540, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
+    }
+}
+
+private struct AnsweredQuestionsList: View {
+    let answers: [AnsweredQuestion]
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(answers.enumerated()), id: \.offset) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.18))
+                        .frame(height: 0.5)
+                        .padding(.vertical, 10)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    heading(for: item)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !item.picked.isEmpty {
+                        AnswerPillFlow(spacing: 6) {
+                            ForEach(Array(item.picked.enumerated()), id: \.offset) { _, option in
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                    Text(option)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.leading, 8)
+                                .padding(.trailing, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.14),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                    if !item.typed.isEmpty {
+                        Text(item.typed)
+                            .font(.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if item.skipped && item.picked.isEmpty {
+                        Text(AnsweredQuestion.skippedText)
+                            .font(.subheadline.italic())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func heading(for item: AnsweredQuestion) -> Text {
+        if item.header.isEmpty {
+            return Text(item.question).foregroundStyle(.secondary)
+        }
+        let header = Text(item.header).fontWeight(.semibold).foregroundStyle(Color.accentColor)
+        let dot = Text(" · ").foregroundStyle(.tertiary)
+        let question = Text(item.question).foregroundStyle(.secondary)
+        return Text("\(header)\(dot)\(question)")
+    }
+}
+
+private struct AnswerPillFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0 && x + spacing + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            let originX = x == 0 ? 0 : x + spacing
+            x = originX + size.width
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x)
+        }
+        return CGSize(width: widest, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0 && x + spacing + size.width > bounds.width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            let originX = x == 0 ? 0 : x + spacing
+            view.place(
+                at: CGPoint(x: bounds.minX + originX, y: bounds.minY + y),
+                proposal: ProposedViewSize(size)
+            )
+            x = originX + size.width
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

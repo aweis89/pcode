@@ -72,7 +72,7 @@ struct AskedQuestionTests {
         let (draft, sent) = draft([store])
         draft.pick(1)
         await settle(draft)
-        #expect(sent.texts == ["Postgres"])
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ Postgres"])
         #expect(draft.phase == .sent)
         draft.pick(0)
         #expect(sent.texts.count == 1)
@@ -91,7 +91,7 @@ struct AskedQuestionTests {
         #expect(sent.texts.isEmpty)
         draft.advance()
         await settle(draft)
-        #expect(sent.texts == ["Which store? → SQLite\nWhich checks? → Lint, Types"])
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ SQLite\n\n[Checks] Which checks?\n→ ✓ Lint\n→ ✓ Types"])
     }
 
     @Test func goingBackToChangeAnAnswerDoesNotLoseTheOthers() async {
@@ -104,7 +104,7 @@ struct AskedQuestionTests {
         // The last open question: answering it sends them all.
         draft.pick(1)
         await settle(draft)
-        #expect(sent.texts == ["Which store? → Postgres\nWhich checks? → Lint"])
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ Postgres\n\n[Checks] Which checks?\n→ ✓ Lint"])
     }
 
     @Test func skippingLeavesItToTheAgent() async {
@@ -112,7 +112,7 @@ struct AskedQuestionTests {
         #expect(one.buttonTitle == "Skip")
         one.pressButton()
         await settle(one)
-        #expect(sentOne.texts == [QuestionDraft.skipped])
+        #expect(sentOne.texts == ["[Store] Which store?\n→ \(QuestionDraft.skipped)"])
 
         let (two, sentTwo) = draft([store, checks])
         #expect(two.handle(.skip))
@@ -123,7 +123,7 @@ struct AskedQuestionTests {
         #expect(!two.handle(.skip))
         two.pressButton()
         await settle(two)
-        #expect(sentTwo.texts == ["Which store? → \(QuestionDraft.skipped)\nWhich checks? → Tests"])
+        #expect(sentTwo.texts == ["[Store] Which store?\n→ \(QuestionDraft.skipped)\n\n[Checks] Which checks?\n→ ✓ Tests"])
     }
 
     @Test func aSkippedPartCanStillBeAnswered() async {
@@ -134,7 +134,7 @@ struct AskedQuestionTests {
         #expect(draft.step == 1)
         draft.skip()
         await settle(draft)
-        #expect(sent.texts == ["Which store? → SQLite\nWhich checks? → \(QuestionDraft.skipped)"])
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ SQLite\n\n[Checks] Which checks?\n→ \(QuestionDraft.skipped)"])
     }
 
     @Test func typedWordsReplaceAPickButAddToAPickAny() {
@@ -149,7 +149,7 @@ struct AskedQuestionTests {
         let (many, _) = draft([checks])
         many.pick(0)
         many.type(" Docs ")
-        #expect(many.text == "Lint, Docs")
+        #expect(many.text == "[Checks] Which checks?\n→ ✓ Lint\n→ Docs")
     }
 
     @Test func aFailedSendKeepsTheAnswerAndCanBeRetried() async {
@@ -162,7 +162,7 @@ struct AskedQuestionTests {
         #expect(draft.buttonTitle == "Try Again")
         draft.pressButton()
         await settle(draft)
-        #expect(sent.texts == ["Neither", "Neither"])
+        #expect(sent.texts == ["[Store] Which store?\n→ Neither", "[Store] Which store?\n→ Neither"])
     }
 
     @Test func keysPickMoveAndSend() async {
@@ -180,7 +180,7 @@ struct AskedQuestionTests {
         #expect(draft.step == 0)
         #expect(draft.handle(.enter))
         await settle(draft)
-        #expect(sent.texts == ["Which store? → Postgres\nWhich checks? → Tests"])
+        #expect(sent.texts == ["[Store] Which store?\n→ ✓ Postgres\n\n[Checks] Which checks?\n→ ✓ Tests"])
     }
 
     // MARK: The floating panel
@@ -450,7 +450,7 @@ struct AskedQuestionTests {
         #expect(watcher.draft(for: asked) === draft)
         draft.pick(0)
         await settle(draft)
-        #expect(replies == ["a: SQLite"])
+        #expect(replies == ["a: [Store] Which store?\n→ ✓ SQLite"])
         #expect(watcher.resolvedIDs == ["a"])
         // It says "Sent" for a moment rather than vanishing under the click.
         #expect(watcher.panelQuestions.map(\.id) == ["a"])

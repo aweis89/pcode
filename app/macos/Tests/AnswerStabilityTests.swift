@@ -3086,4 +3086,44 @@ extension TranscriptTests {
         #expect(promptRow.frame.height == initialPromptHeight)
         #expect(doc.layoutEngine.entries[answerIndex].yOffset == initialAnswerY)
     }
+
+    /// Answered-question prompt rows render with `PromptAnswerStack`, keep stable height
+    /// across hover/re-layout so prose below never shifts, and reset cleanly on reuse.
+    @Test @MainActor func answeredQuestionPromptRowStaysStableAndResetsOnReuse() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.promptStyle = .rightPill
+        doc.menus.onEditTurn = { _, _ in }
+
+        let prompt = AnsweredQuestion.format([
+            AnsweredQuestion(header: "Store", question: "Which store should the cache use?", picked: ["SQLite"]),
+            AnsweredQuestion(header: "Checks", question: "Which checks should run?", picked: ["Lint", "Types"]),
+            AnsweredQuestion(header: "Rollout", question: "Roll it out now?", skipped: true),
+        ])
+        doc.reloadHistory {
+            doc.beginStreamingTurn(prompt: prompt, isSide: false, turnID: "t1", forcePin: false, reveal: false)
+            doc.beginStreamingMessage(id: "m1")
+            doc.appendStreamingDelta("Using SQLite with lint and type checks.", reveal: false)
+            doc.finishStreamingTurn(status: .complete, reveal: false)
+        }
+        scrollView.layoutSubtreeIfNeeded()
+
+        let promptRow = try #require(doc.subviews.compactMap { $0 as? PromptRowView }.first)
+        let answerIndex = try #require(doc.items.firstIndex { $0.kind == .prose })
+        #expect(!promptRow.answerStack.isHidden)
+        #expect(promptRow.textView.isHidden)
+        #expect(promptRow.answerStack.pairViews.prefix(3).count == 3)
+        #expect(promptRow.answerStack.pairViews[1].pillViews.prefix(2).count == 2)
+
+        let initialHeight = promptRow.frame.height
+        let initialAnswerY = doc.layoutEngine.entries[answerIndex].yOffset
+        promptRow.setHovered(true)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(promptRow.frame.height == initialHeight)
+        #expect(doc.layoutEngine.entries[answerIndex].yOffset == initialAnswerY)
+
+        // Reusing the row for a normal prompt clears the answer stack completely.
+        promptRow.resetForTranscriptReuse()
+        #expect(promptRow.answerStack.isHidden)
+    }
 }

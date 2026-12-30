@@ -429,7 +429,21 @@ final class NotificationWatcher: ObservableObject {
         native.onReply = { [weak self] event, answer in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !(await self.reply(event, answer: answer)) { self.open(event) }
+                let formatted: String
+                if event.kind == "question", event.asks.count == 1, let asked = event.asks.first {
+                    let isPicked = asked.options.contains { $0.label == answer }
+                    formatted = AnsweredQuestion.format([
+                        AnsweredQuestion(
+                            header: asked.header,
+                            question: asked.question,
+                            picked: isPicked ? [answer] : [],
+                            typed: isPicked ? "" : answer
+                        )
+                    ])
+                } else {
+                    formatted = answer
+                }
+                if !(await self.reply(event, answer: formatted)) { self.open(event) }
             }
         }
         native.isForeground = { [weak self] in self?.isForeground() ?? true }

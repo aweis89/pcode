@@ -5257,6 +5257,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let splitQuotes = (event == nil && !TranscriptItem.usesMarkdown(forSource: item.promptSource))
                 ? QuotedPrompt.split(of: text)?.quotes ?? []
                 : []
+            let answeredQuestions = (event == nil && !TranscriptItem.usesMarkdown(forSource: item.promptSource) && splitQuotes.isEmpty)
+                ? (AnsweredQuestion.parse(text) ?? [])
+                : []
             let attr = cachedPromptAttributedString(
                 for: item.id,
                 label: label,
@@ -5278,6 +5281,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 promptLabel: splitQuotes.isEmpty ? "" : label,
                 quotes: splitQuotes,
                 expandedQuotes: folding.expandedQuotes(for: item.id),
+                answers: answeredQuestions,
                 typography: typography,
                 images: item.promptSource.isEmpty ? PromptImages.files(in: text) : [],
                 lines: item.promptSource.isEmpty ? SentLines.shown(in: text, row: item.id) : [],

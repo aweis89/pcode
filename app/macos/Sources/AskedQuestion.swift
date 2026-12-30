@@ -81,7 +81,7 @@ final class QuestionDraft: ObservableObject {
 
     enum Key: Equatable { case digit(Int), up, down, left, right, enter, skip }
 
-    static let skipped = "No preference, use your judgment"
+    static let skipped = AnsweredQuestion.skippedText
 
     let questions: [AskedQuestion]
     @Published private(set) var step = 0
@@ -191,15 +191,20 @@ final class QuestionDraft: ObservableObject {
         return true
     }
 
-    /// What the agent reads: the bare answer to one question, or each question with its own.
+    /// What the agent reads and what the transcript styles: each question with its header,
+    /// picked option(s), typed prose, or skipped note.
     var text: String {
-        let written = zip(questions, answers).map { question, answer in
-            if answer.skipped { return Self.skipped }
+        let entries = zip(questions, answers).map { question, answer in
             let picks = answer.picked.sorted().map { question.options[$0].label }
-            return (picks + (answer.trimmed.isEmpty ? [] : [answer.trimmed])).joined(separator: ", ")
+            return AnsweredQuestion(
+                header: question.header,
+                question: question.question,
+                picked: answer.skipped ? [] : picks,
+                typed: answer.skipped ? "" : answer.trimmed,
+                skipped: answer.skipped
+            )
         }
-        guard questions.count > 1 else { return written.first ?? "" }
-        return zip(questions, written).map { "\($0.question) → \($1)" }.joined(separator: "\n")
+        return AnsweredQuestion.format(entries)
     }
 
     private func send() {
@@ -210,11 +215,60 @@ final class QuestionDraft: ObservableObject {
     }
 }
 
-/// The question, its answers as rows to click, and a field for anything else.
-struct QuestionForm: View {
+/// Compact step tabs for multi-question cards, shared between `SessionQuestionCard`'s header
+/// and `QuestionForm` in popovers/panels.
+struct QuestionStepTabs: View {
+    @ObservedObject var draft: QuestionDraft
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ChipFlowLayout {
+            ForEach(draft.questions.indices, id: \.self) { index in
+                let current = index == draft.step
+                let answered = !draft.answers[index].isEmpty
+                let skipped = draft.answers[index].skipped
+                Button { draft.show(index) } label: {
+                    HStack(spacing: 4) {
+                        if answered {
+                            Image(systemName: skipped ? "minus" : "checkmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                        }
+                        Text(verbatim: draft.title(of: index))
+                    }
+                    .font(.system(size: 11.5, weight: current ? .semibold : .medium))
+                    .foregroundStyle(
+                        current
+                            ? Color.accentColor
+                            : (answered && !skipped ? Color.accentColor.opacity(0.78) : Color.secondary)
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        current
+                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.13)
+                            : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(draft.questions[index].question)
+                .accessibilityLabel("Question \(index + 1): \(draft.questions[index].question)")
+                .accessibilityValue(skipped ? "Skipped" : answered ? "Answered" : "Not answered")
+                .accessibilityAddTraits(current ? .isSelected : [])
+            }
+        }
+    }
+}
+
+/// The question, its answers as a clean hairline-divided list, and a field for anything else.
+struct QuestionForm<FooterLeading: View>: View {
     @ObservedObject var draft: QuestionDraft
     /// Room the answers may take before they scroll.
     var maxAnswersHeight: CGFloat = 320
+    /// Whether to show the multi-question step tabs inside the form (`false` when the card's
+    /// header bar hosts them directly).
+    var showSteps = true
     /// Whether number keys pick an answer right now, which its numbers then show.
     var keysLive = false
     /// Each change puts the cursor in the text field.
@@ -222,27 +276,60 @@ struct QuestionForm: View {
     var typingChanged: (Bool) -> Void = { _ in }
     /// Return was pressed in the text field, which may be gone with its question a moment later.
     var submitted: () -> Void = {}
+    let footerLeading: FooterLeading
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var answersHeight: CGFloat = 1
 
+    init(
+        draft: QuestionDraft,
+        maxAnswersHeight: CGFloat = 320,
+        showSteps: Bool = true,
+        keysLive: Bool = false,
+        typeRequests: Int = 0,
+        typingChanged: @escaping (Bool) -> Void = { _ in },
+        submitted: @escaping () -> Void = {},
+        @ViewBuilder footerLeading: () -> FooterLeading
+    ) {
+        self.draft = draft
+        self.maxAnswersHeight = maxAnswersHeight
+        self.showSteps = showSteps
+        self.keysLive = keysLive
+        self.typeRequests = typeRequests
+        self.typingChanged = typingChanged
+        self.submitted = submitted
+        self.footerLeading = footerLeading()
+    }
+
+    private var groupShape: RoundedRectangle { RoundedRectangle(cornerRadius: 12, style: .continuous) }
+    private var hairline: Color { Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.13) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if draft.questions.count > 1 { steps }
+        VStack(alignment: .leading, spacing: 11) {
+            if showSteps && draft.questions.count > 1 {
+                QuestionStepTabs(draft: draft)
+            }
             VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: draft.current.question)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                     if draft.current.multiSelect {
-                        Text("Pick any that apply").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text("Pick any that apply")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 ScrollView {
-                    VStack(spacing: 5) {
+                    VStack(spacing: 0) {
                         ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
+                            if index > 0 {
+                                Rectangle().fill(hairline).frame(height: 1)
+                            }
                             QuestionOptionRow(
                                 number: index + 1, option: option, multiSelect: draft.current.multiSelect,
                                 picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
@@ -250,10 +337,24 @@ struct QuestionForm: View {
                             ) {
                                 if !Self.isSecondClick { draft.pick(index) }
                             }
-                                .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+                            .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+                        }
+                        if !draft.current.options.isEmpty {
+                            Rectangle().fill(hairline).frame(height: 1)
                         }
                         ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
                     }
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.035 : 0.025),
+                        in: groupShape
+                    )
+                    .clipShape(groupShape)
+                    .overlay(
+                        groupShape.strokeBorder(
+                            Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.16),
+                            lineWidth: 1
+                        )
+                    )
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -277,45 +378,19 @@ struct QuestionForm: View {
         return event.clickCount > 1
     }
 
-    private var steps: some View {
-        ChipFlowLayout {
-            ForEach(draft.questions.indices, id: \.self) { index in
-                let current = index == draft.step
-                let answered = !draft.answers[index].isEmpty
-                let skipped = draft.answers[index].skipped
-                Button { draft.show(index) } label: {
-                    HStack(spacing: 4) {
-                        if answered { Image(systemName: skipped ? "minus" : "checkmark").font(.system(size: 8.5, weight: .bold)) }
-                        Text(verbatim: draft.title(of: index))
-                    }
-                    .font(.system(size: 11, weight: current ? .semibold : .medium))
-                    .foregroundStyle(current ? Color.accentColor : .secondary)
-                    .padding(.horizontal, 9).padding(.vertical, 3.5)
-                    .background(
-                        current ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.06), in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(draft.questions[index].question)
-                .accessibilityLabel("Question \(index + 1): \(draft.questions[index].question)")
-                .accessibilityValue(skipped ? "Skipped" : answered ? "Answered" : "Not answered")
-                .accessibilityAddTraits(current ? .isSelected : [])
-            }
-        }
-    }
-
     private var ownAnswer: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        let active = typing || !draft.answer.trimmed.isEmpty
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "pencil")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(active ? Color.accentColor : .secondary)
                 .frame(width: 20)
                 .accessibilityHidden(true)
             TextField(
                 draft.current.options.isEmpty ? "Type your answer…" : "Something else…",
                 text: Binding(get: { draft.answer.typed }, set: { draft.type($0) }), axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(.system(size: 13.5))
                 .lineLimit(1...5)
                 .focused($typing)
                 .onChange(of: typing) { _, typing in typingChanged(typing) }
@@ -328,28 +403,27 @@ struct QuestionForm: View {
                 }
                 .accessibilityLabel("Your own answer")
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(
-                    draft.answer.trimmed.isEmpty ? Color.primary.opacity(0.08) : Color.accentColor.opacity(0.55)))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(active ? Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.06) : .clear)
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             switch draft.phase {
             // A pick says so in its own row, where the click was.
-            case .sent where !draft.answer.picked.isEmpty: EmptyView()
+            case .sent where !draft.answer.picked.isEmpty:
+                footerLeading
             case .sent:
                 Label("Sent", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.pcodeSuccess)
             case .failed:
                 Text("Couldn’t send. Try again, or open the session.")
                     .font(.system(size: 11.5)).foregroundStyle(.pcodeError)
-            case .sending, .answering: EmptyView()
+            case .sending, .answering:
+                footerLeading
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             if draft.phase == .sending { ProgressView().controlSize(.small) }
             if !draft.isBusy {
                 let press = { if !Self.isSecondClick { draft.pressButton() } }
@@ -358,9 +432,11 @@ struct QuestionForm: View {
                     Button(action: press) {
                         HStack(spacing: 5) {
                             if keysLive { QuickKeycap(key: "s", size: .small) }
-                            Text(draft.buttonTitle).font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(draft.buttonTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 4).contentShape(Rectangle())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Let the agent decide")
@@ -374,17 +450,41 @@ struct QuestionForm: View {
     }
 }
 
+extension QuestionForm where FooterLeading == EmptyView {
+    init(
+        draft: QuestionDraft,
+        maxAnswersHeight: CGFloat = 320,
+        showSteps: Bool = true,
+        keysLive: Bool = false,
+        typeRequests: Int = 0,
+        typingChanged: @escaping (Bool) -> Void = { _ in },
+        submitted: @escaping () -> Void = {}
+    ) {
+        self.init(
+            draft: draft,
+            maxAnswersHeight: maxAnswersHeight,
+            showSteps: showSteps,
+            keysLive: keysLive,
+            typeRequests: typeRequests,
+            typingChanged: typingChanged,
+            submitted: submitted
+        ) {
+            EmptyView()
+        }
+    }
+}
+
 /// Prominent even in a window that isn't active, as the floating panel usually isn't;
 /// `.borderedProminent` goes grey there.
 private struct QuestionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(Color.pcodeOnAccent)
-            .padding(.horizontal, 12).padding(.vertical, 5)
+            .padding(.horizontal, 13).padding(.vertical, 5.5)
             .background(
                 Color.accentColor,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Rectangle())
     }
@@ -400,45 +500,59 @@ private struct QuestionOptionRow: View {
     let keyLive: Bool
     let action: () -> Void
     @State private var hovering = false
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 10) {
-                badge
-                VStack(alignment: .leading, spacing: 2) {
+                indicator
+                VStack(alignment: .leading, spacing: 2.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(verbatim: option.label)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13.5, weight: picked ? .semibold : .medium))
+                            .foregroundStyle(picked ? Color.accentColor : Color.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         if option.recommended {
                             Text("Recommended")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                .background(Color.accentColor.opacity(0.13), in: Capsule())
+                                .padding(.horizontal, 6.5).padding(.vertical, 2)
+                                .background(
+                                    Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
                                 .fixedSize()
                         }
                     }
                     if !option.detail.isEmpty {
                         Text(verbatim: option.detail)
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(1.5)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .multilineTextAlignment(.leading)
-                .padding(.top, 1.5)
+                .padding(.top, 1)
                 Spacer(minLength: 0)
                 if sent && picked {
-                    Text("Sent").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.pcodeSuccess)
+                    Label("Sent", systemImage: "checkmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.pcodeSuccess)
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(fill, in: shape)
-            .overlay(shape.strokeBorder(stroke))
-            .contentShape(shape)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(fill)
+            .overlay(alignment: .leading) {
+                if highlighted && !picked {
+                    Rectangle()
+                        .fill(Color.accentColor)
+                        .frame(width: 2.5)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -449,31 +563,40 @@ private struct QuestionOptionRow: View {
     }
 
     private var fill: Color {
-        if picked { return Color.accentColor.opacity(0.14) }
-        return Color.primary.opacity(hovering || highlighted ? 0.085 : 0.035)
+        if picked { return Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10) }
+        if highlighted { return Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.065) }
+        if hovering { return Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035) }
+        return .clear
     }
 
-    private var stroke: Color {
-        picked || highlighted ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08)
-    }
-
-    private var badge: some View {
-        // Square for pick-any, round for pick-one, as checkboxes and radio buttons are.
-        let shape = RoundedRectangle(cornerRadius: multiSelect ? 5 : 10, style: .continuous)
+    private var indicator: some View {
+        let pillShape = RoundedRectangle(cornerRadius: multiSelect ? 5 : 6, style: .continuous)
         return Group {
-            if keyLive && !picked && number <= 9 {
+            if picked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16),
+                        in: pillShape
+                    )
+            } else if keyLive && number <= 9 {
                 QuickKeycap(key: "\(number)", size: .small, highlighted: true)
-            } else if picked {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(Color.pcodeOnAccent)
+                    .frame(width: 20, height: 20)
+            } else if multiSelect {
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(hovering || highlighted ? 0.7 : 0.4), lineWidth: 1.25)
+                    .frame(width: 15, height: 15)
+                    .frame(width: 20, height: 20)
             } else {
-                Text("\(number)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(.secondary)
+                Text("\(number)")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(hovering || highlighted ? Color.accentColor : Color.secondary.opacity(0.75))
+                    .frame(width: 20, height: 20)
             }
         }
-        .frame(width: 20, height: 20)
-        .background(
-            picked ? Color.accentColor : Color.primary.opacity(keyLive && number <= 9 ? 0 : 0.07), in: shape)
         .accessibilityHidden(true)
     }
 }

@@ -106,6 +106,17 @@ struct TranscriptHeightEstimator {
                     return sum + 1 + clamped
                 }
                 lines = max(1, min(28, typedLines + quoteLines))
+            } else if item.eventCard == nil, !TranscriptItem.usesMarkdown(forSource: item.promptSource),
+                      let answers = AnsweredQuestion.parse(text)
+            {
+                let pairLines = answers.reduce(0) { sum, entry in
+                    let qLines = max(1, entry.headingLine.utf8.count / 64 + 1)
+                    let pillLines = entry.picked.isEmpty ? 0 : max(1, (entry.picked.joined(separator: "   ").utf8.count) / 48 + 1)
+                    let typedLines = entry.typed.isEmpty ? (entry.skipped && entry.picked.isEmpty ? 1 : 0)
+                        : max(1, max(Self.utf8LineCount(of: entry.typed, cap: 24), entry.typed.utf8.count / 60 + 1))
+                    return sum + qLines + pillLines + typedLines + 1
+                }
+                lines = max(2, min(32, pairLines))
             } else {
                 let newlineLines = Self.utf8LineCount(of: text, cap: 28)
                 let wrappedLines = text.utf8.count / 68 + 1

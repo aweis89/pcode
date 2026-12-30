@@ -62,27 +62,40 @@ extension QuestionDraft.Key {
 
 // MARK: What a folded question shows, wherever it is
 
-/// The symbol, the short header as a tag, and the question, cut to one line.
+/// The accent dot, optional inline topic header, and the question cut to one line —
+/// matching the `Header · Question` line in answered bubbles.
 struct QuestionSummary: View {
     let event: SessionAttention
     var hidden = false
 
     var body: some View {
         let asked = event.asks.first
+        let questionText = hidden ? "Pcode has a question" : asked?.question ?? event.message
         HStack(spacing: 8) {
-            Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(event.tintColor).accessibilityHidden(true)
-            if !hidden, let header = asked?.header, !header.isEmpty {
-                Text(verbatim: header)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(event.tintColor)
-                    .padding(.horizontal, 7).padding(.vertical, 2.5)
-                    .background(event.tintColor.opacity(0.16), in: Capsule())
-                    .lineLimit(1).fixedSize()
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Group {
+                if !hidden, let header = asked?.header, !header.isEmpty {
+                    let topic = Text(verbatim: header)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.accentColor)
+                    let dot = Text(" · ")
+                        .foregroundStyle(Color.secondary.opacity(0.6))
+                    let question = Text(verbatim: questionText)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.primary)
+                    Text("\(topic)\(dot)\(question)")
+                } else {
+                    Text(verbatim: questionText)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.primary)
+                }
             }
-            Text(verbatim: hidden ? "Pcode has a question" : asked?.question ?? event.message)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1).truncationMode(.tail)
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.tail)
         }
     }
 }
@@ -159,6 +172,7 @@ struct SessionQuestionCard: View {
     @ObservedObject private var hotkeys = GlobalHotkeys.shared
     @ObservedObject private var shortcuts = QuestionShortcut.shared
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.colorScheme) private var colorScheme
     @State private var keys = QuestionKeyCatcher.Handle()
     @State private var held = false
     @State private var typing = false
@@ -167,22 +181,36 @@ struct SessionQuestionCard: View {
     private var shortcut: String? {
         shortcuts.sessionCard == event.id ? hotkeys.questionShortcut?.label : nil
     }
+    private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // The same height either way, so the mouse that folded it can unfold it.
-            header.frame(height: 38)
-            if !draft.folded { details.padding(.bottom, 12) }
+            header.frame(minHeight: 40)
+            if !draft.folded {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.13))
+                    .frame(height: 1)
+                    .padding(.bottom, 12)
+                details.padding(.bottom, 12)
+            }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .background(QuestionKeyCatcher(handle: keys, focused: $held, key: handle))
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            cardShape
                 .fill(surfaceColors.background)
-                .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
+                .overlay(cardShape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.045)))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 12, x: 0, y: 3))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(event.tintColor.opacity(draft.folded ? 0.6 : 0.35), lineWidth: 1))
+            cardShape
+                .strokeBorder(
+                    Color.accentColor.opacity(
+                        draft.folded
+                            ? (colorScheme == .dark ? 0.34 : 0.26)
+                            : (colorScheme == .dark ? 0.24 : 0.18)
+                    ),
+                    lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from the agent")
         .onChange(of: viewed, initial: true) { _, viewed in
@@ -206,25 +234,47 @@ struct SessionQuestionCard: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Button { draft.folded ? open() : fold() } label: {
-                HStack(spacing: 8) {
-                    if draft.folded {
+            if draft.folded {
+                Button { open() } label: {
+                    HStack(spacing: 8) {
                         QuestionSummary(event: event)
-                    } else {
-                        Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(event.tintColor).accessibilityHidden(true)
-                        Text(draft.questions.count > 1 ? "Questions" : "Question")
-                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        QuestionFoldMark(open: false, shortcut: shortcut)
                     }
-                    Spacer(minLength: 4)
-                    QuestionFoldMark(open: !draft.folded, shortcut: shortcut)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Open the question")
+                .accessibilityHint("Opens the answers")
+            } else {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    if draft.questions.count > 1 {
+                        QuestionStepTabs(draft: draft)
+                    } else {
+                        let topic = draft.current.header.isEmpty ? "Question" : draft.current.header
+                        Text(verbatim: topic)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.vertical, 6)
+                Button { fold() } label: {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 4)
+                        QuestionFoldMark(open: true, shortcut: shortcut)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Fold to one line and read on")
+                .accessibilityHint("Folds to one line")
             }
-            .buttonStyle(.plain)
-            .help(draft.folded ? "Open the question" : "Fold to one line and read on")
-            .accessibilityHint(draft.folded ? "Opens the answers" : "Folds to one line")
             Button {
                 if held || typing { composer.focus() }
                 dismiss()
@@ -246,10 +296,13 @@ struct SessionQuestionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             QuestionForm(
-                draft: draft, maxAnswersHeight: maxHeight, keysLive: held, typeRequests: keys.typeRequests,
-                typingChanged: { typing = $0 }, submitted: keys.focus)
-            QuestionKeyHints(
-                draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
+                draft: draft, maxAnswersHeight: maxHeight, showSteps: false,
+                keysLive: held, typeRequests: keys.typeRequests,
+                typingChanged: { typing = $0 }, submitted: keys.focus
+            ) {
+                QuestionKeyHints(
+                    draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
+            }
         }
         .onExitCommand(perform: fold)
     }

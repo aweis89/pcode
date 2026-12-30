@@ -446,10 +446,10 @@ struct QuestionPanelView: View {
                 details(event, hidden: hidden).padding(.bottom, 12).transition(.opacity)
             }
         }
-        .padding(.horizontal, 12)
-        .background { surface(tint: open ? 0.04 : 0.16) }
+        .padding(.horizontal, 14)
+        .background { surface(tint: open ? 0.04 : 0.10) }
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(open ? 0.45 : 0.8), lineWidth: 1.5))
+        .overlay(shape.strokeBorder(Color.accentColor.opacity(open ? 0.30 : 0.55), lineWidth: 1))
         .background { if !open { stackEdges } }
         .padding(.bottom, open ? 0 : CGFloat(edgeCount) * 5)
         .background { glow }
@@ -458,15 +458,15 @@ struct QuestionPanelView: View {
     }
 
     private func surface(tint: Double) -> some View {
-        shape.fill(.regularMaterial).overlay(shape.fill(Color.pcodeAttention.opacity(tint)))
+        shape.fill(.regularMaterial).overlay(shape.fill(Color.accentColor.opacity(tint)))
     }
 
     /// Lights up twice as a question comes in, which one line alone could let you miss.
     private var glow: some View {
         shape.fill(Color.black.opacity(0.001))
-            .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+            .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
             .overlay {
-                shape.stroke(Color.pcodeAttention, lineWidth: 5).blur(radius: 7)
+                shape.stroke(Color.accentColor, lineWidth: 5).blur(radius: 7)
                     .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : glows) { view, light in
                         view.opacity(light)
                     } keyframes: { _ in
@@ -485,8 +485,8 @@ struct QuestionPanelView: View {
         ZStack {
             ForEach((1...2).reversed(), id: \.self) { depth in
                 if depth <= edgeCount {
-                    surface(tint: 0.1)
-                        .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(0.6)))
+                    surface(tint: 0.07)
+                        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.38)))
                         .padding(.horizontal, CGFloat(depth) * 10)
                         .offset(y: CGFloat(depth) * 5)
                 }
@@ -540,8 +540,9 @@ struct QuestionPanelView: View {
     private func header(_ event: SessionAttention, hidden: Bool) -> some View {
         let source = source(event)
         return HStack(spacing: 8) {
-            Image(systemName: event.symbolName).font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(event.tintColor)
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             Text(verbatim: hidden ? "Pcode has a question" : source)
                 .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
@@ -615,8 +616,8 @@ struct QuestionPanelView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 34)
-                    .background { surface(tint: 0.08) }
-                    .overlay(shape.strokeBorder(Color.pcodeAttention.opacity(0.35)))
+                    .background { surface(tint: 0.06) }
+                    .overlay(shape.strokeBorder(Color.accentColor.opacity(0.28)))
                     .contentShape(shape)
                 }
                 .buttonStyle(.plain)
