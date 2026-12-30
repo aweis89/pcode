@@ -22,6 +22,7 @@ struct TidyUpSheet: View {
     let tidyUp: TidyUp
     let finish: (_ picked: Set<String>, _ automatically: Bool) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var picked: Set<String>
     @State private var automatically: Bool
 
@@ -87,7 +88,7 @@ struct TidyUpSheet: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.session.title).lineLimit(2)
                     if let hold = item.hold {
-                        Text(hold).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                        Text(hold).font(.caption).foregroundStyle(SessionGroupTint.needsText(for: scheme)).lineLimit(2)
                     } else {
                         Text("\(item.session.project) · \(item.session.updatedAt, format: .relative(presentation: .numeric))")
                             .font(.caption).foregroundStyle(.secondary)
