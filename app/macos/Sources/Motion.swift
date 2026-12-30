@@ -70,6 +70,11 @@ enum Motion {
     /// The same row dropping in below folded Read, once the row it replaces is gone.
     static let readArrivalDuration: TimeInterval = 0.22
     static let countPulseDuration: TimeInterval = 0.40
+    /// The title bar's file and attachment totals: lift and glow as one goes up, hold, let go.
+    static let outputGlowInDuration: TimeInterval = 0.24
+    static let outputGlowHold: TimeInterval = 0.32
+    static let outputGlowOutDuration: TimeInterval = 0.44
+    static let outputCountDuration: TimeInterval = 0.22
     /// Transcript tool-group fold/collapse and chevron rotation.
     static let foldDuration: CFTimeInterval = 0.20
     static let chevronDuration: CFTimeInterval = 0.18
@@ -191,6 +196,19 @@ enum Motion {
     /// turns around without a jolt when the pointer leaves or comes back mid-slide.
     static func sidebar(reduceMotion: Bool = false) -> Animation? {
         reduceMotion ? nil : .smooth(duration: scaled(sidebarDuration))
+    }
+
+    /// A total in the title bar lighting up as it rises, and going quiet again.
+    static func outputGlow(isLit: Bool, reduceMotion: Bool = false) -> Animation {
+        guard isLit else { return .smooth(duration: scaled(outputGlowOutDuration)) }
+        return reduceMotion
+            ? .linear(duration: scaled(microDuration))
+            : .spring(duration: scaled(outputGlowInDuration), bounce: 0.35)
+    }
+
+    /// The same total's digits rolling, and its pill making room for them.
+    static func outputCount(reduceMotion: Bool = false) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: scaled(outputCountDuration))
     }
 
     /// Modal overlays and centered cards (crisp launch, fast fade-away, zero bounce).

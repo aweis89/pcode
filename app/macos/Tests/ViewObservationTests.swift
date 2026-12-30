@@ -205,6 +205,40 @@ struct ViewObservationTests {
         #expect(try redraws(card, size: size) { store.merge(disk: [:], scanGeneration: store.generation) })
     }
 
+    /// Folding leaves only the editor's button, however often it is done, until the question
+    /// is settled. Where there is no editor to hold it, one line stays.
+    @Test func aFoldedQuestionIsAButtonInTheEditor() throws {
+        let workspace = try makeWorkspace()
+        let id = "folded-\(UUID().uuidString.lowercased())"
+        let pane = makePane(id, in: "/tmp/\(id)")
+        defer { pane.composer.stop() }
+        let store = workspace.resources.attention
+        let event = SessionAttention(
+            id: "q", sessionID: id, kind: "question", message: "Which one?", options: ["This", "That"])
+        store.merge(disk: [id: event], scanGeneration: store.generation)
+        let draft = store.notificationWatcher.draft(for: event)
+        func height(_ view: some View) -> CGFloat {
+            NSHostingView(rootView: view.frame(width: 500).fixedSize()).fittingSize.height
+        }
+        func card(foldsIntoEditor: Bool) -> CGFloat {
+            height(SessionQuestionHost(
+                workspace: workspace, pane: pane, maxHeight: 200, foldsIntoEditor: foldsIntoEditor))
+        }
+        func button() -> CGFloat { height(SessionQuestionButton(workspace: workspace, pane: pane, scale: 1)) }
+        for _ in 1...2 {
+            #expect(card(foldsIntoEditor: true) > 60)
+            #expect(button() == 0)
+            #expect(SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane))
+            #expect(card(foldsIntoEditor: true) == 0)
+            #expect(card(foldsIntoEditor: false) == 40)
+            #expect(button() > 0)
+            draft.open()
+        }
+        draft.folded = true
+        store.merge(disk: [:], scanGeneration: store.generation)
+        #expect(button() == 0)
+    }
+
     @Test func aReviewItemReachesAClosedSessionsStatus() throws {
         let workspace = try makeWorkspace()
         let id = "closed-\(UUID().uuidString.lowercased())"

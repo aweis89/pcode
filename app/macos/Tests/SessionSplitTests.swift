@@ -210,10 +210,10 @@ struct SessionSplitTests {
             let width: CGFloat
             let frames: Frames
             var body: some View {
-                let slot = SessionTitles.Slot(id: UUID(), paneID: UUID(), minX: 0, width: 510)
+                let slot = SessionTitles.Slot(id: UUID(), paneID: UUID(), minX: 0, width: 544)
                 SessionTitleLayout(
                     titles: .init(slots: [slot], hiddenCount: 0),
-                    span: .init(detailMinX: 0, detailWidth: 600, leading: 0, trailing: 510), minControlsWidth: 62
+                    span: .init(detailMinX: 0, detailWidth: 600, leading: 0, trailing: 544), minControlsWidth: 62
                 ) {
                     Color.clear.frame(idealWidth: title, maxWidth: .infinity)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.title = $0 }
@@ -243,7 +243,7 @@ struct SessionSplitTests {
                 window.layoutIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
-            #expect(frames.controls.width == expected && frames.controls.maxX == 510)
+            #expect(frames.controls.width == expected && frames.controls.maxX == 544)
             #expect(frames.title.maxX == frames.controls.minX - SessionTitles.controlsGap)
         }
     }
