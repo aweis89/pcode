@@ -95,6 +95,11 @@ struct SidebarRowPropsTests {
         #expect(Badge(blocked, activity: .idle)?.status == .blocked)
         let local = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
         #expect(Badge(local, activity: .failed) == nil)
+        #expect(Badge(local, activity: .idle)?.symbol == "shippingbox.fill")
+        var pr = WorkSnapshot(sessionID: "s", status: .done, reason: "", source: .pullRequest, prState: "OPEN")
+        #expect(Badge(pr, activity: .idle)?.symbol == GitHubSymbol.pullRequest)
+        pr.prState = "MERGED"
+        #expect(Badge(pr, activity: .idle)?.symbol == GitHubSymbol.merge)
         for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
             for status in [WorkSnapshot.Status.done, .unverified] {
                 let quiet = WorkSnapshot(sessionID: "s", status: status, reason: "", source: source)

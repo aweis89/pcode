@@ -78,6 +78,7 @@ struct SidebarRowProps: Equatable {
     /// Keep polling timestamps and sheet-only details out of row equality.
     struct ReviewBadge: Equatable {
         let status: WorkSnapshot.Status
+        let symbol: String
         let number: Int?
         let help: String
 
@@ -100,6 +101,16 @@ struct SidebarRowProps: Equatable {
             case .pullRequest: source = work.number > 0 ? "PR #\(work.number)" : "Pull request"
             }
             status = work.status
+            // Reserve the check for Mark Done. Delivery can mean a commit or an open PR.
+            switch status {
+            case .done where work.source == .pullRequest:
+                symbol = work.prState == "MERGED" ? GitHubSymbol.merge : GitHubSymbol.pullRequest
+            case .done: symbol = "shippingbox.fill"
+            case .blocked: symbol = "exclamationmark.octagon.fill"
+            case .waiting: symbol = "hourglass"
+            case .manual: symbol = "person.crop.circle.badge.questionmark"
+            case .review, .unverified: symbol = work.status.symbol
+            }
             number = work.source == .pullRequest && work.number > 0 ? work.number : nil
             let label = work.status == .blocked ? "Needs intervention" : work.status.label
             help = ["\(source) · \(label)", work.title, work.reason]
