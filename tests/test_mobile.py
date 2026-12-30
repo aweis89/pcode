@@ -1925,81 +1925,65 @@ def test_open_questions_are_listed_followed_and_dismissed(tmp_path, host_dir, mo
     asyncio.run(run())
 
 
-def test_quiet_sessions_that_may_need_the_user_are_held_back(tmp_path, host_dir, monkeypatch):
+def test_a_session_still_to_do_says_why_it_may_need_the_user(tmp_path, host_dir, monkeypatch):
     old = "2026-01-01T00:00:00+00:00"
-    names = ("plain", "asks", "unread", "open", "pinned", "new")
+    names = ("plain", "asks", "unread", "open", "unmerged", "pinned", "failed")
     saved = {
         name: saved_session(
             tmp_path,
             title=name,
             turns=1,
-            status="complete",
-            updated=now() if name == "new" else old,
+            status="failed" if name == "failed" else "complete",
+            updated=old,
         )
         for name in names
     }
     ids = {name: session.info.id for name, session in saved.items()}
     message = {"kind": "Message", "run_id": "a", "markdown": "Should I merge it?"}
     (saved["asks"].directory / "transcript.jsonl").write_text(json.dumps(message) + "\n")
-    (tmp_path / "app-unread.json").write_text(
-        json.dumps({"updated": time.time(), "sessions": [ids["unread"]]})
-    )
-    (tmp_path / "app-pinned.json").write_text(
-        json.dumps({"updated": time.time(), "sessions": [ids["pinned"]]})
-    )
+    (saved["unmerged"].directory / "changes.json").write_text("{}")
+    asked = []
 
-    def app_says(after_days: int, applied: float = 0.0) -> None:
-        shared = {"updated": 1, "after_days": after_days, "sessions": {}, "mobile_applied": applied}
-        shared["open_work"] = {ids["open"]: "Pull request is open"}
-        (tmp_path / "app-done.json").write_text(json.dumps(shared))
+    def ask_git(record: dict) -> str:
+        asked.append(record)
+        return "Not merged into master" if len(asked) == 1 else ""
+
+    monkeypatch.setattr(mobile_sessions, "unfinished", ask_git)
+    shared = {"updated": time.time()}
+    for name in ("unread", "pinned"):
+        (tmp_path / f"app-{name}.json").write_text(json.dumps(shared | {"sessions": [ids[name]]}))
+
+    def app_says(after_days: int) -> None:
+        done = shared | {"after_days": after_days, "sessions": {}}
+        done["open_work"] = {ids["open"]: "Pull request is open"}
+        (tmp_path / "app-done.json").write_text(json.dumps(done))
 
     index = mobile.SessionIndex()
 
     def rows() -> dict[str, dict]:
         return {row["title"]: row for row in index.rows()}
 
-    def done() -> set[str]:
-        return {name for name, row in rows().items() if row["done"]}
-
     app_says(0)
-    quiet = {name: row.get("held") for name, row in rows().items() if row.get("quiet")}
-    assert quiet == {
-        "plain": None, "asks": "Ended with a question", "unread": None,
-        "open": "Pull request is open",
+    assert {name: row["held"] for name, row in rows().items() if "held" in row} == {
+        "asks": "Ended with a question", "open": "Pull request is open",
+        "unmerged": "Not merged into master", "failed": "The last turn failed",
     }  # fmt: skip
-    assert done() == set() and index.auto_days == 0
-
-    # Turned on from a phone, only what surely needs nobody goes.
-    index.set_auto_done(True)
-    assert done() == {"plain"} and index.auto_days == mobile_sessions.QUIET_DAYS
-    assert rows()["plain"]["quiet"] is True  # Not by hand, so a draft on the phone keeps it.
+    # The rule in Settings for quiet sessions leaves the same ones.
+    app_says(3)
+    listed = rows()
+    assert {name for name, row in listed.items() if row["done"]} == {"plain", "failed"}
+    assert listed["plain"]["quiet"] is True  # Not by hand, so a draft on the phone keeps it.
     # Reading a reply starts the wait again, so it isn't gone at once.
     assert index.set_unread(ids["unread"], False)
-    assert done() == {"plain"} and "quiet" not in rows()["unread"]
+    assert rows()["unread"]["done"] is False
 
-    # Turned off, what had gone stays, also before the app has heard of it.
-    app_says(7, applied=time.time() + 1)
-    assert done() == {"plain"} and index.auto_days == 7
-    app_says(7)
-    index.set_auto_done(False)
-    assert done() == {"plain"} and index.auto_days == 0
-    # However many sessions are marked after it.
-    monkeypatch.setattr(mobile_sessions, "_PHONE_CHOICE_LIMIT", 2)
-    index.set_done({ids[name]: None for name in names}, False)
-    index.rows()
-    assert index.auto_days == 0
-
-
-def test_a_phone_turns_auto_done_on_for_every_device(tmp_path, host_dir):
-    async def run():
-        async with mobile.listen(0) as server:
-            async with phone_connected(server) as socket:
-                assert (await receive(socket, "auto_done"))["days"] == mobile_sessions.QUIET_DAYS
-                await socket.send(json.dumps({"type": "auto_done", "on": False, "tag": "a"}))
-                assert (await receive(socket, "auto_done"))["days"] == 0
-                assert (await receive(socket, "done"))["error"] == ""
-
-    asyncio.run(run())
+    # Git is asked again after a while, until the changes are in.
+    app_says(0)
+    assert len(asked) == 1
+    monkeypatch.setattr(mobile_sessions, "CHANGES_SECONDS", -1)
+    assert "held" not in rows()["unmerged"]
+    rows()
+    assert len(asked) == 2
 
 
 CLOSING_QUESTIONS = json.loads((Path(__file__).parent / "data/closing_questions.json").read_text())

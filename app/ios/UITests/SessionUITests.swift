@@ -262,26 +262,25 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(header.waitForExistence(timeout: 5))
     }
 
-    /// Needs a session in To Do that has been quiet for days, and another that is held back.
-    /// Leaves the first in Done, and auto-done on.
-    func testTidyingUp() {
+    /// Needs sessions in To Do that nothing waits on, and one that is held back. Leaves the first
+    /// in Done.
+    func testMarkingAllDoneLeavesWhatMayNeedTheUser() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
-        let tidy = app.buttons["tidy up"], finish = app.buttons["finish tidying"]
-        XCTAssertTrue(tidy.waitForExistence(timeout: 20))
-        attach("tidy up offered")
-        tidy.tap()
-        XCTAssertTrue(finish.waitForExistence(timeout: 5))
-        attach("tidy up sheet")
-        let automatic = app.switches["tidy automatically"]
-        if !automatic.isHittable { app.swipeUp() }
-        automatic.switches.firstMatch.tap()
-        attach("tidy up automatically")
-        finish.tap()
-        XCTAssertTrue(tidy.waitForNonExistence(timeout: 10))
-        attach("tidied up")
+        let header = app.buttons["group-todo"], finish = app.buttons["mark picked done"]
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        let before = header.label
         app.buttons["sidebar-more"].tap()
-        attach("auto done in the menu")
+        attach("menu")
+        app.buttons["Mark All Done"].tap()
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        attach("mark all done")
+        finish.tap()
+        XCTAssertTrue(finish.waitForNonExistence(timeout: 5))
+        // What was held back is still there.
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        wait(for: [expectation(for: NSPredicate(format: "label != %@", before), evaluatedWith: header)], timeout: 10)
+        attach("marked all done")
     }
 
     /// Needs a first session with an answer in it, and a long one to be worth much: focus

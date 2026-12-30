@@ -307,85 +307,53 @@ struct SidebarStoreTests {
         history.publish()
         #expect(rows.map(fixture.list.marksDoneWithAll) == [true, false, false])
         let facts = workspace.rowFacts
-        func asked(_ date: (SidebarRow) -> Date?) -> [String: Date?] {
-            Dictionary(uniqueKeysWithValues: rows.map { ($0.key, date($0)) })
+        func offer(responded: Date?) -> MarkAllDone {
+            .init(startsFresh: false, items: rows.map {
+                .init(id: $0.key, title: "", project: "", lastUsed: nil, response: responded, hold: nil)
+            })
         }
         // It replied after the question was put.
-        workspace.markAllDone(asked: asked { _ in .distantPast })
+        let all = Set(rows.map(\.key))
+        workspace.finish(offer(responded: .distantPast), picked: all)
         #expect(rows.map(fixture.list.doneAction) == [.markDone, .markDone, .markDone])
-        workspace.markAllDone(asked: asked(facts.responseDate))
+        workspace.finish(offer(responded: facts.responseDate(for: rows[0])), picked: all)
         #expect(rows.map(fixture.list.doneAction) == [.reopen, .markDone, .markDone])
         #expect(attention.event(for: ids[2]) != nil)
     }
 
-    @Test func choosingToDoOffersToStartFresh() async throws {
+    @Test func markAllDoneOffersWhatNothingWaitsOnAndSaysWhyOfTheRest() async throws {
         let fixture = try Fixture(mode: .status)
         defer { fixture.tearDown() }
-        let workspace = fixture.workspace
-        let window = fixture.mount()
-        window.orderBack(nil)
-        workspace.window = window
-        defer { window.close() }
-        workspace.chooseSidebarView(.todo)
-        #expect(fixture.list.groupMode == .todo && !fixture.list.rowsToMarkDone.isEmpty)
-        for _ in 0..<100 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(20)) }
-        let sheet = try #require(window.attachedSheet)
-        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-        for _ in 0..<100 where !fixture.list.rowsToMarkDone.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(fixture.list.rowsToMarkDone.isEmpty)
-        // With nothing left there is nothing to offer.
-        workspace.chooseSidebarView(.status)
-        workspace.chooseSidebarView(.todo)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(window.attachedSheet == nil)
-    }
-
-    @Test func tidyUpMarksWhatWasPickedAndTurnsAutoDoneOn() throws {
-        let fixture = try Fixture(mode: .todo)
-        defer { fixture.tearDown() }
-        let workspace = fixture.workspace, history = workspace.resources.sessionHistory
-        let quietDays = history.doneAfterDays
-        let ids = (0..<3).map { "tidy-\($0)-\(UUID().uuidString.lowercased())" }
+        let (workspace, list) = (fixture.workspace, fixture.list)
+        let history = workspace.resources.sessionHistory
+        let ids = (0..<3).map { "all-\($0)-\(UUID().uuidString.lowercased())" }
         defer {
-            history.doneAfterDays = quietDays
             for id in ids { workspace.resources.readState.forgetUnread(id) }
             history.forgetDone(Set(ids))
         }
-        history.doneAfterDays = 0
-        // Long unused: the sessions of the fixture's helper are.
-        history.allHistory.append(contentsOf: try ids.map {
-            try SessionSearchTests.info($0, name: "Quiet", workspace: fixture.one)
+        let saved = history.allHistory + (try ids.map {
+            try SessionSearchTests.info($0, name: "One", workspace: fixture.one)
         })
-        history.publish()
+        history.accept(.init(
+            listed: saved, archived: [], hosted: [], lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
+        for id in ids { history.setDone(false, sessionID: id) }
         workspace.resources.readState.markUnread(ids[1])
-        func offered() -> TidyUp { fixture.list.tidyUp(fixture.list.todoRows) }
-        let tidyUp = offered()
-        let items = Dictionary(uniqueKeysWithValues: tidyUp.items.map { ($0.id, $0.hold) })
+        fixture.panes[0].composer.quotes = [try #require(ComposerQuote(text: "some text", origin: .reply))]
+        history.publish()
+
+        // Coming to To Do by hand offers it.
+        workspace.chooseSidebarView(.todo)
+        for _ in 0..<250 where list.markingAllDone == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let offer = try #require(list.markingAllDone)
+        #expect(offer.startsFresh)
+        let holds = Dictionary(uniqueKeysWithValues: offer.items.map { ($0.id, $0.hold) })
         let keys = ids.map { Unread.key(sessionID: $0, paneID: nil) }
-        #expect(items[keys[0]] == .some(nil) && items[keys[1]] == "You haven't read the reply")
-        #expect(tidyUp.days == SessionDone.tidyDays)
+        #expect(holds[keys[0]] == .some(nil) && holds[keys[1]] == "You haven't read the reply")
+        #expect(offer.held.contains { $0.hold == "Has an unsent message" })
 
-        workspace.finish(tidyUp, picked: [keys[0]], automatically: false)
-        #expect(history.doneMarks[ids[0]]?.done == true && history.doneMarks[ids[2]]?.done != true)
-        #expect(!offered().items.map(\.id).contains(keys[0]))
-        // From now on by itself, except what is held back.
-        workspace.finish(offered(), picked: [], automatically: true)
-        #expect(history.doneAfterDays == SessionDone.tidyDays)
-        #expect(fixture.list.doneAction(for: .recent(try #require(history.historyByID[ids[2]]))) == .reopen)
-        #expect(fixture.list.doneAction(for: .recent(try #require(history.historyByID[ids[1]]))) == .markDone)
-    }
-
-    @Test func markAllDoneLeavesUnsentMessages() throws {
-        let fixture = try Fixture(mode: .todo)
-        defer { fixture.tearDown() }
-        let pane = fixture.panes[0]
-        let id = try #require(pane.sessionID)
-        let history = fixture.workspace.resources.sessionHistory
-        defer { history.forgetDone([id]) }
-        history.setDone(false, sessionID: id)
-        #expect(fixture.list.marksDoneWithAll(.pane(pane)))
-        pane.composer.quotes = [try #require(ComposerQuote(text: "some text", origin: .reply))]
-        #expect(!fixture.list.marksDoneWithAll(.pane(pane)))
+        workspace.finish(offer, picked: [keys[0]])
+        #expect(ids.map { history.doneMarks[$0]?.done } == [true, false, false])
+        #expect(!list.markAllDone().items.map(\.id).contains(keys[0]))
     }
 
     /// Unread is a state of its own: neither getting a reply read nor marking it unread moves

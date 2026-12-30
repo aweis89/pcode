@@ -26,7 +26,7 @@ final class DoneShare {
         let sessions: [String: Mark]
         /// Sessions whose work needs the user now.
         let needingAction: [String]
-        /// Why the change of a session isn't finished (`SidebarRowFacts.openWork`).
+        /// Why the work of a session isn't finished (`SidebarRowFacts.boardWork`).
         let openWork: [String: String]
         let mobileApplied: Double
 
@@ -46,9 +46,6 @@ final class DoneShare {
         let updated: Double
         let turns: Int
     }
-
-    /// A phone's choice about auto-done comes under this name, which no session has.
-    static let autoDone = "*"
 
     private static let appliedKey = "PCodeWorkspaceMobileDoneApplied"
 
@@ -149,14 +146,8 @@ extension Workspace {
     func shareWorkNeedingAction() {
         let history = resources.sessionHistory
         let facts = rowFacts
-        var open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.openWork(id).map { (id, $0) } })
-        // What was known before launch holds until its project has been checked.
-        for (id, reason) in history.openWork where reviewItems[id] == nil {
-            guard let project = history.historyByID[id]?.normalizedProjectPath ?? (history.hasLoaded ? nil : ""),
-                  workMonitor.policies[project] == nil else { continue }
-            open[id] = reason
-        }
-        history.openWork = open
+        let open = Dictionary(uniqueKeysWithValues: reviewItems.keys.compactMap { id in facts.boardWork(id).map { (id, $0) } })
+        history.boardWork = Set(open.keys)
         history.doneShare?.setWork(
             needingAction: Set(reviewItems.keys.filter(facts.workNeedsAction)), open: open,
             marks: history.doneMarks, afterDays: history.doneAfterDays)
@@ -173,10 +164,6 @@ extension Workspace {
         var decided: [String: Bool] = [:], needingAction: Set<String> = [], needsReload = false
         for choice in pending {
             let id = choice.session
-            if id == DoneShare.autoDone {
-                history.setAutoDone(choice.done)
-                continue
-            }
             let disk = SessionInfo.diskReadState(sessionID: id)
             let row = row(forSessionID: id)
             guard disk?.archived != true, disk != nil || row != nil else { continue }

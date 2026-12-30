@@ -60,8 +60,6 @@ enum SessionDone {
     /// others for longer than any of them.
     static let quietDayOptions = [0, 1, 3, 7, 14]
     static let defaultQuietDays = 0
-    /// How long Tidy Up waits, and auto-done once turned on without a number of days.
-    static let tidyDays = 3
 
     static func quietDays(_ saved: Int) -> Int {
         quietDayOptions.contains(saved) ? saved : defaultQuietDays

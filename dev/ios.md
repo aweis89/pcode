@@ -257,7 +257,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   when it opens a session; an older one gets the whole row each time.
 - **The list is the Mac's To Do** (`SidebarView`): Pinned, Needs You, To Do, Running, then Done,
   folded. Empty groups are omitted. A swipe or the checkmark in a session marks it done
-  (`finish`), which syncs like pins (auto-done too, under the name `*`): the server writes `mobile-done.json` for Pcode.app to take
+  (`finish`), which syncs like pins: the server writes `mobile-done.json` for Pcode.app to take
   in, and reads the app's marks from `app-done.json`. The server decides what is done
   (`_Done.has`, the same rules as `SessionDone.isDone`; the app also shares which work needs the user), so the phone needs none of them. The
   other view is Status, with Unread and Read, and is all there is with a pcode that doesn't say

@@ -54,14 +54,21 @@ def test_a_diff_outlives_the_merge_and_the_worktree(repo, saved, tree, look_agai
     found = changes.look()
     assert files(found) == {"two.py": ("added", 10, 0), "new.py": ("added", 1, 0)}
     assert (found["state"], found["base"]) == ("uncommitted", "main")
+
+    def unfinished() -> str:
+        return mobile_changes.unfinished(session_changes.load(saved.directory))
+
+    assert unfinished() == "Has uncommitted changes"
     assert diff(changes, "new.py") == ["@@ -0,0 +1 @@", "+x = 1"]
 
     git(tree.path, "add", "-A")
     git(tree.path, "commit", "-qm", "new")
     session_changes.record(saved.directory, tree.path)
     assert changes.look()["state"] == "unmerged"
+    assert unfinished() == "Not merged into main"
     git(repo, "merge", "-q", "--no-ff", "--no-edit", "feature")
     assert changes.look()["state"] == "merged"
+    assert unfinished() == ""  # The record is from before.
     session_changes.record(saved.directory, tree.path)
     git(repo, "worktree", "remove", "--force", str(tree.path))
     shown = diff(changes, "two.py")

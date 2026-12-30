@@ -1380,7 +1380,7 @@ final class Workspace: ObservableObject {
         shareUnreadOnceKnown()
         sharePinnedOnceLoaded()
         resources.sessionHistory.keepQuietDone()
-        resources.sessionHistory.findQuestions()
+        resources.sessionHistory.findHolds()
         shareDoneOnceLoaded()
         resources.sessionHistory.publish()
         syncWatchedTaskProjects()
@@ -3798,7 +3798,7 @@ final class Workspace: ObservableObject {
             doneMarks: history.doneMarks,
             doneAfterDays: history.doneAfterDays,
             asking: history.asking,
-            savedOpenWork: history.openWork,
+            unfinished: history.unfinished,
             dismissedWarnings: resources.readState.dismissedWarnings,
             savedForks: history.savedForks,
             starredIDs: history.starredSessionIDs)

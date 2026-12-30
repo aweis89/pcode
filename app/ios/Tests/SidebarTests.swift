@@ -120,30 +120,28 @@ struct SidebarTests {
         #expect(Gateway(machines: Machines(defaults: defaults), defaults: defaults).sidebarView == .status)
     }
 
-    @Test @MainActor func aQuietSessionSaysWhyItMayNeedTheUser() throws {
+    @Test @MainActor func aSessionSaysWhyItMayNeedTheUser() throws {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let gateway = Gateway(machines: Machines(defaults: defaults), defaults: defaults)
-        gateway.receive(.hello(version: Gateway.version, readSync: true, doneSync: true, tidy: true))
+        gateway.receive(.hello(version: Gateway.version, readSync: true, doneSync: true))
         func make(_ id: String, group: String = "read", held: String? = nil) -> Session {
             Session(
                 id: id, title: id, project: "p", model: "", state: "idle", unseen: group == "unread",
-                updated: 1, host: nil, group: group, mark: "1:complete", done: false, quiet: true, held: held)
+                updated: 1, host: nil, group: group, mark: "1:complete", done: false, held: held)
         }
         #expect(gateway.hold(make("plain")) == nil)
-        #expect(gateway.hold(make("open", held: "Pull request is open")) == "Pull request is open")
+        #expect(gateway.hold(make("open", held: "Not merged into main")) == "Not merged into main")
         #expect(gateway.hold(make("unread", group: "unread"))?.contains("read the reply") == true)
         gateway.drafts["draft"] = "Later"
         #expect(gateway.hold(make("draft")) == "Has an unsent message")
         // Done by going quiet, a session with a message waiting here stays. One marked by hand goes.
         var draft = make("draft")
-        draft.done = true
+        (draft.done, draft.quiet) = (true, true)
         #expect(gateway.group(of: draft) == .todo)
         draft.quiet = nil
         #expect(gateway.group(of: draft) == .done)
-        gateway.receive(.autoDone(days: 7))
-        #expect(gateway.autoDoneDays == 7)
     }
 
     @Test func foldingIsRememberedAndNeedsYouNeverFolds() {

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import Pcode
 
-/// Which quiet sessions Tidy Up and auto-done take, and which they hold back.
-struct TidyUpTests {
+/// What may still need the user, which Mark All Done leaves alone and going quiet doesn't put away.
+struct HeldSessionTests {
     private struct Case: Decodable {
         let text: String
         let asks: Bool
@@ -14,7 +14,7 @@ struct TidyUpTests {
     private func info(_ id: String, days: Double, turns: Int = 2) throws -> SessionInfo {
         let stamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-days * 86_400))
         return try JSONDecoder().decode(SessionInfo.self, from: Data(
-            #"{"id":"\#(id)","workspace":"/tmp/tidy","updated":"\#(stamp)","turns":\#(turns),"status":"complete"}"#.utf8))
+            #"{"id":"\#(id)","workspace":"/tmp/held","updated":"\#(stamp)","turns":\#(turns),"status":"complete"}"#.utf8))
     }
 
     /// The cases pcode's own version is held to.
@@ -51,11 +51,12 @@ struct TidyUpTests {
         func work(_ id: String, _ status: WorkSnapshot.Status, _ reason: String, pr: String? = nil) -> ReviewItem {
             var snapshot = WorkSnapshot(sessionID: id, status: status, reason: reason)
             snapshot.prState = pr
-            return ReviewItem(project: "/tmp/tidy", title: "", snapshot: snapshot, checkedAt: now)
+            return ReviewItem(project: "/tmp/held", title: "", snapshot: snapshot, checkedAt: now)
         }
         var facts = SidebarRowFacts(
             unseenIDs: ["unread"],
             reviewItems: [
+                "unsure": work("unsure", .unverified, "No commit could be attributed to this session"),
                 "waiting": work("waiting", .waiting, "Waiting for GitHub checks"),
                 "open": work("open", .done, "", pr: "OPEN"), "merged": work("merged", .done, "", pr: "MERGED"),
             ],
@@ -64,20 +65,20 @@ struct TidyUpTests {
         func isDone(_ id: String) throws -> Bool {
             facts.isDone(.recent(try info(id, days: 9)), activity: .idle, isPinned: false, now: now)
         }
-        #expect(try isDone("plain") && isDone("merged"))
+        #expect(try isDone("plain") && isDone("merged") && isDone("unsure"))
         for id in ["unread", "waiting", "open", "asks"] { #expect(try !isDone(id)) }
         // The user's own mark wins.
         #expect(try isDone("marked"))
         #expect(facts.hold(for: .recent(try info("waiting", days: 9))) == "Waiting for GitHub checks")
         #expect(facts.hold(for: .recent(try info("open", days: 9))) == "Pull request is open")
-        #expect(facts.openWork("open", now: now.addingTimeInterval(15 * 86_400)) == nil)
-        // Known from before launch, until it is checked again.
-        facts.savedOpenWork = ["plain": "Checks pending", "merged": "Pull request is open"]
+        #expect(facts.boardWork("open", now: now.addingTimeInterval(15 * 86_400)) == nil)
+        // The session's own changes, but for a squash merge that Git can't see.
+        facts.unfinished = ["plain": "Not merged into main", "merged": "Not merged into main"]
         #expect(try !isDone("plain") && isDone("merged"))
     }
 
     @Test @MainActor func readingAnOldReplyStartsTheWaitAgain() throws {
-        let scratch = ScratchDefaults("tidy-read")
+        let scratch = ScratchDefaults("held-read")
         defer { scratch.remove() }
         let store = HistoryStore(defaults: scratch.defaults)
         store.allHistory = [try info("old", days: 9), try info("new", days: 0.1), try info("done", days: 9)]
@@ -93,23 +94,71 @@ struct TidyUpTests {
         #expect(store.doneMarks["done"]?.done == true)
     }
 
-    @Test @MainActor func turningAutoDoneOffDoesNotTakeWhatWasHeld() throws {
-        let scratch = ScratchDefaults("tidy-off")
+    @Test @MainActor func findsQuestionsAndUnfinishedChangesInWhatIsToDo() async throws {
+        let scratch = ScratchDefaults("held-find")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("held-\(UUID().uuidString)")
+        defer {
+            scratch.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let repo = root.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        func git(_ arguments: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", repo.path, "-c", "user.name=t", "-c", "user.email=t@example.com"] + arguments
+            process.standardOutput = nil
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+        try git("init", "-q", "-b", "main")
+        try Data("a".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        try git("add", "a.txt")
+        try git("commit", "-qm", "a")
+        try Data("b".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        func save(_ id: String, _ file: String, _ text: String) throws {
+            let folder = root.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appendingPathComponent(file))
+        }
+        for id in ["asks", "done"] { try save(id, "transcript.jsonl", #"{"kind":"Message","markdown":"Shall I?"}"#) }
+        try save("changed", "changes.json", """
+            {"version":1,"root":"\(repo.path)","main":"\(repo.path)","base":"main","head":"","uncommitted":true,
+             "merged":false,"pushed":null,"unlanded":[],"commits":[],
+             "files":[{"path":"a.txt","names":[],"kind":"modified","added":1,"removed":1}]}
+            """)
+        let store = HistoryStore(defaults: scratch.defaults)
+        store.accept(.init(
+            listed: try ["asks", "done", "changed", "plain"].map { try info($0, days: 1) }, archived: [], hosted: [],
+            lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
+        store.setDone(true, sessionID: "done")
+        func find(fresh: Bool = false) async {
+            await withCheckedContinuation { done in store.findHolds(root: root, fresh: fresh) { done.resume() } }
+        }
+        await find()
+        #expect(store.asking == ["asks"])
+        #expect(store.unfinished == ["changed": "Has uncommitted changes"])
+        #expect(HistoryStore(defaults: scratch.defaults).unfinished == store.unfinished)
+        // Committed since: known once Git is asked again.
+        try git("commit", "-qam", "b")
+        await find()
+        #expect(store.unfinished.keys.contains("changed"))
+        await find(fresh: true)
+        #expect(store.unfinished.isEmpty)
+    }
+
+    @Test @MainActor func turningTheQuietRuleOffDoesNotTakeWhatWasHeld() throws {
+        let scratch = ScratchDefaults("held-off")
         defer { scratch.remove() }
         let store = HistoryStore(defaults: scratch.defaults)
         let saved = [try info("plain", days: 9), try info("open", days: 9)]
         store.accept(.init(
             listed: saved, archived: [], hosted: [], lockedRunning: [], stoppedEntries: [:], attention: [:], gone: []))
-        store.setAutoDone(true)
-        #expect(store.doneAfterDays == SessionDone.tidyDays && store.doneMarks.isEmpty)
-        store.openWork = ["open": "Pull request is open"]
-        store.setAutoDone(false)
-        #expect(store.doneAfterDays == 0 && Array(store.doneMarks.keys) == ["plain"])
-        #expect(HistoryStore(defaults: scratch.defaults).openWork == store.openWork)
-        // The days chosen in Settings come back with it.
-        store.doneAfterDays = 14
-        store.setAutoDone(false)
-        store.setAutoDone(true)
-        #expect(store.doneAfterDays == 14)
+        store.doneAfterDays = 3
+        #expect(store.doneMarks.isEmpty)
+        store.boardWork = ["open"]
+        store.doneAfterDays = 0
+        #expect(Array(store.doneMarks.keys) == ["plain"])
     }
 }

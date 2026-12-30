@@ -287,6 +287,20 @@ def _standing(tree: dict) -> tuple[str, str] | None:
         return None
 
 
+def unfinished(record: dict) -> str:
+    """Why the changes in a session's `changes.json` aren't finished, empty when they are merged
+    or there is no telling. Pcode.app has the same (`RecordedChanges.unfinished`)."""
+    trees = [record] if "root" in record else []
+    trees = [tree for tree in trees + (record.get("worktrees") or []) if tree.get("files")]
+    # The record often settles it without asking Git.
+    open_trees = [tree for tree in trees if tree["uncommitted"] or not tree["merged"]]
+    known = [each for each in map(_standing, open_trees) if each]
+    state, base = min(known, key=lambda each: _FURTHEST.index(each[0]), default=("", ""))
+    if state == UNCOMMITTED:
+        return "Has uncommitted changes"
+    return f"Not merged into {base}" if state == UNMERGED else ""
+
+
 def _by_checkout(paths: list[Path]) -> dict[Path, list[str]]:
     """Edited files by the checkout they are in, leaving out those in none."""
     tops: dict[Path, Path | None] = {}

@@ -22,15 +22,11 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "read_sync": true,                                 # and syncs read/unread with the Mac
      "pin_sync": true,                                  # and syncs pinned sessions with the Mac
      "done_sync": true,                                 # and which sessions are done
-     "tidy": true,                                      # and says which are "quiet" and why one
-                                                        # is "held", and takes "auto_done"
      "reports": true,                                   # and takes a "report"
      "questions": true,                                 # and pushes/dismisses `ask_user` questions
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
-    {"type": "auto_done", "days": int}                  # quiet sessions are done by themselves
-                                                        # after this long, 0 for never
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
     {"type": "rows", "session": id, "rows": [...],      # new rows, or changed ones by id
      "appended": {id: str}}                             # and what to add to the text of
@@ -91,7 +87,6 @@ From the app:
     {"type": "pin", "session": id, "pinned": bool, "tag": str}    # sync pin/unpin to the Mac
     {"type": "finish", "sessions": [{"session": id, "mark"?: str}], "done": bool, "tag": str}
                                                         # mark them done, or to do again
-    {"type": "auto_done", "on": bool, "tag": str}       # for every device, and the Mac
     {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
                                                         # sent as an "upload" without a name
     {"type": "dismiss_question", "session": id, "id": str, "tag": str}  # clear open `ask_user`
@@ -605,7 +600,6 @@ class _Connection:
         self._syncing: asyncio.Task | None = None
         self._sessions_lock = asyncio.Lock()
         self._sent_sessions: list[dict] | None = None
-        self._sent_auto_days: int | None = None
         self._models: list[dict] = []
         self._uploads = Uploads()
         # Files shown by the open session, which are all the phone may ask for.
@@ -638,7 +632,7 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
-            tidy=True, reports=True, questions=True, addresses=self._addresses,
+            reports=True, questions=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -684,14 +678,6 @@ class _Connection:
                     self._syncing = self._spawn(self._set_pinned(message, self._syncing))
                 elif message.get("type") == "finish":
                     self._syncing = self._spawn(self._set_done(message, self._syncing))
-                elif message.get("type") == "auto_done":
-                    on = message.get("on") is True
-                    self._syncing = self._spawn(
-                        self._apply(
-                            message, self._syncing, "done",
-                            lambda on=on: self._index.set_auto_done(on),
-                        )
-                    )  # fmt: skip
                 elif message.get("type") == "dismiss_question":
                     self._syncing = self._spawn(self._dismiss_question(message, self._syncing))
                 elif message.get("type") == "upload":
@@ -938,9 +924,6 @@ class _Connection:
     async def _push_sessions(self) -> None:
         async with self._sessions_lock:
             rows = await asyncio.to_thread(self._index.rows)
-            if self._index.auto_days != self._sent_auto_days:
-                self._sent_auto_days = self._index.auto_days
-                await self.send(type="auto_done", days=self._sent_auto_days)
             if rows != self._sent_sessions:
                 await self.send(type="sessions", sessions=rows)
                 self._sent_sessions = rows

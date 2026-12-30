@@ -209,6 +209,22 @@ extension GitDiffProvider {
         return files.filter { !unread.contains($0.key) }
     }
 
+    /// Why a session's changes aren't finished, or nil when they are merged or there is no telling.
+    /// `unfinished` in `src/pcode/mobile_changes.py` says the same for phones.
+    func unfinished(_ recorded: RecordedChanges) async -> String? {
+        var furthest: MergeState?
+        // The record often settles it without asking Git.
+        for worktree in recorded.worktrees where worktree.uncommitted || !worktree.merged {
+            guard let state = await mergeState(of: worktree) else { continue }
+            if state.distanceFromMerged > furthest?.distanceFromMerged ?? -1 { furthest = state }
+        }
+        switch furthest {
+        case .uncommitted: return "Has uncommitted changes"
+        case .unmerged(let base): return "Not merged into \(base)"
+        case .merged, nil: return nil
+        }
+    }
+
     /// Where the changes in all of these worktrees stand: the one furthest from merged.
     func mergeState(of recorded: RecordedChanges) async -> MergeState? {
         var states: [MergeState] = []
