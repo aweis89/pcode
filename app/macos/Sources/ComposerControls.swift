@@ -2,6 +2,38 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Visual mode of the current draft text for subtle composer border and badge cues.
+enum ComposerDraftMode: Equatable {
+    case normal
+    case shell
+    /// The first word names a command (or alias) the catalog knows.
+    case command
+    /// A `/` word still being typed that some command name starts with.
+    case partialCommand
+    /// A finished `/` word no command answers to (`/wrong`, `/wrong args`).
+    case unknownCommand
+
+    var isCommand: Bool { self == .command || self == .partialCommand || self == .unknownCommand }
+
+    /// Whether the strip above the editor carries a badge for it. A recognized command has
+    /// none, so typing one never opens the strip.
+    var showsBadge: Bool { self == .shell || self == .unknownCommand }
+
+    static func classify(_ raw: String, catalog: CommandCatalog) -> Self {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .normal }
+        if ComposerSession.isShellCommand(trimmed) { return .shell }
+        guard trimmed.hasPrefix("/"), !ComposerSession.isPathPrompt(trimmed, catalog: catalog),
+              let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init)
+        else { return .normal }
+        if catalog.recognizes(first) { return .command }
+        // Nothing typed after the word yet: it may still grow into a command name.
+        let stillTyping = trimmed == first && !(raw.last?.isWhitespace ?? false)
+        if stillTyping, catalog.hasCommand(startingWith: first) { return .partialCommand }
+        return catalog.knowsSessionCommands ? .unknownCommand : .partialCommand
+    }
+}
+
 /// Compact, fixed-width Vi mode badge (`INSERT` / `NORMAL` / `VISUAL` / `V-LINE`)
 /// shown in the live composer when Vi keybindings are enabled.
 struct ComposerViModeBadge: View {

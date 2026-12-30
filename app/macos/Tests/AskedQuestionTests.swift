@@ -456,4 +456,42 @@ struct AskedQuestionTests {
         #expect(watcher.panelQuestions.map(\.id) == ["a"])
         #expect(watcher.draft(for: asked).phase == .sent)
     }
+
+    @Test func expandedQuestionHidesComposerOnlyWhenEditorIsIdle() {
+        #expect(SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: false, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: true))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: false, viewingWorker: false, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: true, hasApproval: false,
+            questionExpanded: true, keepsEditor: false))
+        #expect(!SessionQuestionHost.hidesComposer(
+            interactive: true, viewingWorker: false, hasApproval: true,
+            questionExpanded: true, keepsEditor: false))
+    }
+
+    @Test @MainActor func popoverShortcutRevealsComposerHiddenByQuestion() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = ComposerSession(
+            directory: dir, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        var folded = false
+        session.revealComposerForPopover = {
+            folded = true
+            return true
+        }
+        session.openModelPicker()
+        #expect(folded)
+        #expect(session.pendingPopover == .model)
+        #expect(session.modelPopover == nil)
+    }
 }

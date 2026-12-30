@@ -167,6 +167,10 @@ struct SessionQuestionCard: View {
     let maxHeight: CGFloat
     let composer: ComposerSession
     let dismiss: () -> Void
+    /// True while this card is hiding the composer editor below it.
+    var hidesEditor = false
+    /// Reports `(event.id, isExpanded)` so rapid question replacements never race `onDisappear`.
+    var onExpandedChange: (String, Bool) -> Void = { _, _ in }
     @ObservedObject var draft: QuestionDraft
     @ObservedObject var watcher: NotificationWatcher
     @ObservedObject private var hotkeys = GlobalHotkeys.shared
@@ -222,15 +226,33 @@ struct SessionQuestionCard: View {
                 QuestionShortcut.shared.release(event.id)
             }
         }
+        .onChange(of: !draft.folded, initial: true) { _, expanded in
+            onExpandedChange(event.id, expanded)
+            if expanded, viewed, hidesEditor {
+                claimAbandonedKeyboard { keys.focus() }
+            }
+        }
+        .onChange(of: hidesEditor) { _, hidden in
+            if hidden, !draft.folded, viewed {
+                claimAbandonedKeyboard { keys.focus() }
+            }
+        }
         .onDisappear {
+            onExpandedChange(event.id, false)
             QuestionShortcut.shared.release(event.id)
             // Answered, or gone some other way: the next thing typed is a message.
-            whenNothingHasTheKeyboard(in: composer.textView?.window) { composer.focus() }
+            if held || typing {
+                composer.focus()
+            } else {
+                let window = keys.view?.window ?? composer.textView?.window
+                whenNothingHasTheKeyboard(in: window) { composer.focus() }
+            }
         }
         .onChange(of: draft.step) {
             // The field that was typed in went with its question.
             typing = false
-            whenNothingHasTheKeyboard(in: composer.textView?.window) { keys.focus() }
+            let window = keys.view?.window ?? composer.textView?.window
+            whenNothingHasTheKeyboard(in: window) { keys.focus() }
         }
     }
 
@@ -273,9 +295,9 @@ struct SessionQuestionCard: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Fold to one line and read on")
+                .help("Fold to one line to show the editor")
                 .accessibilityLabel("Fold to one line")
-                .accessibilityHint("Folds to one line")
+                .accessibilityHint("Folds to one line and shows the editor")
             }
             Button {
                 if held || typing { composer.focus() }
@@ -320,17 +342,29 @@ struct SessionQuestionCard: View {
     }
 
     private func fold() {
-        let hadKeyboard = held || typing
+        let hadKeyboard = held || typing || hidesEditor
         draft.folded = true
         typing = false
         if hadKeyboard { composer.focus() }
+    }
+
+    /// Take the keyboard after the hidden editor drops it, without stealing from another control.
+    private func claimAbandonedKeyboard(_ focus: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let window = keys.view?.window, window.isKeyWindow else { return }
+                if window.firstResponder === window || window.firstResponder === composer.textView {
+                    focus()
+                }
+            }
+        }
     }
 
     /// AppKit gives the keyboard to the window itself once the view that had it is gone.
     private func whenNothingHasTheKeyboard(in window: NSWindow?, _ focus: @escaping @MainActor () -> Void) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let window, window.firstResponder === window, composer.textView?.window === window { focus() }
+                if let window, window.firstResponder === window { focus() }
             }
         }
     }

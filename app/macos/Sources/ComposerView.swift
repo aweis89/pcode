@@ -2,38 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Visual mode of the current draft text for subtle composer border and badge cues.
-enum ComposerDraftMode: Equatable {
-    case normal
-    case shell
-    /// The first word names a command (or alias) the catalog knows.
-    case command
-    /// A `/` word still being typed that some command name starts with.
-    case partialCommand
-    /// A finished `/` word no command answers to (`/wrong`, `/wrong args`).
-    case unknownCommand
-
-    var isCommand: Bool { self == .command || self == .partialCommand || self == .unknownCommand }
-
-    /// Whether the strip above the editor carries a badge for it. A recognized command has
-    /// none, so typing one never opens the strip.
-    var showsBadge: Bool { self == .shell || self == .unknownCommand }
-
-    static func classify(_ raw: String, catalog: CommandCatalog) -> Self {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .normal }
-        if ComposerSession.isShellCommand(trimmed) { return .shell }
-        guard trimmed.hasPrefix("/"), !ComposerSession.isPathPrompt(trimmed, catalog: catalog),
-              let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init)
-        else { return .normal }
-        if catalog.recognizes(first) { return .command }
-        // Nothing typed after the word yet: it may still grow into a command name.
-        let stillTyping = trimmed == first && !(raw.last?.isWhitespace ?? false)
-        if stillTyping, catalog.hasCommand(startingWith: first) { return .partialCommand }
-        return catalog.knowsSessionCommands ? .unknownCommand : .partialCommand
-    }
-}
-
 /// A native-composer session pane: the transcript above, and below it an opaque composer
 /// tray with an elevated card, integrated toolbar (model, context, files, send mode,
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
@@ -95,6 +63,8 @@ struct NativeSessionPaneContent: View {
     @AppStorage(ModelPlacement.key) private var placement = ModelPlacement.aboveEditor
     /// True while `composerCard` is mounted so deferred composer-anchored popovers wait for their anchor.
     @State private var composerCardMounted = false
+    /// ID of the currently unfolded `SessionQuestionCard` in this pane, if any.
+    @State private var expandedQuestionID: String?
     /// The reading column follows the font, and the plan drawer lines up with that column.
     @ObservedObject private var typography = Typography.shared
     /// Recording replaces the input visually, without unmounting its text view.
@@ -270,10 +240,26 @@ struct NativeSessionPaneContent: View {
         !session.state.context.isEmpty ? session.state.context : pane.contextUsage
     }
 
+    private var keepsEditorForDraft: Bool {
+        hasDraft || session.promptEdit != nil || !session.quotes.isEmpty
+            || !session.draftImages.isEmpty || !session.draftLines.isEmpty
+            || dictation.isActive(for: session)
+    }
+
+    private var questionExpanded: Bool { expandedQuestionID != nil }
+
+    private var questionHidesComposer: Bool {
+        SessionQuestionHost.hidesComposer(
+            interactive: interactive, viewingWorker: agentUI.selectedAgentID != nil,
+            hasApproval: session.pendingApproval != nil,
+            questionExpanded: questionExpanded, keepsEditor: keepsEditorForDraft)
+    }
+
     /// The context meter rides the row above the editor when that row is shown;
     /// otherwise it stays in the card beside the send button.
     private var contextAboveEditor: Bool {
-        !overviewHidesComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+        !overviewHidesComposer && !questionHidesComposer
+            && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
     }
 
     private var draftProject: DraftProjectControls? {
@@ -312,11 +298,12 @@ struct NativeSessionPaneContent: View {
             // A pane made shorter caps the drawer lower than it has been.
             let drawerLimit = PlanDrawerLayout.listMaxHeight(transcriptHeight: transcriptHeight)
                 .map { $0 + PlanDrawerLayout.chromeHeight } ?? 0
-            let hideComposer = overviewHidesComposer
+            let hideComposer = overviewHidesComposer || questionHidesComposer
             let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
-                || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
+                || showsActivityStrip || (!hideComposer && draftProject != nil) || (!hideComposer && session.isConductor)
+                || (!hideComposer && !hasTitleControls)
                 || draftMode.showsBadge || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
-            let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
+            let noticeVerticalPadding: CGFloat = (overviewHidesComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
@@ -534,8 +521,8 @@ struct NativeSessionPaneContent: View {
                     }
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
                 }
-                .padding(.top, (!hideComposer || showsActivityStrip) ? 6 : 0)
-                .padding(.bottom, hideComposer ? (showsActivityStrip ? 6 : 0) : style.trayBottomPadding)
+                .padding(.top, (!overviewHidesComposer || showsActivityStrip) ? 6 : 0)
+                .padding(.bottom, overviewHidesComposer ? (showsActivityStrip ? 6 : 0) : style.trayBottomPadding)
                 .frame(maxWidth: .infinity)
                 .background(baseBackgroundColor)
                 .background {
@@ -620,7 +607,7 @@ struct NativeSessionPaneContent: View {
             .onChange(of: session.pendingPopover) { _, _ in
                 consumePendingPopover()
             }
-            .onChange(of: overviewHidesComposer) { _, hidden in
+            .onChange(of: overviewHidesComposer || questionHidesComposer) { _, hidden in
                 if hidden {
                     sandboxPopoverShown = false
                     contextPopoverShown = false
@@ -630,7 +617,20 @@ struct NativeSessionPaneContent: View {
                     consumePendingPopover()
                 }
             }
+            .onChange(of: keepsEditorForDraft) { _, keeps in
+                if keeps, questionExpanded {
+                    SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane)
+                }
+            }
+            .onChange(of: questionHidesComposer, initial: true) { _, hidden in
+                session.revealComposerForPopover = hidden ? { [weak workspace, weak pane] in
+                    guard let pane else { return false }
+                    SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane)
+                    return true
+                } : nil
+            }
             .onDisappear {
+                session.revealComposerForPopover = nil
                 session.uiPopoverOpenCount = 0
                 session.setViewer(viewerID, visible: nil)
             }
@@ -703,6 +703,10 @@ struct NativeSessionPaneContent: View {
         if hasTitleControls && pending.titleCard != nil { return }
         if overviewHidesComposer && pending != .mcp {
             pane.agentsStore.overview.setComposerVisibleWhileDocked(true)
+            return
+        }
+        if questionHidesComposer && pending != .mcp {
+            SessionQuestionHost.foldActiveQuestion(in: workspace, pane: pane)
             return
         }
         if pending != .mcp && !composerCardMounted { return }
@@ -1138,8 +1142,18 @@ struct NativeSessionPaneContent: View {
         } else if showsQuestion, let workspace {
             SessionQuestionHost(
                 workspace: workspace, pane: pane,
-                maxHeight: max(120, min(320, paneHeight * 0.4)),
-                verticalPadding: verticalPadding)
+                maxHeight: questionHidesComposer
+                    ? max(160, min(420, paneHeight * 0.48))
+                    : max(120, min(320, paneHeight * 0.4)),
+                verticalPadding: verticalPadding,
+                hidesEditor: questionHidesComposer,
+                onExpandedChange: { id, expanded in
+                    if expanded {
+                        expandedQuestionID = id
+                    } else if expandedQuestionID == id {
+                        expandedQuestionID = nil
+                    }
+                })
         }
         switch session.connection {
         case .needsTrust(let key, let code):

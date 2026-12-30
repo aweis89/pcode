@@ -576,19 +576,50 @@ private struct QuestionOptionRow: View {
     }
 }
 
-/// The question a session is waiting on, right above its composer: that is where the reader
-/// is when a turn ends, and typing a reply there answers it too.
+/// The question a session is waiting on, right above its composer (and replacing the editor
+/// while unfolded so the transcript and options have more room).
 struct SessionQuestionHost: View {
     @ObservedObject private var attentionStore: SessionAttentionStore
     @ObservedObject var pane: SessionPane
     let maxHeight: CGFloat
     let verticalPadding: CGFloat
+    let hidesEditor: Bool
+    let onExpandedChange: (String, Bool) -> Void
 
-    init(workspace: Workspace, pane: SessionPane, maxHeight: CGFloat, verticalPadding: CGFloat = 0) {
+    init(
+        workspace: Workspace,
+        pane: SessionPane,
+        maxHeight: CGFloat,
+        verticalPadding: CGFloat = 0,
+        hidesEditor: Bool = false,
+        onExpandedChange: @escaping (String, Bool) -> Void = { _, _ in }
+    ) {
         attentionStore = workspace.resources.attention
         self.pane = pane
         self.maxHeight = maxHeight
         self.verticalPadding = verticalPadding
+        self.hidesEditor = hidesEditor
+        self.onExpandedChange = onExpandedChange
+    }
+
+    /// Whether an expanded question should hide the composer editor to make room.
+    static func hidesComposer(
+        interactive: Bool,
+        viewingWorker: Bool,
+        hasApproval: Bool,
+        questionExpanded: Bool,
+        keepsEditor: Bool
+    ) -> Bool {
+        interactive && !viewingWorker && !hasApproval && questionExpanded && !keepsEditor
+    }
+
+    /// Fold any open question in `pane` so the composer editor comes back cleanly.
+    @MainActor
+    static func foldActiveQuestion(in workspace: Workspace?, pane: SessionPane) {
+        guard let workspace, let id = pane.sessionID,
+              let event = workspace.resources.attention.event(for: id),
+              event.kind == "question" else { return }
+        workspace.resources.attention.notificationWatcher.draft(for: event).folded = true
     }
 
     var body: some View {
@@ -597,6 +628,8 @@ struct SessionQuestionHost: View {
             SessionQuestionCard(
                 event: event, maxHeight: maxHeight, composer: pane.composer,
                 dismiss: { attentionStore.dismiss(event.sessionID) },
+                hidesEditor: hidesEditor,
+                onExpandedChange: onExpandedChange,
                 draft: watcher.draft(for: event), watcher: watcher)
                 .id(event.id).padding(.vertical, verticalPadding)
         }

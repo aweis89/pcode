@@ -2263,15 +2263,25 @@ final class ComposerSession: ObservableObject {
         }
     }
 
-    /// When the docked sub-agents tray has tucked the main composer away, reveal it first
-    /// and defer opening `popover` until `composerCard` mounts its anchor pill.
+    /// Reveals the composer when another overlay (such as an open question card) has tucked it away.
+    var revealComposerForPopover: (() -> Bool)?
+
+    /// When the docked sub-agents tray or an open question has tucked the main composer away,
+    /// reveal it first and defer opening `popover` until `composerCard` mounts its anchor pill.
     func revealComposerIfHiddenFor(_ popover: PendingPopover) -> Bool {
-        guard let overview = mountedOverview else { return false }
-        let hidden = MainActor.assumeIsolated { overview.hidesComposerWhenDocked }
-        guard hidden else { return false }
-        MainActor.assumeIsolated { overview.setComposerVisibleWhileDocked(true) }
-        pendingPopover = popover
-        return true
+        if let overview = mountedOverview {
+            let hidden = MainActor.assumeIsolated { overview.hidesComposerWhenDocked }
+            if hidden {
+                MainActor.assumeIsolated { overview.setComposerVisibleWhileDocked(true) }
+                pendingPopover = popover
+                return true
+            }
+        }
+        if revealComposerForPopover?() == true {
+            pendingPopover = popover
+            return true
+        }
+        return false
     }
 
     private func focusIfWanted() {
