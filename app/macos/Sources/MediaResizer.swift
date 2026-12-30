@@ -122,6 +122,9 @@ final class MediaResizer: NSView {
 
     // MARK: Dragging
 
+    /// Something else shows now, which the drag was not about.
+    func letGo() { drag = nil }
+
     override func mouseDown(with event: NSEvent) {
         guard let superview, let pull = pull(at: convert(event.locationInWindow, from: nil)) else { return }
         let point = superview.convert(event.locationInWindow, from: nil)

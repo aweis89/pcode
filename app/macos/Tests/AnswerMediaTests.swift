@@ -210,9 +210,11 @@ import WebKit
         #expect(row.subviews.filter { $0 is MarkdownImageButton }.count == 1)
     }
 
-    private static func key(_ characters: String, code: UInt16, in window: NSWindow) throws -> NSEvent {
+    private static func key(
+        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow
+    ) throws -> NSEvent {
         try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     }
 
@@ -367,9 +369,28 @@ import WebKit
         #expect(page.frame.width > 640 && page.pageZoom > 1.6)
         try await Task.sleep(for: .milliseconds(200))
         #expect(try await lines() == before)
+        // The size keys are this view's even when it can't grow, never the text's under it.
+        let shortcut = try Self.key("0", code: 29, modifiers: .command, in: window)
+        #expect(viewer.handles(shortcut) && page.pageZoom == 1)
+        viewer.close()
+        #expect(viewer.handles(shortcut))
     }
 
-    @Test func aPictureIsSizedByItsEdgesAndStillPans() async throws {
+    /// A phone's page, taller than the window: it scrolls, so it can still grow wider.
+    @Test func aPageTallerThanTheWindowStillGrows() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try write("phone.html", "<meta name=viewport content='width=390, height=1400'><p>Hello</p>")
+        let (viewer, window) = try await openViewer(file)
+        defer { viewer.close(); window.contentView = nil }
+        let page = try #require(viewer.shown.view as? WebPageView), opened = page.frame
+        #expect(opened.width == 390 && opened.height < 800)
+        // It has the keyboard, so a plain key is the page's.
+        #expect(!viewer.handles(try Self.key("+", code: 24, in: window)))
+        #expect(viewer.handles(try Self.key("+", code: 24, modifiers: .command, in: window)))
+        #expect(page.frame.width == 468 && page.frame.height == opened.height && page.pageZoom == 1.2)
+    }
+
+    @Test func aPictureIsSizedByItsEdges() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try png("wide.png", width: 600, height: 300)
         let (viewer, window) = try await openViewer(file)
@@ -379,6 +400,12 @@ import WebKit
         try drag(viewer, in: window, from: CGPoint(x: opened.maxX + 3, y: opened.midY), by: CGVector(dx: -opened.width / 4, dy: 0))
         #expect(abs(viewer.resizer.content.width - opened.width / 2) < 6)
         #expect(abs(viewer.resizer.content.midX - opened.midX) < 2)
+        // In a smaller window it is still half of whole, not cropped.
+        viewer.setFrameSize(CGSize(width: 700, height: 800))
+        viewer.layoutSubtreeIfNeeded()
+        #expect(viewer.resizer.content.width < 360 && viewer.resizer.content.width > 300)
+        viewer.setFrameSize(CGSize(width: 1200, height: 800))
+        viewer.layoutSubtreeIfNeeded()
         #expect(viewer.handles(try Self.key("0", code: 29, in: window)))
         #expect(abs(viewer.resizer.content.width - opened.width) < 1)
     }

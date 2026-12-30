@@ -113,7 +113,7 @@ Point at one for its buttons. Charts, drawings and [comparisons](#before-and-aft
 
 - **Expand in answer** grows it to the width of the text, and again to shrink it.
 - **Open large view** shows it over the dimmed conversation. Clicking a picture, a video or a document does the same. `←` and `→` go to the answer's other files (in a clip they step through its frames). `Esc`, or a click outside it, closes the view.
-- **Drag any edge or corner** in the large view to make what it shows bigger or smaller, or pinch or press `+` and `-`. `0` goes back to the size it opened at. The conversation behind it doesn't move, and a web page grows as a whole, so its lines break where they did. While you are typing in a page, hold `⌘` with those keys. Double-click a picture to zoom in on that spot.
+- **Drag any edge or corner** in the large view to make what it shows bigger or smaller, or press `+` and `-`. `0` goes back to the size it opened at. The conversation behind it doesn't move. A web page grows as a whole until it is as wide as the window, so its lines break where they did; pinch to zoom in further. Comparisons keep the size they open at. In a web page, hold `⌘` with those keys. Double-click a picture to zoom in on that spot.
 - A video's controls sit under the picture, never on it: play, the position, and where there is room, speed and sound. To play a video without leaving the text, press play there instead of clicking the picture. While it plays, click the picture or press `Space` to pause, and use `←` and `→` for single frames.
 - **More** has Copy, Share and Show in Finder. You can also drag it from the answer into another app.
 
@@ -144,7 +144,7 @@ When what changed is how something moves, ask for videos instead. Two clips play
 
 - Drag the position and both follow, so you always compare the same moment. If one clip is shorter, it waits on its last frame.
 - Click the gauge to slow both down to a quarter or a tenth of the speed.
-- Click the picture to pause, then use `←` and `→` to step through the frames.
+- Click the picture to open and play them large, or press play under it to play them in the answer. Click again to pause, then use `←` and `→` to step through the frames.
 
 They play without sound. **Open large view** is with the buttons over the picture. Right-click and choose **Add** to send both clips, with the moment you paused at, along with your next message.
 

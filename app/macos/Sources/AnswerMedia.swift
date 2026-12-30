@@ -55,6 +55,15 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         return "\(verb) \(file.lastPathComponent)"
     }
 
+    /// For VoiceOver, the way of playing it that a click isn't: in the answer, or large.
+    var otherAction: (name: String, perform: () -> Void)? {
+        guard kind.plays else { return nil }
+        if kind == .video, player == nil {
+            return ("Play \(file.lastPathComponent) in answer", { [weak self] in self?.play() })
+        }
+        return ("Open large view of \(file.lastPathComponent)", { [weak self] in self?.openLarge() })
+    }
+
     init(preview: MarkdownImage.Preview) {
         self.preview = preview
         kind = MarkdownImage.Kind(preview.file)

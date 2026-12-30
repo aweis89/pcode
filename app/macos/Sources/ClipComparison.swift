@@ -183,9 +183,9 @@ final class ClipComparisonView: NSView, FigureContent {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Compare \(spec.spoken)")
-        // Pressing it plays, and outside a transcript no row speaks for it.
-        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Open large view") { [weak self] in
-            self?.openLarge()
+        // Pressing it opens the large view, and outside a transcript no row speaks for it.
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Play in answer") { [weak self] in
+            self?.play()
             return self != nil
         }])
     }

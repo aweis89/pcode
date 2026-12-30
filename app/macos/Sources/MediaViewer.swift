@@ -130,7 +130,10 @@ final class MediaViewer: NSView {
         }
         askButton.isHidden = ask == nil
         for view in [header, previous, next] { addSubview(view) }
-        resizer.onBegin = { [weak self] in self?.shownScale ?? 1 }
+        resizer.onBegin = { [weak self] in
+            self?.stopAutoPlay()
+            return self?.shownScale ?? 1
+        }
         resizer.onResize = { [weak self] in self?.resize(to: $0) }
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
@@ -334,7 +337,12 @@ final class MediaViewer: NSView {
         switch kind {
         case .image, .vector:
             let zoom = ZoomView()
-            zoom.onMove = { [weak self] in self?.placeResizer() }
+            zoom.onMove = { [weak self] in
+                guard let self else { return }
+                placeResizer()
+                // The box being drawn stays on the picture.
+                if area != nil { needsLayout = true }
+            }
             show(zoom)
             loadPicture(into: zoom)
         case .video, .audio:
@@ -406,6 +414,7 @@ final class MediaViewer: NSView {
         view.layer?.cornerRadius = 8
         view.layer?.masksToBounds = true
         addSubview(view, positioned: .below, relativeTo: header)
+        resizer.letGo()
         // Under the controls, which come right after the picture.
         addSubview(resizer, positioned: .above, relativeTo: view)
         needsLayout = true
@@ -639,7 +648,7 @@ final class MediaViewer: NSView {
 
     /// Whether there is something to size: read, on its own, and not being trimmed or marked.
     private var canResize: Bool {
-        guard comparison == nil, trimmer == nil, area == nil else { return false }
+        guard comparison == nil, clips == nil, trimmer == nil, area == nil else { return false }
         switch stage {
         case is ZoomView: return picture != nil
         case is AVPlayerView: return naturalSize != nil
@@ -652,6 +661,8 @@ final class MediaViewer: NSView {
     private func resize(to wanted: CGFloat) {
         guard canResize else { return }
         if let zoom = stage as? ZoomView { return zoom.zoom(by: wanted / zoom.scale) }
+        // Fitted to its frame again after `+` or a pinch, or it wouldn't change with it.
+        (stage as? PDFView)?.autoScales = true
         scale = min(scales.upperBound, max(scales.lowerBound, wanted))
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -687,8 +698,7 @@ final class MediaViewer: NSView {
         header.spacing = availableForText < 180 ? compactSpacing : regularSpacing
     }
 
-    /// Where what is showing goes in `whole`; `isSized` false leaves out how big the reader made it.
-    private func stageFrame(in whole: CGRect, isSized: Bool = true) -> CGRect {
+    private func stageFrame(in whole: CGRect) -> CGRect {
         var size: CGSize
         var area = whole
         if bar != nil { area.size.height = max(1, area.height - controlsHeight - Self.controlsGap) }
@@ -707,15 +717,12 @@ final class MediaViewer: NSView {
                 height: min(page.namedSize?.height ?? area.height, area.height))
         default: size = CGSize(width: min(1000, area.width), height: area.height)
         }
-        if isSized {
-            // A document has more above and below, so it can grow with its height full.
-            let isDocument = !(stage is AVPlayerView || stage is WebPageView)
-            let most = min(area.width / size.width, isDocument ? .infinity : area.height / size.height)
-            scales = min(1, max(0.25, Self.leastWidth / size.width))...max(1, most)
-            size = CGSize(
-                width: min(area.width, (size.width * shownScale).rounded(.up)),
-                height: min(area.height, (size.height * shownScale).rounded(.up)))
-        }
+        // A page or document scrolls, so it can grow wider with its height full.
+        let most = min(area.width / size.width, stage is AVPlayerView ? area.height / size.height : .infinity)
+        scales = min(1, max(0.25, Self.leastWidth / size.width))...max(1, most)
+        size = CGSize(
+            width: min(area.width, (size.width * shownScale).rounded(.up)),
+            height: min(area.height, (size.height * shownScale).rounded(.up)))
         return CGRect(
             x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
             width: size.width, height: size.height)
@@ -744,7 +751,7 @@ final class MediaViewer: NSView {
         case .slider, .sideBySide, nil:
             let count = CGFloat(captions.count), gap: CGFloat = 24
             // Clips keep to the middle, and their headers with them.
-            let across = clips == nil ? area.width : min(area.width, max(240 * count, stageFrame(in: area, isSized: false).width))
+            let across = clips == nil ? area.width : min(area.width, max(240 * count, stageFrame(in: area).width))
             let width = max(1, (across - gap * (count - 1)) / count)
             let height = captioned.sides.map { ComparisonCaption.height($0, width: width) }.max() ?? 0
             for (index, caption) in captions.enumerated() {
@@ -787,7 +794,10 @@ final class MediaViewer: NSView {
     func handles(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // With ⌘ they work in a page too, and never on the text of the conversation under it.
-        if modifiers.subtracting(.shift) == .command, zoom(event.charactersIgnoringModifiers) { return true }
+        if FontSizeShortcut.match(event) != nil {
+            _ = zoom(event.charactersIgnoringModifiers)
+            return true
+        }
         // What is typed into a page is the page's, except the way out.
         if (stage as? WebPageView)?.isFocused == true, event.keyCode != 53 { return false }
         if modifiers.subtracting(.shift).isEmpty, zoom(event.charactersIgnoringModifiers) { return true }
@@ -871,7 +881,9 @@ final class MediaViewer: NSView {
             switch key {
             case "+", "=": resize(to: shownScale * 1.2)
             case "-": resize(to: shownScale / 1.2)
-            case "0": resize(to: 1)
+            case "0":
+                resize(to: 1)
+                (stage as? WebPageView)?.magnification = 1
             default: return false
             }
             return true
@@ -1159,199 +1171,6 @@ enum MediaTrim {
         } else {
             try files.moveItem(at: made, to: destination)
         }
-    }
-}
-
-/// A picture that fits its room until it is pinched, double-clicked or scrolled with ⌘ held.
-final class ZoomView: NSScrollView {
-    private let picture = PictureView()
-    /// A drag while the whole picture shows, with where in the window it began; the last event
-    /// is the button coming up.
-    var onFittedDrag: ((NSEvent, NSPoint) -> Void)?
-    private var fittedDragStart: NSPoint?
-    private var isDragging = false
-
-    var pictureView: NSView { documentView ?? picture }
-    var pictureBounds: CGRect { pictureView.bounds }
-    func add(_ text: PictureText) { picture.add(text) }
-
-    init() {
-        super.init(frame: .zero)
-        let clip = CenteringClipView()
-        clip.drawsBackground = false
-        contentView = clip
-        drawsBackground = false
-        documentView = picture
-        allowsMagnification = true
-        hasHorizontalScroller = true
-        hasVerticalScroller = true
-        scrollerStyle = .overlay
-        maxMagnification = 16
-        minMagnification = 0.01
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    fileprivate func show(_ image: CGImage, size: CGSize, frames: Data?, backing: NSColor?) {
-        picture.setFrameSize(size)
-        picture.show(image, frames: frames, backing: backing)
-        fit()
-    }
-
-    /// The document is a comparison: a drag moves its divider.
-    private var comparison: ComparisonCanvas?
-
-    /// `divides` when a drag moves the canvas's line, rather than panning.
-    func show(_ canvas: ComparisonCanvas, size: CGSize, divides: Bool) {
-        canvas.setFrameSize(size)
-        documentView = canvas
-        comparison = divides ? canvas : nil
-        fit()
-    }
-
-    /// The other pictures of a group, which zoom and pan with this one.
-    private final class WeakZoom { weak var value: ZoomView?; init(_ value: ZoomView) { self.value = value } }
-    private var partners: [WeakZoom] = []
-    private var isFollowing = false
-    /// The document moved or changed size on screen.
-    var onMove: () -> Void = {}
-
-    func pair(with other: ZoomView) {
-        Self.pairAll([self, other])
-    }
-
-    static func pairAll(_ zooms: [ZoomView]) {
-        for zoom in zooms {
-            zoom.partners = zooms.filter { $0 !== zoom }.map(WeakZoom.init)
-        }
-    }
-
-    override func reflectScrolledClipView(_ clip: NSClipView) {
-        super.reflectScrolledClipView(clip)
-        if clip === contentView { moved() }
-    }
-
-    private func moved() {
-        let clip = contentView
-        if !isFollowing {
-            for ref in partners {
-                guard let partner = ref.value, !partner.isFollowing else { continue }
-                partner.isFollowing = true
-                if partner.magnification != magnification { partner.magnification = magnification }
-                partner.contentView.scroll(to: clip.bounds.origin)
-                partner.reflectScrolledClipView(partner.contentView)
-                partner.isFollowing = false
-            }
-        }
-        onMove()
-    }
-
-    override var magnification: CGFloat {
-        didSet { comparison?.magnification = magnification }
-    }
-
-    /// How big it shows, where 1 is whole and as large as there is room for.
-    var scale: CGFloat { magnification / fitting }
-
-    /// The least it can be made: a quarter of whole, unless that is too small to see.
-    private var least: CGFloat { min(fitting, max(fitting / 4, 120 / max(1, pictureView.frame.width))) }
-
-    private var fitting: CGFloat {
-        let size = pictureView.frame.size
-        guard size.width > 0, bounds.width > 0, bounds.height > 0 else { return 1 }
-        return MarkdownImage.enlarged(size, in: bounds.size).width / size.width
-    }
-
-    /// Whether it still shows whole, so a resized window should refit it.
-    private var isFitted = true {
-        didSet {
-            guard isFitted != oldValue else { return }
-            for ref in partners { ref.value?.isFitted = isFitted }
-        }
-    }
-
-    func fit() {
-        magnification = fitting
-        isFitted = true
-    }
-
-    /// The magnification and the middle of what shows, when it isn't the whole picture.
-    var zoomedPlace: (magnification: CGFloat, center: CGPoint)? {
-        let shown = contentView.bounds
-        return isFitted ? nil : (magnification, CGPoint(x: shown.midX, y: shown.midY))
-    }
-
-    func show(_ place: (magnification: CGFloat, center: CGPoint)) {
-        magnification = place.magnification
-        isFitted = false
-        let size = contentView.bounds.size
-        contentView.scroll(to: contentView.constrainBoundsRect(CGRect(
-            x: place.center.x - size.width / 2, y: place.center.y - size.height / 2,
-            width: size.width, height: size.height)).origin)
-        reflectScrolledClipView(contentView)
-    }
-
-    func zoom(by factor: CGFloat, at point: CGPoint? = nil) {
-        let wanted = min(maxMagnification, max(least, magnification * factor))
-        let center = point ?? CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
-        setMagnification(wanted, centeredAt: center)
-        comparison?.magnification = wanted
-        isFitted = abs(wanted - fitting) < 0.001
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        if isFitted { fit() }
-    }
-
-    override func magnify(with event: NSEvent) {
-        super.magnify(with: event)
-        comparison?.magnification = magnification
-        isFitted = false
-        moved()
-        guard event.phase == .ended else { return }
-        // Close to whole means whole.
-        if abs(scale - 1) < 0.04 { fit() } else if magnification < least { zoom(by: least / magnification) }
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        guard event.modifierFlags.contains(.command) else { return super.scrollWheel(with: event) }
-        zoom(by: 1 + event.scrollingDeltaY / 100, at: pictureView.convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let point = pictureView.convert(event.locationInWindow, from: nil)
-        guard pictureBounds.contains(point) else { return superview?.mouseDown(with: event) ?? () }
-        // With all of it showing there is nothing to pan.
-        fittedDragStart = scale < 1.001 && event.clickCount == 1 ? event.locationInWindow : nil
-        guard event.clickCount == 2 else { return }
-        if isFitted { zoom(by: 2.5, at: point) } else { fit() }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        if let comparison {
-            let x = comparison.convert(event.locationInWindow, from: nil).x
-            comparison.split = x / max(1, comparison.bounds.width)
-            return
-        }
-        if let start = fittedDragStart, let onFittedDrag {
-            let moved = hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
-            guard isDragging || moved > 4 else { return }
-            isDragging = true
-            return onFittedDrag(event, start)
-        }
-        guard !isFitted else { return }
-        let origin = contentView.bounds.origin
-        contentView.scroll(to: contentView.constrainBoundsRect(CGRect(
-            x: origin.x - event.deltaX / magnification, y: origin.y - event.deltaY / magnification,
-            width: contentView.bounds.width, height: contentView.bounds.height)).origin)
-        reflectScrolledClipView(contentView)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if isDragging, let start = fittedDragStart { onFittedDrag?(event, start) }
-        isDragging = false
-        fittedDragStart = nil
     }
 }
 
