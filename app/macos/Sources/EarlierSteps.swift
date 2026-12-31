@@ -104,13 +104,15 @@ extension ToolGrouper.Projection {
                 }
                 guard count > 0 else { continue }
                 rows += items[copied..<firstFolded]
-                let title = closed && !thoughts.contains { held.contains(items[$0].id) }
+                // Keep the gap above a held step unchanged when the answer arrives.
+                let replacesWork = closed && !thoughts.contains { held.contains(items[$0].id) }
+                let title = replacesWork
                     ? (count == 1 ? "1 step" : "\(count) steps") : EarlierSteps.title(count: count)
                 rows.append(TranscriptItem(
                     id: id,
                     payload: .toolGroup(Self.foldPayload(
                         for: folded[...], isExpanded: isExpanded, section: WorkSection(title: title, openTitle: title))),
-                    spacingAfter: closed ? TurnWork.spacingAfter : 6))
+                    spacingAfter: replacesWork ? TurnWork.spacingAfter : 6))
                 rows += kept
                 if !isExpanded { for row in folded { foldByRowID[row.id] = id } }
                 copied = boundary

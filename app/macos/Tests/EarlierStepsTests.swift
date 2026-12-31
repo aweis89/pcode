@@ -124,7 +124,10 @@ import Testing
         let leading = project(rows, held: ["a"]).items.map(\.id)
         #expect(leading.prefix(3) == project(Array(rows.prefix(3))).items.map(\.id).prefix(3))
         #expect(leading.suffix(2) == ["earlier-steps-b", "c"])
-        let ids = project(rows, held: ["b"]).items.map(\.id)
+        let reading = project(rows, held: ["b"])
+        let answered = project(rows + [prose("reply")], held: ["b"])
+        #expect(reading.items[1].spacingAfter == answered.items[1].spacingAfter)
+        let ids = reading.items.map(\.id)
         #expect(ids.starts(with: ["p", "earlier-steps-a", "b"]))
         #expect(title(project(rows, held: ["b"])) == "1 earlier step")
     }
