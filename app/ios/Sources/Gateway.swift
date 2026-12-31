@@ -100,6 +100,8 @@ final class Gateway {
         var mark: String?
     }
     private static let copiesKept = 20
+    /// Whether `transcript` is one of them, until the Mac has sent it.
+    @ObservationIgnored private var isCopy = false
     /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
     private(set) var usageProfiles: [UsageProfile] = []
     /// The profile currently shown in Usage, or nil before the Mac has named any.
@@ -405,7 +407,6 @@ final class Gateway {
     }
 
     func open(_ session: String) {
-        var isCopy = false
         if transcript?.session != session {
             keepCopy()
             media.leave()
@@ -1041,7 +1042,8 @@ final class Gateway {
             return update(item.id) { $0.state = .failed(problem ?? "") }
         }
         var shown: Int?
-        if let transcript, transcript.isLoaded, key(transcript.session) == key(session) {
+        // A copy can lack some that say the same.
+        if let transcript, transcript.isLoaded, !isCopy, key(transcript.session) == key(session) {
             shown = transcript.count(of: message)
         }
         update(item.id) { item in
@@ -1698,6 +1700,7 @@ final class Gateway {
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }
                 isTranscriptCurrent = true
+                isCopy = false
                 // One started here is laid out already.
                 if transcript?.preview != nil { shown(session) }
             } else if case .ended(let session, _) = message, session == transcript?.session {

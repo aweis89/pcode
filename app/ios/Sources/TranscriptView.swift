@@ -361,7 +361,7 @@ struct TranscriptView: View {
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             guard isLoaded, !hasLanded else { return }
             laidOut = tail(of: items)
-            land(on: items)
+            land()
         }
         .onChange(of: isTailGone(from: items)) { _, isGone in
             // Another conversation took its place, or its rows have other names now.
@@ -579,7 +579,7 @@ struct TranscriptView: View {
 
     /// Where to start reading: a finished answer, under its line of work, else what is
     /// happening now.
-    private func land(on items: [TranscriptItem]) {
+    private func land() {
         landing?.cancel()
         landing = Task {
             // Once it is laid out: scrolling to what has no place yet does nothing.
@@ -591,6 +591,8 @@ struct TranscriptView: View {
                 addOlder()
                 guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
             }
+            // As they are by now: the Mac's rows can have taken the place of a copy's.
+            let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
             if transcript?.isWorking != true, let reading = TranscriptItem.reading(of: items) {
                 isFollowing = false
                 position.scrollTo(id: reading.start, anchor: .top)
