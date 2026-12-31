@@ -23,6 +23,36 @@ extension TranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func forgottenDrawingFenceSettlesBeforeItsProse() throws {
+        let drawing = "<svg><box>Start</box></svg>"
+        let source = "```svg\n" + drawing + "\n\n### Next\n\nKeep going."
+        let copy = TranscriptMarkdown.copyableSnippets(from: source)
+        #expect(copy.response == source)
+        #expect(copy.snippets == [CopySnippet(kind: .code(language: "svg"), text: drawing)])
+        let settler = MarkdownSettler()
+        for ch in source { #expect(settler.append(String(ch)).isEmpty) }
+        #expect(settler.finish().count == 3)
+        #expect(TranscriptMarkdown.parseBlocks(source + "\n```").count == 1)
+        #expect(TranscriptMarkdown.parseBlocks(source, recoverDrawing: false).count == 1)
+        for pinned in [true, false] {
+            let (scroll, doc) = Self.stabilityDoc()
+            defer { withExtendedLifetime(scroll) {} }
+            doc.beginStreamingTurn(prompt: "What happens?")
+            doc.beginStreamingMessage(id: "answer")
+            doc.appendStreamingDelta(String(repeating: "Earlier.\n\n", count: 26), reveal: false)
+            if !pinned { doc.handleWillStartLiveScroll(); scroll.contentView.scroll(to: .zero) }
+            doc.appendStreamingDelta(source + "\n")
+            #expect(!doc.items.contains { $0.plainText == "Keep going." })
+            doc.finishStreamingMessage(reveal: false)
+            let row = try #require(doc.items.firstIndex { $0.plainText == "Keep going." })
+            #expect(doc.items[row - 2].figure != nil)
+            let y = doc.layoutEngine.entries[row].yOffset
+            scroll.layoutSubtreeIfNeeded()
+            #expect(doc.layoutEngine.entries[row].yOffset == y)
+            if !pinned { doc.handleDidEndLiveScroll() }
+        }
+    }
+
     @Test @MainActor func inlineQuestionKeepsItsPlaceAndReplaysBatches() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }

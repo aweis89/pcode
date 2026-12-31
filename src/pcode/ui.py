@@ -2026,7 +2026,8 @@ def settled_lines(source: str) -> int:
     written to scrollback now and the rest held until it settles too.
     """
     lines = source.splitlines(keepends=True)
-    blocks = [token for token in Markdown(source).parsed if token.level == 0 and token.map]
+    parsed = Markdown(source, streaming=True).parsed
+    blocks = [token for token in parsed if token.level == 0 and token.map]
     if not blocks:
         return 0
     last = blocks[-1]

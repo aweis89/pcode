@@ -13,6 +13,23 @@ enum Drawing: Equatable, Sendable {
     /// look finished without the rest.
     static let unfinishedMermaid = "mermaid (unfinished)"
 
+    /// Only a finished, unclosed top-level fence. Never split an example with a real closer
+    /// or guess at the end of a nested svg. Validate the whole candidate once (`svg_fence.py`).
+    static func missingFence<S: StringProtocol>(in lines: [S], opening: Int) -> Int? {
+        guard lines.indices.contains(opening), lines[opening] == "```svg" else { return nil }
+        let body = lines[(opening + 1)...]
+        var end: Int?
+        for i in body.indices {
+            let line = body[i].trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") || line.hasPrefix("~~~") { return nil }
+            if line.hasSuffix("</svg>") { end = i + 1 }
+        }
+        guard let end, let prose = lines[end...].first(where: { !$0.allSatisfy(\.isWhitespace) }),
+              let first = prose.first, !first.isWhitespace, first != "<" else { return nil }
+        let drawing = lines[(opening + 1)..<end].joined(separator: "\n")
+        return of(language: "svg", code: drawing) == nil ? nil : end
+    }
+
     /// Nil for one to show as code. Remembered, since every layout pass asks.
     static func of(language: String, code: String) -> Drawing? {
         guard isNamed(by: language) else { return nil }

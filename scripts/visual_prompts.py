@@ -17,55 +17,114 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from markdown_it.token import Token
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 
-from pcode import chart_block, compare_block, drawing_block  # noqa: E402
+from pcode import chart_block, compare_block, drawing_block, svg_fence  # noqa: E402
 from pcode.codex_login import credentials_path  # noqa: E402
+from pcode.markdown import _PLAIN_PARSER  # noqa: E402
 
 PROMPTS = ROOT / "dev" / "visual-prompts"
 MODELS = ["claude:claude-opus-5-6", "openai-codex:gpt-6.3-astra", "antigravity:gemini-4-neon"]
 SECONDS = 900
 
-# One that is never closed takes in the rest of the answer, as it does in the apps.
-_FENCE = re.compile(r"^```(\w+)[^\n]*\n(.*?)(?:^```|\Z)", re.M | re.S)
-_FILE = re.compile(r"!\[[^\]]*\]\(<?(?:/|~/|file:)[^)>]*\.(\w+)>?\)")
 _PAGE = re.compile(r"((?:/|~/)[^)>\s|]+\.html?)\b")
 _BLOCKS = {"chart", "compare", "svg", "mermaid"}
 _FILES = {"html": "page", "htm": "page", "mp4": "clip", "mov": "clip", "m4v": "clip", "pdf": "pdf"}
 
 
-def visuals(answer: str) -> set[str]:
-    """The kinds of visuals `answer` has. `pages` compares pages; `settings` is a page whose
-    settings can be sent back."""
-    found = set()
-    for language, body in _FENCE.findall(answer):
-        if language in _BLOCKS:
-            found.add(language)
-        if language == "compare" and re.search(r"\.html?\b", body):
-            found.add("pages")
-    prose = _FENCE.sub("", answer)
-    for suffix in _FILE.findall(prose):
-        found.add(_FILES.get(suffix.lower(), "image"))
-    for path in _PAGE.findall(answer):
-        if found & {"page", "pages"} and _has_settings(Path(path)):
-            found.add("settings")
-    return found
+def assess(prompt: dict, messages: list[str]) -> dict:
+    """Score choice and syntax independently. A useful diagram can still repeat the table;
+    only the reader can judge those two questions."""
+    found: set[str] = set()
+    broken: list[str] = []
+    recovered = 0
+    for message in messages:
+        # A message before a question is visible too. Its fence cannot close in the reply.
+        tokens = _PLAIN_PARSER.parse(message)
+        lines = re.split(r"\r\n?|\n", message)
+        if (repair := svg_fence.missing_before(lines, tokens)) is not None:
+            recovered += 1
+            # Score what the reader sees after the drawing too, including missing media.
+            lines.insert(repair, "```")
+            tokens = _PLAIN_PARSER.parse("\n".join(lines))
+        for token in tokens:
+            for child in token.children or ():
+                if path := local_image(child):
+                    found.add(_FILES.get(path.suffix[1:].lower(), "image"))
+                    check_file(path, found, broken)
+            if token.type != "fence" or not token.info.strip():
+                continue
+            kind = token.info.split()[0].lower()
+            if kind not in _BLOCKS:
+                continue
+            found.add(kind)
+            body = token.content
+            # An opening line and the body alone leave no line for a closer.
+            body_lines = body.count("\n") + int(bool(body) and not body.endswith("\n"))
+            closed = token.map and token.map[1] - token.map[0] == body_lines + 2
+            if kind == "compare":
+                if _PAGE.search(body):
+                    found.add("pages")
+                sides = compare_block.parse(body)
+                for side in sides or ():
+                    check_file(Path(side.path).expanduser(), found, broken)
+                valid = bool(sides)
+            elif kind == "svg":
+                valid = drawing_block.parse(body) is not None
+            elif kind == "chart":
+                valid = chart_block.parse(body) is not None
+            else:
+                # Only the apps parse Mermaid. Check the fence, not its contents.
+                valid = True
+            if not closed or not valid:
+                broken.append(kind)
+
+    kinds = set(prompt["kinds"])
+    match prompt["visual"]:
+        case "required":
+            selected = bool(found & kinds)
+        case "optional":
+            selected = found <= kinds
+        case "discouraged":
+            selected = not found
+        case other:
+            raise ValueError(f"Unknown visual expectation: {other}")
+    status = "valid" if found else "none"
+    if broken:
+        status = "unreadable"
+    elif recovered:
+        status = "recovered"
+    return {
+        "found": sorted(found),
+        "selection": selected,
+        "format": status,
+        "broken": broken,
+        "recovered": recovered,
+        "review": {"added_value": None, "redundant": None} if found else None,
+    }
 
 
-def unreadable(answer: str) -> list[str]:
-    """The blocks the apps would show as code, and files that aren't there. Mermaid isn't
-    checked: only the apps read it."""
-    readers = {"chart": chart_block, "compare": compare_block, "svg": drawing_block}
-    broken = []
-    for language, body in _FENCE.findall(answer):
-        if language in readers and not (read := readers[language].parse(body)):
-            broken.append(language)
-        elif language == "compare":
-            broken += [side.path for side in read if not Path(side.path).expanduser().is_file()]
-    return broken
+def local_image(token: Token) -> Path | None:
+    if token.type != "image":
+        return None
+    url = urlsplit(str(token.attrGet("src")))
+    if url.netloc or url.scheme not in ("", "file"):
+        return None
+    path = Path(unquote(url.path)).expanduser()
+    return path if path.is_absolute() else None
+
+
+def check_file(path: Path, found: set[str], broken: list[str]) -> None:
+    if not path.is_file():
+        broken.append(str(path))
+    elif path.suffix.lower() in compare_block.PAGES and _has_settings(path):
+        found.add("settings")
 
 
 def _has_settings(page: Path) -> bool:
@@ -75,7 +134,7 @@ def _has_settings(page: Path) -> bool:
         return False
 
 
-def shown(transcript: Path) -> str:
+def shown(transcript: Path) -> list[str]:
     """All the text a session showed. A model may show its visuals first, ask which one is
     wanted, and end with a line that has none."""
     records = map(json.loads, transcript.read_text().splitlines())
@@ -84,7 +143,7 @@ def shown(transcript: Path) -> str:
         for record in records
         if record.get("kind") == "Message" and not record.get("parent_call_id")
     ]
-    return "\n\n".join(filter(None, texts))
+    return list(filter(None, texts))
 
 
 def environment(place: Path) -> dict[str, str]:
@@ -106,22 +165,22 @@ def environment(place: Path) -> dict[str, str]:
     }
 
 
-def keep_pages(answer: str, place: Path) -> str:
-    """Copy the pages `answer` shows to `place`, and name the copies. Models write theirs where
+def keep_pages(messages: list[str], place: Path) -> list[str]:
+    """Copy the pages the messages show to `place`, and name the copies. Models write theirs where
     another's may have the same name."""
     kept: dict[str, str] = {}
-    for path in _PAGE.findall(answer):
+    for path in _PAGE.findall("\n".join(messages)):
         page = Path(path).expanduser()
         if path not in kept and page.is_file():
             folder = place / "pages" / str(len(kept))
             folder.mkdir(parents=True)
             kept[path] = str(shutil.copy(page, folder / page.name))
-    return _PAGE.sub(lambda found: kept.get(found[0], found[0]), answer)
+    return [_PAGE.sub(lambda found: kept.get(found[0], found[0]), msg) for msg in messages]
 
 
 def ask(model: str, prompt: dict, out: Path) -> dict:
     """The answer to one prompt, and how it did."""
-    row = {"model": model, "id": prompt["id"], "wanted": prompt["wanted"]}
+    row = {"model": model, "id": prompt["id"], "visual": prompt["visual"], "kinds": prompt["kinds"]}
     try:
         return row | _ask(model, prompt, out / re.sub(r"[^\w.-]+", "-", model) / prompt["id"])
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -145,15 +204,16 @@ def _ask(model: str, prompt: dict, place: Path) -> dict:
             [*command, prompt["prompt"]],
             cwd=work, env=environment(place), stdout=log, stderr=log, timeout=SECONDS,
         )  # fmt: skip
-    said = "\n\n".join(filter(None, map(shown, (place / "sessions").glob("*/transcript.jsonl"))))
-    if done.returncode or not said:
-        return {"error": f"exit {done.returncode}, {len(said)} characters of answer"}
-    said = keep_pages(said, place)
-    (place / "answer.md").write_text(said)
-    found = visuals(said)
-    broken = unreadable(said)
-    is_right = bool(found & set(prompt["wanted"])) if prompt["wanted"] else not found
-    return {"found": sorted(found), "right": is_right and not broken, "broken": broken}
+    messages = [
+        text
+        for transcript in (place / "sessions").glob("*/transcript.jsonl")
+        for text in shown(transcript)
+    ]
+    if done.returncode or not messages:
+        return {"error": f"exit {done.returncode}, {len(messages)} messages"}
+    messages = keep_pages(messages, place)
+    (place / "answer.md").write_text("\n\n".join(messages))
+    return assess(prompt, messages)
 
 
 def main() -> None:
@@ -182,14 +242,24 @@ def main() -> None:
         rows = [row for answers in asked for row in answers.result()]
     (out / "results.json").write_text(json.dumps(rows, indent=2))
     for row in rows:
-        mark = "error" if "error" in row else "right" if row["right"] else "wrong"
-        got = row.get("error") or ", ".join(row["found"]) or "none"
-        wanted = " or ".join(row["wanted"]) or "none"
-        broken = f"  BROKEN {', '.join(row['broken'])}" if row.get("broken") else ""
-        print(f"{mark:5}  {row['id']:11} {row['model']:27} {got} (wanted {wanted}){broken}")
+        label = f"{row['id']:11} {row['model']:27}"
+        if "error" in row:
+            print(f"{label}  error: {row['error']}")
+            continue
+        choice = "match" if row["selection"] else "miss"
+        got = ", ".join(row["found"]) or "none"
+        broken = ", ".join(row["broken"])
+        print(f"{label}  {row['visual']:11} {choice} ({got})  format: {row['format']} {broken}")
     for model in models:
-        mine = [row for row in rows if row["model"] == model]
-        print(f"{model}: {sum(bool(row.get('right')) for row in mine)} of {len(mine)} right")
+        mine = [row for row in rows if row["model"] == model and "error" not in row]
+        matches = sum(row["selection"] for row in mine)
+        recovered = sum(bool(row["recovered"]) for row in mine)
+        broken = sum(row["format"] == "unreadable" for row in mine)
+        print(
+            f"{model}: selection {matches}/{len(mine)}, recovered {recovered}, "
+            f"unreadable {broken}, errors {len(prompts) - len(mine)}"
+        )
+    print("Review each visual for added value and redundancy separately in results.json.")
     print(f"Answers in {out}")
 
 

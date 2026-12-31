@@ -6,8 +6,11 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from pcode import drawing_block
+from pcode import drawing_block, svg_fence
+from pcode.copy_ui import SnippetMarkdown, snippets
 from pcode.markdown import Markdown
+from pcode.mobile_files import shown_files
+from pcode.ui import settled_lines
 
 # What the Mac and iPhone apps' parser (`ThemedDrawing.swift`) is tested against too.
 CASES = json.loads((Path(__file__).parent / "data" / "drawing_cases.json").read_text())["blocks"]
@@ -46,3 +49,34 @@ def test_layout_tags_print_what_leads_where():
 def test_plain_svg_stays_source():
     text = _render('```svg\n<svg viewBox="0 0 9 9"><text>Hi</text></svg>\n```')
     assert "<svg" in text
+
+
+FENCES = json.loads((Path(__file__).parent / "data" / "drawing_cases.json").read_text())["fences"]
+
+
+@pytest.mark.parametrize("case", FENCES, ids=lambda case: case["name"])
+def test_recovers_only_final_unclosed_drawings(case):
+    source = case["source"]
+    tokens = Markdown(source, streaming=True).parsed
+    end = svg_fence.missing_before(source.splitlines(), tokens)
+    assert (end is not None) == case["recover"]
+    if case["recover"]:
+        assert settled_lines(source + "\n\n") == 0
+        assert "<svg" not in _render(source) and "Keep going." in _render(source)
+
+
+def test_recovered_copy_and_media_use_original_lines():
+    svg = "<svg><box>Start</box></svg>"
+    source = f"```svg\n{svg}\n\n### Next\n\n> Copy me\n\n![View](/tmp/a.png)"
+    whole, drawing, quote = snippets(source)
+    assert whole.text == source
+    assert (drawing.text, drawing.lines) == (svg, (0, 2))
+    assert (quote.text, quote.lines) == ("Copy me", (5, 6))
+    rendered = SnippetMarkdown(source, {quote.lines: "quote"})
+    assert [t.map for t in rendered.parsed if t.type == "blockquote_open"] == [[5, 6]]
+    assert shown_files(source) == ["/tmp/a.png"]
+    assert not shown_files(source + "\n```")
+    assert not shown_files("\n".join("> " + line for line in source.splitlines()))
+    for prefix in ("  ", "- "):
+        example = prefix + source.replace("\n", "\n  ")
+        assert Markdown(example).parsed == Markdown(example, streaming=True).parsed

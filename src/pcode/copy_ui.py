@@ -21,6 +21,7 @@ from prompt_toolkit.layout.dimension import Dimension
 from rich.console import Group
 from rich.markdown import CodeBlock
 
+from pcode import svg_fence
 from pcode.frame import Dialog, ScrollingTextArea
 from pcode.markdown import BlockQuote, Markdown
 from pcode.popup_hints import popup_bar
@@ -159,7 +160,7 @@ def snippets(markdown: str) -> list[Snippet]:
     found = [Snippet("response", _unwrap(markdown))]
     lines = _LINE_BREAK.split(markdown)
     depth = 0
-    for token in _PARSER.parse(markdown):
+    for token in svg_fence.final_tokens(_PARSER, markdown):
         if token.type == "blockquote_open":
             if depth == 0 and token.map:
                 start, end = token.map
