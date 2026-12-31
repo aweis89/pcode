@@ -1,13 +1,13 @@
-history: y=2474 h=2894 c=2894 slack=0 pinned turn=t3/t3 | m3-b6@-28+46 m3-b7@26+46 m3-b8@80+46 m3-b9@134+46 m3-b10@188+46 m3-b11@242+46 m3-b12@296+46 m3-b13@350+46 | c2894 h2894 y2474 turn:t3
-latest answer: y=2110 h=2894 c=2894 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+46 m3-b1@66+46 m3-b2@120+46 m3-b3@174+46 m3-b4@228+46 m3-b5@282+46 m3-b6@336+46 m3-b7@390+46 | y2110 pill+
-jump: y=2474 h=2894 c=2894 slack=0 pinned turn=t3/t3 | m3-b6@-28+46 m3-b7@26+46 m3-b8@80+46 m3-b9@134+46 m3-b10@188+46 m3-b11@242+46 m3-b12@296+46 m3-b13@350+46 | pill- y2474
-into a short card: y=2256 h=3271 c=3271 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+67 m3-b1@87+46 m3-b2@141+67 | h2894 c2978 h2978 y2778 c3020 h3020 y2820 c3104 h3104 y2904 y2110 c3271 h3271 y2256 pill+
-as a peek: y=2256 h=3271 c=3271 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+67 m3-b1@87+46 m3-b2@141+67 | 
-a prompt arrives: y=3071 h=3324 c=3324 slack=0 pinned gliding link turn=t3/t3 | m3-b11@-20+67 m3-b12@55+46 m3-b13@109+67 stream-turn-1-prompt@184+41 | pill- y3071 c3324 glide+ h3324
-says: y=3071 h=4272 c=4272 slack=0 pinned gliding link turn=t3/t3 | m3-b11@-20+67 m3-b12@55+46 m3-b13@109+67 stream-turn-1-prompt@184+41 | c3403 h3403 c3482 h3482 c3561 h3561 c3640 h3640 c3719 h3719 c3798 h3798 c3877 h3877 c3956 h3956 c4035 h4035 c4114 h4114 c4193 h4193 c4272 h4272
-frames 30: y=3699 h=4272 c=4272 slack=0 pinned gliding link turn=t4/t3 | answer-b5@4+67 answer-b6@83+67 answer-b7@162+67 | y3074...y3699(30 #848b08)
-reader scrolls: y=3619 h=4272 c=4272 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | glide- pill+ turn:t4 y3619
-open running: y=3619 h=4272 c=4272 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | 
-open finished: y=3619 h=4272 c=4272 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | 
-answer that fits: y=1300 h=1720 c=1720 slack=0 pinned turn=t4/t4 | p4@-18+41 h4@35+68 n4-b0@111+25 a4@144+24 b4@168+24 m4-b0@200+67 m4-b1@275+67 m4-b2@350+46 | pill- c1678 y1478 h1678 c1699 h1699 y1499 turn:t4 c1720 h1720 y1300
-nothing to reveal: y=1096 h=1516 c=1516 slack=0 pinned turn=t4/t4 | m3-b0@-18+67 m3-b1@57+46 m3-b2@111+67 p4@186+41 h4@239+68 n4-b0@315+25 a4@348+24 b4@372+24 | c1495 y1075 h1495 c1516 h1516 y1096 turn:t4
+history: y=2450 h=2870 c=2870 slack=0 pinned turn=t3/t3 | m3-b6@-28+46 m3-b7@26+46 m3-b8@80+46 m3-b9@134+46 m3-b10@188+46 m3-b11@242+46 m3-b12@296+46 m3-b13@350+46 | c2870 h2870 y2450 turn:t3
+latest answer: y=2086 h=2870 c=2870 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+46 m3-b1@66+46 m3-b2@120+46 m3-b3@174+46 m3-b4@228+46 m3-b5@282+46 m3-b6@336+46 m3-b7@390+46 | y2086 pill+
+jump: y=2450 h=2870 c=2870 slack=0 pinned turn=t3/t3 | m3-b6@-28+46 m3-b7@26+46 m3-b8@80+46 m3-b9@134+46 m3-b10@188+46 m3-b11@242+46 m3-b12@296+46 m3-b13@350+46 | pill- y2450
+into a short card: y=2212 h=3227 c=3227 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+67 m3-b1@87+46 m3-b2@141+67 | h2870 c2954 h2954 y2754 c2996 h2996 y2796 c3080 h3080 y2880 y2086 c3227 h3227 y2212 pill+
+as a peek: y=2212 h=3227 c=3227 slack=0 up unread turn=t3/t3 | b3@-20+24 m3-b0@12+67 m3-b1@87+46 m3-b2@141+67 | 
+a prompt arrives: y=3027 h=3280 c=3280 slack=0 pinned gliding link turn=t3/t3 | m3-b11@-20+67 m3-b12@55+46 m3-b13@109+67 stream-turn-1-prompt@184+41 | pill- y3027 c3280 glide+ h3280
+says: y=3027 h=4228 c=4228 slack=0 pinned gliding link turn=t3/t3 | m3-b11@-20+67 m3-b12@55+46 m3-b13@109+67 stream-turn-1-prompt@184+41 | c3359 h3359 c3438 h3438 c3517 h3517 c3596 h3596 c3675 h3675 c3754 h3754 c3833 h3833 c3912 h3912 c3991 h3991 c4070 h4070 c4149 h4149 c4228 h4228
+frames 30: y=3655 h=4228 c=4228 slack=0 pinned gliding link turn=t4/t3 | answer-b5@4+67 answer-b6@83+67 answer-b7@162+67 | y3030...y3655(30 #50a677)
+reader scrolls: y=3575 h=4228 c=4228 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | glide- pill+ turn:t4 y3575
+open running: y=3575 h=4228 c=4228 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | 
+open finished: y=3575 h=4228 c=4228 slack=0 up link turn=t4/t4 | answer-b4@5+67 answer-b5@84+67 answer-b6@163+67 | 
+answer that fits: y=1188 h=1608 c=1608 slack=0 pinned turn=t4/t4 | m3-b2@-65+67 p4@10+41 h4@63+40 n4-b0@111+25 a4@144+24 b4@168+24 m4-b0@200+67 m4-b1@275+67 m4-b2@350+46 | pill- c1566 y1366 h1566 c1608 h1608 y1408 turn:t4 y1188
+nothing to reveal: y=984 h=1404 c=1404 slack=0 pinned turn=t4/t4 | b3@-22+24 m3-b0@10+67 m3-b1@85+46 m3-b2@139+67 p4@214+41 h4@267+40 n4-b0@315+25 a4@348+24 b4@372+24 | c1383 y963 h1383 c1404 h1404 y984 turn:t4
