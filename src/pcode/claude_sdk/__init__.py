@@ -38,7 +38,7 @@ while `ClaudeWorkspace` is part of every agent.
 import importlib
 from typing import TYPE_CHECKING
 
-from pcode.claude_sdk.cli import CLI_ENV, LOGIN_ENV, cli_path
+from pcode.claude_sdk.cli import LOGIN_ENV, cli_path
 from pcode.claude_sdk.errors import (
     MISSING_SDK,
     ClaudeConnectionError,
@@ -82,7 +82,6 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
-    "CLI_ENV",
     "CWD_SETTING",
     "LOGIN_ENV",
     "MISSING_SDK",

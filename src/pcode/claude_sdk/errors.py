@@ -6,6 +6,8 @@ from pydantic_ai.exceptions import (
     ModelHTTPError,
 )
 
+from pcode.models import claude_cli_auth
+
 MISSING_SDK = (
     "claude: models need pcode's optional `claude` extra, which is not installed. "
     "From a pcode checkout run `make install`, "
@@ -68,6 +70,11 @@ def failure_hint(error: BaseException) -> str | None:
             body = error.body if isinstance(error.body, dict) else {}
             kind = (body.get("error") or {}).get("type")
             if error.status_code in (401, 403) or kind == "authentication_failed":
+                if claude_cli_auth():
+                    return (
+                        "Claude Code authentication failed. Check the CLI credentials and cloud "
+                        "permissions used by PCODE_CLAUDE_AUTH=cli, or run /login claude."
+                    )
                 return "Claude Code is not signed in, or its login expired. Run /login claude."
             return None
         if isinstance(error, ClaudeStartError):

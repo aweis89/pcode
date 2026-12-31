@@ -157,12 +157,20 @@ def unlisted_anthropic_profile(model_id: str) -> dict | None:
     return {**differs, **overrides}
 
 
+def claude_cli_auth() -> bool:
+    """Only explicit opt-in lets an inherited key or cloud route bill `claude:` calls."""
+    return os.environ.get("PCODE_CLAUDE_AUTH", "").strip() == "cli"
+
+
 def claude_code_configured() -> bool:
     """Whether this machine has used Claude Code, whose login `claude:` models share.
 
     The Agent SDK bundles the CLI, so an install is not required; its config
-    is the signal, checked for existence only.
+    is the signal, checked for existence only. Explicit CLI auth can work
+    entirely from the environment, without a local login.
     """
+    if claude_cli_auth():
+        return True
     config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
     try:
         return bool(

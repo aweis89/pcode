@@ -8,14 +8,14 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from tempfile import mkstemp
 from typing import Any
 
 from pydantic_ai.exceptions import ModelAPIError
 
 from pcode import claude_notices
-from pcode.claude_sdk.cli import CLI_ENV
+from pcode.claude_sdk.cli import cli_env
 from pcode.claude_sdk.errors import (
     ClaudeConnectionError,
     ClaudeHTTPError,
@@ -26,6 +26,7 @@ from pcode.claude_sdk.errors import (
 from pcode.claude_sdk.messages import _blocks, _mcp_content, _result_ids
 from pcode.claude_sdk.resume import ForkPoint
 from pcode.claude_sdk.web import result_block, server_tool_use
+from pcode.models import claude_cli_auth
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ class SessionConfig:
     max_tokens: int | None = None
     # The CLI's own web tools to offer (`web.CLI_WEB_TOOLS`), which it runs itself.
     web_tools: tuple[str, ...] = ()
+    # Never reuse a warm process across a change of billing mode.
+    cli_auth: bool = field(default_factory=claude_cli_auth)
 
     def options(self, server, resume: ForkPoint | None, stderr, prompt_file: str) -> Any:
         from claude_agent_sdk import ClaudeAgentOptions
@@ -101,7 +104,7 @@ class SessionConfig:
             model=self.model,
             cwd=self.cwd,
             env={
-                **CLI_ENV,
+                **cli_env(self.cli_auth),
                 **(
                     {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(self.max_tokens)}
                     if self.max_tokens
