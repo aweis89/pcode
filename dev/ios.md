@@ -225,6 +225,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   (`RecordedChanges.swift`, `WorkGlance`). Only the open session is looked at, and GitHub is
   asked only about it. Git runs only in the session's own project: in a folder macOS guards, such
   as `~/Documents`, it hangs until someone answers a question on the Mac.
+- **CI on pushed work** is a line under the last answer, by the Mac's rules and in its words
+  (`app/shared/CI`, [session display](session-display.md#ci-on-pushed-work)). It shares a row of
+  fixed height with the answer's buttons, since it comes a moment after the answer.
 - **A diff is asked for by a listed file's id,** never a path, and is each commit's part in turn,
   then what is uncommitted. It stops at 1,000 lines or 128 KB. Long lines wrap, or
   scroll sideways from a button. No comments, staging or merging: a phone is for checking what was done.

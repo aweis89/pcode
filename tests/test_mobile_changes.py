@@ -16,8 +16,8 @@ from test_session_host import host_dir as host_dir
 from test_worktree import commit, git
 from test_worktree import repo as repo
 
-from pcode import mobile, mobile_changes, session_changes
-from pcode.mobile_changes import Pulls, SessionChanges
+from pcode import mobile, mobile_changes, session_changes, session_commits
+from pcode.mobile_changes import CommitChecks, Pulls, SessionChanges
 from pcode.sessions import SavedSession
 
 
@@ -161,6 +161,65 @@ def test_pull_requests_are_the_branchs_and_those_the_session_made(repo, saved, t
     assert len(asked) > count  # Another commit, so another answer.
 
 
+def test_ci_is_asked_about_when_due_and_for_each_commit(repo, sessions, monkeypatch):
+    """In a shared checkout, which leaves no record of its own."""
+    session = SavedSession.create("test:local", repo)
+    session.directory.mkdir(exist_ok=True)
+    asked, answers = [], [[]]
+
+    async def answer(project, env, *args):
+        asked.append(args)
+        return answers[-1]
+
+    now = [1000.0]
+    monkeypatch.setattr(mobile_changes, "_pcode", answer)
+    monkeypatch.setattr("pcode.trust.is_folder_trusted", lambda project: True)
+    monkeypatch.setattr("pcode.remote.workspace_env", lambda project: (None, ""))
+    monkeypatch.setattr(mobile_changes.time, "monotonic", lambda: now[0])
+    checks = CommitChecks(SessionChanges(session.directory, session.info))
+
+    def refresh(later: float = 0.0) -> int:
+        now[0] += later
+        asyncio.run(checks.refresh())
+        return len(asked)
+
+    assert refresh() == 0  # Nothing committed.
+    saved = session.directory / session_commits.FILE
+    saved.write_text('{"commit": "a"}\n')
+    assert refresh() == 1 and checks.said is None
+    assert asked[0] == ("--commit-ci", repo, session.info.id)
+    assert refresh(60) == 1  # Not pushed: that can take a while.
+    answers.append([{"none": "a"}])
+    with saved.open("a") as log:
+        log.write('{"pushed": 1}\n')
+    assert refresh() == 2 and refresh(10) == 2 and refresh(6) == 3
+    running = {"sha": "a", "state": "running"}
+    answers.append([running])
+    assert refresh(16) == 4 and checks.said == running
+    answers.append(None)
+    assert refresh(21) == 5 and checks.said == running  # A failure says nothing new.
+    answers.append([running | {"state": "passed"}])
+    assert refresh(21) == 6 and refresh(500) == 6
+    with saved.open("a") as log:
+        log.write('{"commit": "b"}\n')
+    answers.append([])
+    assert refresh() == 7 and checks.said is None
+
+
+def test_ci_is_not_asked_about_in_an_untrusted_folder(repo, saved, tree, monkeypatch):
+    commit(tree.path, "one.py", "a\n")
+    session_changes.record(saved.directory, tree.path)
+    monkeypatch.setattr("pcode.trust.is_folder_trusted", lambda project: False)
+
+    async def answer(*args):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(mobile_changes, "_pcode", answer)
+    checks = CommitChecks(SessionChanges(saved.directory, saved.info))
+    asyncio.run(checks.refresh())
+    assert checks.said is None
+
+
 def test_a_phone_gets_the_changes_of_the_session_it_opens(saved, tree, host_dir, monkeypatch):
     commit(tree.path, "one.py", "a\n")
     session_changes.record(saved.directory, tree.path)
@@ -176,6 +235,7 @@ def test_a_phone_gets_the_changes_of_the_session_it_opens(saved, tree, host_dir,
                 await ask(type="open")
                 found = await receive(socket, "changes")
                 assert files(found) == {"one.py": ("added", 1, 0)} and found["pulls"] == []
+                assert found["ci"] is None
                 await ask(type="diff", tag="t", file=found["files"][0]["id"])
                 done = await receive(socket, "done")
                 assert (done["patch"], done["cut"]) == ("@@ -0,0 +1 @@\n+a", False)

@@ -1,5 +1,5 @@
 """What the session a phone has open changed, for `pcode mobile`: the files, whether they
-are merged, its pull requests, and one file's diff at a time.
+are merged, its pull requests, what CI says of what it pushed, and one file's diff at a time.
 
 It answers as Pcode.app does (`RecordedChanges.swift`, `GitDiffProvider.swift`): Git's record
 of the session's worktrees (`session_changes`), which outlives the merge and the worktree,
@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from pcode import session_changes, session_prs, worktree
+from pcode import session_changes, session_commits, session_prs, worktree
 from pcode.edits import edit_text
 from pcode.git_diff import DIFF_ENV, DIFF_OPTIONS
 from pcode.session_changes import _git, _landed
@@ -50,6 +50,11 @@ STANDING_SECONDS = 15.0
 PULL_SECONDS = {"OPEN": 30.0, "MERGED": 300.0, "CLOSED": 300.0}
 NO_PULL_SECONDS = 60.0
 ASK_SECONDS = 45.0
+# And about CI on pushed work, as `CommitCIs.Entry.wait` in the app.
+RUNNING_CI_SECONDS, FAILED_CI_SECONDS, SETTLED_CI_SECONDS = 20.0, 60.0, 600.0
+# With no checks: soon after a push, when they take some seconds to appear, and later on.
+AWAITED_CI_SECONDS, NO_CI_SECONDS = 15.0, 120.0
+NOT_PUSHED_SECONDS = 300.0
 
 # Furthest from merged first, as `MergeState.distanceFromMerged`.
 UNCOMMITTED, UNMERGED, UNPUSHED, MERGED = "uncommitted", "unmerged", "unpushed", "merged"
@@ -512,7 +517,7 @@ class Pulls:
         if self._asked_for and wanted[:2] != self._asked_for[:2]:
             self._branch = None  # Merged, it said nothing of what is there now.
         project = self._changes.project
-        env = await self._environment(project)
+        env = await _environment(project)
         if env is not None:
             if head:
                 self._ask_done(await _pcode(project, env, "--branch-pr", project, place), own)
@@ -541,16 +546,6 @@ class Pulls:
             return workspace, worktree.describe(workspace) is not None
         except OSError, worktree.WorktreeError:
             return None, False
-
-    async def _environment(self, project: Path) -> dict[str, str] | None:
-        from pcode.remote import workspace_env
-        from pcode.trust import is_folder_trusted
-
-        # `direnv` runs the project's own code.
-        if not project.is_dir() or not await asyncio.to_thread(is_folder_trusted, project):
-            return None
-        env, problem = await asyncio.to_thread(workspace_env, project)
-        return None if problem else (env or dict(os.environ))
 
     def _ask_done(self, answer: list[dict] | None, own: bool) -> None:
         if answer is None:
@@ -601,6 +596,66 @@ def _checked_out(place: Path) -> str:
         return ""
 
 
+class CommitChecks:
+    """What CI says of the commit the session's work was pushed in (`commit_ci`), asked as
+    Pcode.app asks (`CommitCIs`)."""
+
+    def __init__(self, changes: SessionChanges) -> None:
+        self._changes = changes
+        self._asked_for: tuple | None = None
+        self._since = self._due = 0.0
+        # As `commit_ci` prints it. The app decides whether that is still news.
+        self.said: dict | None = None
+
+    async def refresh(self) -> None:
+        """Ask GitHub, if it is time to or there is another commit."""
+        work = await asyncio.to_thread(self._work)
+        if work != self._asked_for:
+            # What was said is of another commit.
+            self._asked_for, self.said = work, None
+            self._since, self._due = time.monotonic(), 0.0
+        if not work or time.monotonic() < self._due:
+            return
+        project, answer = self._changes.project, None
+        if (env := await _environment(project)) is not None:
+            session = self._changes.directory.name
+            answer = await _pcode(project, env, "--commit-ci", project, session)
+        if answer is not None:  # A failure keeps the last answer.
+            self.said = next((row for row in answer if "state" in row), None)
+        self._due = time.monotonic() + self._wait(answer)
+
+    def _wait(self, answer: list[dict] | None) -> float:
+        if self.said:
+            waits = {"running": RUNNING_CI_SECONDS, "failed": FAILED_CI_SECONDS}
+            return waits.get(self.said["state"], SETTLED_CI_SECONDS)
+        if answer == []:
+            return NOT_PUSHED_SECONDS
+        is_fresh = time.monotonic() - self._since < 180
+        return AWAITED_CI_SECONDS if is_fresh else NO_CI_SECONDS
+
+    def _work(self) -> tuple:
+        """The session's commits as saved: another answer is due once this differs."""
+        data = session_changes.load(self._changes.directory) or {}
+        trees = [data] if "root" in data else []
+        trees = [tree for tree in trees + (data.get("worktrees") or []) if tree.get("commits")]
+        seen = [(t["commits"][-1], len(t["unlanded"]), t["pushed"]) for t in trees]
+        # Added to by each commit and push in a shared checkout.
+        made = _changed(self._changes.directory / session_commits.FILE)
+        return (*seen, made) if seen or made else ()
+
+
+async def _environment(project: Path) -> dict[str, str] | None:
+    """The environment GitHub is asked with, or None when it must not be asked."""
+    from pcode.remote import workspace_env
+    from pcode.trust import is_folder_trusted
+
+    # `direnv` runs the project's own code.
+    if not project.is_dir() or not await asyncio.to_thread(is_folder_trusted, project):
+        return None
+    env, problem = await asyncio.to_thread(workspace_env, project)
+    return None if problem else (env or dict(os.environ))
+
+
 async def _pcode(project: Path, env: dict[str, str], *args: str | Path) -> list[dict] | None:
     """What a pcode command prints, a JSON object a line; None when it failed."""
     process = await asyncio.create_subprocess_exec(
@@ -629,26 +684,28 @@ async def _pcode(project: Path, env: dict[str, str], *args: str | Path) -> list[
 
 async def follow(changes: SessionChanges, send: Callable[..., Awaitable[None]]) -> None:
     """Send what the session changed, then again whenever that moves on."""
-    pulls = Pulls(changes)
+    pulls, checks = Pulls(changes), CommitChecks(changes)
 
-    async def ask() -> None:
+    async def ask(about: Pulls | CommitChecks) -> None:
         while True:
             try:
-                await pulls.refresh()
+                await about.refresh()
             except Exception:
-                logger.exception("Could not ask about pull requests")
+                logger.exception("Could not ask GitHub: %s", type(about).__name__)
                 await asyncio.sleep(NO_PULL_SECONDS)
             await asyncio.sleep(POLL_SECONDS)
 
-    asking = asyncio.create_task(ask())
+    asking = [asyncio.create_task(ask(about)) for about in (pulls, checks)]
     sent = None
     try:
         while True:
-            now = {**await asyncio.to_thread(changes.look), "pulls": pulls.rows()}
+            looked = await asyncio.to_thread(changes.look)
+            now = {**looked, "pulls": pulls.rows(), "ci": checks.said}
             if now != sent:
                 await send(**now)
                 sent = now
             await asyncio.sleep(POLL_SECONDS)
     finally:
-        asking.cancel()
-        await asyncio.gather(asking, return_exceptions=True)
+        for task in asking:
+            task.cancel()
+        await asyncio.gather(*asking, return_exceptions=True)

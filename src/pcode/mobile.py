@@ -40,8 +40,10 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # `choice` is what was picked: the
                                                         # model, "auto" or "team:NAME"
     {"type": "changes", "session": id, "added": int, "removed": int, "count": int,
-     "state": str, "base": str, "files": [...], "pulls": [...]}     # `pcode.mobile_changes`,
-                                                        # and again as that changes
+     "state": str, "base": str, "files": [...], "pulls": [...],
+     "ci": {...} | null}                                # `pcode.mobile_changes`, and again as
+                                                        # that changes. `ci` is what
+                                                        # `pcode.commit_ci` prints
     {"type": "question", "session": id, "question": {...} | null}   # open `ask_user` card
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
                                                         # for a start or fork, "session": id too

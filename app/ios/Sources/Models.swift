@@ -293,7 +293,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions
+        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -366,8 +366,10 @@ enum ServerMessage: Decodable, Equatable {
                 profile: try values.decodeIfPresent(String.self, forKey: .profile),
                 profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles))
         case "changes":
-            self = .changes(
-                session: try values.decode(String.self, forKey: .session), try Changes(from: decoder))
+            var changes = try Changes(from: decoder)
+            // From a pcode that says more than this app knows, the rest still counts.
+            changes.ci = try? values.decodeIfPresent(CommitCI.self, forKey: .ci)
+            self = .changes(session: try values.decode(String.self, forKey: .session), changes)
         case "question":
             self = .question(
                 session: try values.decode(String.self, forKey: .session),
@@ -398,6 +400,8 @@ struct Transcript: Equatable {
     private(set) var choice: ModelChoice?
     /// Nil until the Mac says, and with a pcode too old to.
     private(set) var changes: Changes?
+    /// What the line under the last answer says of CI, if there is one.
+    private(set) var ciLine: CommitCI?
     /// Active `ask_user` question for this open session, once synced.
     private(set) var question: PendingQuestion?
     private(set) var hasQuestionSync = false
@@ -438,10 +442,12 @@ struct Transcript: Equatable {
         case .status(session, let working, let queued):
             isWorking = working
             self.queued = queued
+            updateCILine()
         case .model(session, let choice):
             self.choice = choice
         case .changes(session, let changes):
             self.changes = changes
+            updateCILine()
         case .question(session, let pending):
             question = pending
             hasQuestionSync = true
@@ -452,5 +458,9 @@ struct Transcript: Equatable {
         default:
             break
         }
+    }
+
+    private mutating func updateCILine() {
+        ciLine = CommitCI.line(after: ciLine, changes?.ci, isRunning: isWorking)
     }
 }

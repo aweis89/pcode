@@ -620,6 +620,49 @@ struct ModelsTests {
         #expect([999, 1240, 9940, 9960, 12_600].map(Changes.compact) == ["999", "1.2k", "9.9k", "10k", "13k"])
     }
 
+    /// `ci` as `commit_ci.py` prints it.
+    private func pushed(_ ci: String, state: String = "merged") throws -> ServerMessage {
+        try decode("""
+            {"type": "changes", "session": "s", "added": 1, "removed": 0, "count": 1, "state": "\(state)",
+             "base": "main", "files": [], "pulls": [], "ci": \(ci)}
+            """)
+    }
+
+    private func ci(_ state: String) -> String {
+        let ended = state == "running" ? "" : Date().addingTimeInterval(-60).formatted(.iso8601)
+        return """
+            {"sha": "dc34fc700bfb358e491c7cf9ea8d7065c5dd64e8", "state": "\(state)", "passed": 1, "running": 1,
+             "cancelled": 0, "failed": 0, "total": 2, "failing": [], "failingURL": "https://github.com/a/b",
+             "url": "https://github.com/a/b", "finishedAt": "\(ended)"}
+            """
+    }
+
+    @Test func ciOnPushedWorkIsSaidUnderTheAnswerUntilTheNextTurn() throws {
+        var transcript = Transcript(session: "s")
+        transcript.apply(try pushed(ci("running")))
+        #expect(transcript.ciLine?.title == "CI is running on dc34fc7")
+        #expect(transcript.changes?.status(isWorking: false)?.text == "CI running")
+        transcript.apply(try pushed(ci("failed")))
+        let failed = try #require(transcript.changes?.status(isWorking: false))
+        #expect(failed.text == "CI failed" && failed.tone == .bad)
+        // Asked again after a connection lost, or about a newer push with no checks yet.
+        transcript.apply(try pushed("null"))
+        #expect(transcript.ciLine?.state == .failed)
+        #expect(transcript.changes?.status(isWorking: false)?.text == "Merged into main")
+        transcript.apply(.status(session: "s", working: true, queued: []))
+        #expect(transcript.ciLine == nil)
+    }
+
+    @Test func ciIsNotAboutWorkThatIsNotMerged() throws {
+        guard case .changes(_, let changes) = try pushed(ci("failed"), state: "uncommitted") else {
+            throw CancellationError()
+        }
+        #expect(changes.status(isWorking: false)?.text == "Uncommitted changes")
+        // A state this app doesn't know leaves the rest of the message.
+        guard case .changes(_, let unknown) = try pushed(ci("paused")) else { Issue.record("no changes"); return }
+        #expect(unknown.ci == nil && unknown.count == 1)
+    }
+
     @Test func aDiffIsReadByLine() throws {
         let lines = DiffLine.lines("rename from a\n@@ -161,7 +162,7 @@ def f():\n x\n--- y\n+字\n\n@@ -1 +1 @@\n-a")
         #expect(lines.map(\.kind) == [.note, .hunk, .context, .removed, .added, .context, .hunk, .removed])
