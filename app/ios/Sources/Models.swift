@@ -210,9 +210,10 @@ struct PendingQuestion: Decodable, Identifiable, Equatable, Hashable, Sendable {
     let context: String
     let createdAt: String
     let questions: [AskedQuestion]
+    let partial: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case id, context, questions
+        case id, context, questions, partial
         case createdAt = "created_at"
     }
 
@@ -226,6 +227,7 @@ struct PendingQuestion: Decodable, Identifiable, Equatable, Hashable, Sendable {
         self.context = context
         self.createdAt = createdAt
         self.questions = questions
+        partial = false
     }
 
     init(from decoder: Decoder) throws {
@@ -234,6 +236,7 @@ struct PendingQuestion: Decodable, Identifiable, Equatable, Hashable, Sendable {
         context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         questions = try c.decodeIfPresent([AskedQuestion].self, forKey: .questions) ?? []
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
     }
 
     var summaryHeader: String { questions.first?.header ?? "" }

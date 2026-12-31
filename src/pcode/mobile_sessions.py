@@ -516,7 +516,7 @@ class SessionIndex:
                 return False
             flag = load_attention(session_root(), session)
             if flag is not None and flag.kind == "question":
-                expected_id = flag.id or f"question:{session}"
+                expected_id = _question_id(flag, session)
                 if question_id and expected_id == question_id:
                     clear_attention(session_root(), session)
             self._attentions.pop(session, None)
@@ -729,6 +729,13 @@ def _timestamp(value: str) -> float:
         return 0.0
 
 
+def _question_id(flag: SessionNotification, session: str) -> str:
+    # Phone drafts use positions within the remaining list. Never reuse a draft
+    # after a partial answer changes what those positions mean.
+    identity = flag.id or (f"question:{session}" if session else "")
+    return f"{identity}:{len(flag.sent_answers)}" if flag.sent_answers else identity
+
+
 def _question_payload(flag: SessionNotification | None, session: str = "") -> dict | None:
     """Wire payload for an open `ask_user` question, matching macOS `SessionAttention.asks`."""
     if flag is None or flag.kind != "question":
@@ -743,7 +750,8 @@ def _question_payload(flag: SessionNotification | None, session: str = "") -> di
     repeats = len(asks) == 1 and asks[0].question.startswith(flag.message)
     context = "" if (not flag.message or flag.message == topics or repeats) else flag.message
     return {
-        "id": flag.id or (f"question:{session}" if session else ""),
+        "id": _question_id(flag, session),
+        "partial": bool(flag.sent_answers),
         "context": context,
         "created_at": flag.created_at,
         "questions": [
@@ -760,7 +768,8 @@ def _question_payload(flag: SessionNotification | None, session: str = "") -> di
                     for opt in item.options
                 ],
             }
-            for item in asks
+            for i, item in enumerate(asks)
+            if str(i) not in flag.sent_answers
         ],
     }
 

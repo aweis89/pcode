@@ -893,9 +893,18 @@ class _Connection:
                 # A session that failed to start takes messages only to drop them.
                 if startup_error := (await request_host(entry, "peek")).get("startup_error"):
                     return f"This session could not start: {startup_error}"
+                question_id = message.get("question_id")
+                if question_id:
+                    current = await asyncio.to_thread(self._index.question, found.session)
+                    if not current or current["id"] != question_id:
+                        return "This question has changed or was already answered."
                 try:
                     await send_nowait(entry, text)
                     self._keeper.keep(entry)
+                    if question_id:
+                        await asyncio.to_thread(
+                            self._index.dismiss_question, found.session, question_id
+                        )
                 except HostError as error:
                     return f"{error} Your message may still arrive, so check before resending."
             else:

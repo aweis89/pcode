@@ -940,9 +940,9 @@ final class Gateway {
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
-        // Replying through the regular composer also answers and clears any open question.
+        // A regular prompt doesn't answer the remaining items of a partial reply.
         var answeredQuestionID: String?
-        if let pending = question(for: session) {
+        if let pending = question(for: session), !pending.partial {
             let settledKey = questionKey(pending, in: key)
             let canonicalID = pending.id.isEmpty ? "question:\(key)" : pending.id
             settledQuestions[settledKey] = .now
@@ -1050,7 +1050,9 @@ final class Gateway {
             item.message = message
             item.shownBefore = shown
         }
-        if let error = await request(["type": "send", "session": key(session), "text": message]).error {
+        var payload = ["type": "send", "session": key(session), "text": message]
+        payload["question_id"] = item.questionID
+        if let error = await request(payload).error {
             update(item.id) { $0.state = .failed(error) }
             return settle()
         }

@@ -541,7 +541,14 @@ class _Client(ContextLimitCalls):
 
     # Intents: the controller's, with commands tagged by who sent them.
 
-    def submit(self, text: str, mode: str) -> None:
+    def submit(
+        self,
+        text: str,
+        mode: str,
+        event_id: str = "",
+        sent_count: int = 0,
+        answers: dict[str, dict] | None = None,
+    ) -> None:
         if mode == "shell" and remote_profile.active() is not None:
             # A `!command` runs outside the sandbox; an unattended host takes none,
             # whoever connects (its own model's commands cannot connect at all).
@@ -552,7 +559,21 @@ class _Client(ContextLimitCalls):
             self.peer.notify("state", {"busy": self.host.activity.busy})
             raise PermissionError(refusal)
         self.host.touch(self)
-        self.host.controller.submit(text, mode)
+        if answers is not None:
+            from pcode.notifications import submit_answers
+
+            session = getattr(self.host.controller.runtime, "session", None)
+            if session is None or session.info.id != self.host.entry.session_id:
+                raise ValueError("This session changed before the answer was sent.")
+            submit_answers(
+                session.directory,
+                event_id,
+                sent_count,
+                answers,
+                lambda: self.host.controller.submit(text, mode),
+            )
+        else:
+            self.host.controller.submit(text, mode)
 
     def command(self, text: str, tag=None) -> None:
         self.host.touch(self)
