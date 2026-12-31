@@ -546,7 +546,7 @@ struct ToolGroupPayload: Equatable {
         // The headline has the text, so how much work it was goes beside the time.
         guard !isExpanded else { return nil }
         let failed = failedCount > 0 ? "\(failedCount) failed" : nil
-        return [toolCountText, failed, elapsed].compactMap { $0 }.joined(separator: " · ")
+        return [totalCount > 0 ? toolCountText : nil, failed, elapsed].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var toolCountText: String { totalCount == 1 ? "1 tool" : "\(totalCount) tools" }
@@ -631,8 +631,8 @@ struct ToolGroupPayload: Equatable {
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
         if let section {
             // Open, the note itself follows; collapsed, the counts are at the row's end.
-            parts.append(SummaryPart(text: isExpanded ? "Show less" : section.title, role: .head))
-            guard !capped else { return parts }
+            parts.append(SummaryPart(text: isExpanded ? section.openTitle : section.title, role: .head))
+            guard !capped, totalCount > 0 else { return parts }
             parts.append(SummaryPart(text: toolCountText, role: .category))
             parts += categories.map { SummaryPart(text: label($0), role: .category) }
             if failedCount > 0 {

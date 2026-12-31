@@ -111,8 +111,10 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
               let workspace = WorkspaceController.existing?.workspace.presentation(for: pane)
         else {
             document.removeResultFooter()
+            document.doneSync.disconnect()
             return
         }
+        document.doneSync.connect(pane: pane, workspace: workspace)
         pane.questions.connect(document, pane: pane, store: workspace.resources.attention)
         TranscriptResultFooter.install(in: document, pane: pane, workspace: workspace, theme: theme)
     }

@@ -18,12 +18,15 @@ final class TranscriptFolding {
         case all
     }
 
+    var closingThoughtID: String?
     private var expandedGroupIDs: Set<String> = []
     private var collapsedGroupIDs: Set<String> = []
     /// `.narration` row IDs the user expanded back into the message's own rows.
     private var expandedNoteIDs: Set<String> = []
     /// Thoughts the reader folded or unfolded, against `TranscriptPreferences.foldThoughts`.
     private(set) var toggledThoughtIDs: Set<String> = []
+    /// Only deliberate opens block later folds after the reader scrolls away.
+    private var readerOpenedThoughts: Set<String> = []
     /// Event cards the reader switched from how they start.
     private(set) var toggledEventIDs: Set<String> = []
     /// Quote indices the reader expanded in each prompt row.
@@ -50,11 +53,12 @@ final class TranscriptFolding {
 
     /// Forget everything about the rows shown so far, the reader's choices included.
     func reset() {
+        closingThoughtID = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         toggledEventIDs.removeAll()
-        toggledThoughtIDs.removeAll()
+        forgetToggledThoughts()
         expandedPromptQuotes.removeAll()
         absorbPulses.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
@@ -86,12 +90,20 @@ final class TranscriptFolding {
 
     func closeNote(_ id: String) { expandedNoteIDs.remove(id) }
 
-    func toggleThought(_ id: String) {
-        if !toggledThoughtIDs.insert(id).inserted { toggledThoughtIDs.remove(id) }
+    func toggleThought(_ id: String, byReader: Bool = true) {
+        if !toggledThoughtIDs.insert(id).inserted {
+            toggledThoughtIDs.remove(id)
+            readerOpenedThoughts.remove(id)
+        } else if byReader {
+            readerOpenedThoughts.insert(id)
+        }
     }
 
     /// The setting changed: every thought follows it again.
-    func forgetToggledThoughts() { toggledThoughtIDs.removeAll() }
+    func forgetToggledThoughts() {
+        toggledThoughtIDs.removeAll()
+        readerOpenedThoughts.removeAll()
+    }
 
     func isEventToggled(_ id: String) -> Bool { toggledEventIDs.contains(id) }
 
@@ -124,6 +136,7 @@ final class TranscriptFolding {
     /// Whether the reader opened the displayed row at `index` or has text in it selected.
     private func isRowInUse(at index: Int, in context: FoldContext) -> Bool {
         var item = context.rows[index]
+        if context.settings.foldsThoughts && readerOpenedThoughts.contains(item.id) { return true }
         if expandedGroupIDs.contains(item.id) || expandedNoteIDs.contains(item.id) { return true }
         // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
         if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(item.id) {
@@ -261,6 +274,8 @@ final class TranscriptFolding {
             foldFinishedWork: settings.foldsFinishedWork && !settings.isFinding,
             itemizedTurnIDs: Set(itemizedTurnRows.keys),
             turnElapsed: turnElapsed,
+            foldSteps: settings.foldsStepsNow,
+            closingThoughtID: closingThoughtID,
             foldSections: settings.foldsSectionsNow,
             heldSectionIDs: Set(heldSectionRows.keys))
     }
@@ -432,12 +447,54 @@ final class TranscriptFolding {
         }
         let projection = projectHoldingTurnFolds(
             in: context, turnFolds: turnFolds, bypassCommandSectionHolds: bypassCommandSectionHolds, run: run)
-        guard context.settings.foldsSectionsNow, turnFolds != .all else { return projection }
-        let held = sectionFoldsToHold(projection, turnFolds: turnFolds, in: context)
+        guard turnFolds != .all else { return projection }
+        var held: [String: [String]] = [:]
+        if context.settings.foldsSectionsNow {
+            held = sectionFoldsToHold(projection, turnFolds: turnFolds, in: context)
+        }
+        if context.settings.foldsStepsNow {
+            held.merge(stepFoldsToHold(projection, turnFolds: turnFolds, in: context)) { section, _ in section }
+        }
         guard !held.isEmpty else { return projection }
         heldSectionRows.merge(held) { _, new in new }
         return projectHoldingTurnFolds(
             in: context, turnFolds: turnFolds, bypassCommandSectionHolds: bypassCommandSectionHolds, run: run)
+    }
+
+    /// The steps of the turn on display that `projection` newly folds and that have to wait, by
+    /// their thought's ID, with the rows on display each would take.
+    private func stepFoldsToHold(
+        _ projection: ToolGrouper.Projection, turnFolds: TurnFolds, in context: FoldContext
+    ) -> [String: [String]] {
+        let rows = context.rows
+        var held: [String: [String]] = [:]
+        var newIDs: Set<String>?
+        var end = rows.count
+        for index in rows.indices.reversed() {
+            let row = rows[index]
+            if ToolGrouper.Projection.startsSegment(row) { break }
+            guard EarlierSteps.belongsToRun(row) || LiveHeading.isOwnRow(row), !EarlierSteps.isRow(row) else {
+                end = index
+                continue
+            }
+            guard EarlierSteps.startsStep(row) else { continue }
+            defer { end = index }
+            guard let owner = projection.groupIDByRawItemID[row.id], owner.hasPrefix(EarlierSteps.idPrefix)
+            else { continue }
+            // The reader closing the row takes its steps with it.
+            if let group = context.indexByID[owner], case .toolGroup(let payload) = rows[group].payload,
+               payload.isExpanded { continue }
+            let surviving = newIDs ?? Set(projection.items.map(\.id))
+            newIDs = surviving
+            // The heading follows the new step; its ID stays on screen indefinitely.
+            let leaving = (index..<end).filter { !LiveHeading.isOwnRow(rows[$0]) && !surviving.contains(rows[$0].id) }
+            let rowIDs = leaving.map { rows[$0].id }
+            let waits = turnFolds == .clearOfReader || context.isScrolledBack
+                ? turnFoldDisturbsReader(rowIDs, in: context)
+                : leaving.contains { isRowInUse(at: $0, in: context) } || rowIDs.contains(where: context.wouldMoveVisibleAnswer)
+            if waits { held[row.id] = rowIDs }
+        }
+        return held
     }
 
     /// The sections `projection` newly folds that have to wait, with the rows on display each
@@ -450,6 +507,7 @@ final class TranscriptFolding {
         var newIDs: Set<String>?
         for item in projection.items {
             guard case .toolGroup(let payload) = item.payload, payload.section != nil, !payload.isExpanded,
+                  !EarlierSteps.isRow(item),
                   context.indexByID[item.id] == nil,
                   let start = context.indexByID[String(item.id.dropFirst(WorkSection.idPrefix.count))]
             else { continue }
@@ -521,6 +579,12 @@ final class TranscriptFolding {
         var holds = false
         for turnID in folding {
             let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs, in: context)
+            // The sole step summary and Worked row have the same height and trailing gap.
+            if rows.count == 1, let index = context.indexByID[rows[0]], EarlierSteps.isRow(context.rows[index]),
+               context.rows[index].spacingAfter == TurnWork.spacingAfter, !isRowInUse(at: index, in: context),
+               case .toolGroup(let previous) = context.rows[index].payload,
+               !previous.entries.isEmpty, let owner = projection.groupIDByRawItemID[previous.entries[0].id],
+               owner == TurnWork.idPrefix + turnID { continue }
             guard turnFolds == .clearOfReader
                 ? turnFoldDisturbsReader(rows, givesWayAbove: answerTop, in: context) : !rows.isEmpty
             else { continue }

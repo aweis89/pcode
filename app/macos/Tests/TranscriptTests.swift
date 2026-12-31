@@ -4964,6 +4964,8 @@ struct TranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        // Isolate visibility from the separate summary setting.
+        doc.foldsThoughts = false
         // Simulate preferences.json having thinking ON (e.g. turned on in another session).
         doc.showThinking = true
         #expect(doc.showThinking == true)

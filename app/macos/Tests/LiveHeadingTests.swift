@@ -41,10 +41,10 @@ struct LiveHeadingTests {
         #expect(placed([prose("a"), thought(streaming: false)]).ids == ["a", "thought", LiveHeading.rowID])
     }
 
-    @Test func aStreamingThoughtStandsInForIt() {
+    @Test func itStaysUnderAStreamingThought() {
         let result = placed([prose("a"), thought(streaming: true)])
-        #expect(result.id == nil)
-        #expect(result.ids == ["a", "thought"])
+        #expect(result.id == LiveHeading.rowID)
+        #expect(result.ids == ["a", "thought", LiveHeading.rowID])
     }
 
     @Test func itHeadsTheRunningCalls() {

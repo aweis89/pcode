@@ -48,6 +48,14 @@ struct MediaReferenceTests {
         }
     }
 
+    @Test func onlyFinishedDrawingsRecoverTheirFollowingProse() {
+        let drawing = "<svg><box>Start</box></svg>"
+        let source = "```svg\n" + drawing + "\n\n### Next\n\nKeep going."
+        #expect(MarkdownBlock.parse(source) == [.code("svg", drawing), .heading(3, "Next"), .text("Keep going.")])
+        #expect(MarkdownBlock.parse(source, isStreaming: true).count == 1)
+        #expect(MarkdownBlock.parse(source, isQuoted: true).count == 1)
+    }
+
     @Test func theFixturesLoad() { #expect(Self.cases.count > 8 && Self.comparisons.count > 4) }
 
     /// As `compare_block.py` reads it, which is how the Mac knows whose files to send.

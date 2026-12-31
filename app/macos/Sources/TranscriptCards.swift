@@ -726,6 +726,9 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     let tapButton = DisclosureHeaderButton()
     private var steps: ThinkingSteps?
     private(set) var look: Look?
+    private var wellHeight: CGFloat = 0
+    /// How much of its end is not shown yet (`concealTail`).
+    private(set) var concealedTail: CGFloat = 0
     /// A click folds or unfolds the thought: it is too long for the preview, and settled.
     private(set) var isExpandable = false
     /// Where thoughts fold on their own, an open one always shows that it can.
@@ -978,6 +981,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         self.onToggle = onToggle
         let isCaption = thinking.caption != nil
         setPulsing(thinking.isStreaming, isCaption: isCaption)
+        concealedTail = 0
         textView.layer?.mask = nil
         label.isHidden = isCaption
         well.isHidden = isCaption || look == .folded
@@ -1033,7 +1037,9 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let lastPreviewLine = preview?.hasMore == true ? preview?.frames.last : nil
         let textHeight = lastPreviewLine.map { ceil($0.maxY) } ?? fullHeight
         // One the reader folded opens again, even if the preview shows all of it.
-        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel) || (look == .folded && !foldsByItself)
+        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel)
+            || (look == .live && !thinking.isStreaming && fullHeight > 2 * typography.lineHeight(scale: Self.bodyScale))
+            || (look == .folded && !foldsByItself)
         let labelHeight = typography.lineHeight(scale: header.lineScale)
         let textY = runsIn ? top : top + labelHeight
         textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)
@@ -1044,9 +1050,9 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
             x: Self.textX, y: (baseline - (label.firstLineBaseline() ?? 0)).rounded(),
             width: labelWidth, height: labelTextHeight)
         let height = textY + textHeight + top
+        wellHeight = max(0, height - Self.wellMargin * 2)
         well.frame = CGRect(
-            x: -Self.wellOutset, y: Self.wellMargin,
-            width: width + Self.wellOutset * 2, height: max(0, height - Self.wellMargin * 2))
+            x: -Self.wellOutset, y: Self.wellMargin, width: width + Self.wellOutset * 2, height: wellHeight)
 
         let midY = baseline - header.opticalRise(header.labelFont(typography))
         glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)
@@ -1061,6 +1067,28 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         tapButton.setAccessibilityLabel(look == .folded ? "Show the whole thought" : "Fold this thought")
         configureChevron(animated: animatesChevron)
         return height
+    }
+
+    /// End the well `tail` points early, hiding the text past it. What just arrived shows as
+    /// the view scrolls to it, while the spinner under the well stays where it is.
+    func concealTail(_ tail: CGFloat) {
+        // The label's line always shows.
+        let tail = look == .live ? min(max(0, tail), max(0, wellHeight - textView.frame.minY)) : 0
+        guard abs(tail - concealedTail) > 0.01 else { return }
+        concealedTail = tail
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        well.frame.size.height = wellHeight - tail
+        if tail > 0 {
+            let mask = textView.layer?.mask ?? CALayer()
+            mask.backgroundColor = .black
+            mask.frame = CGRect(
+                x: 0, y: 0, width: textView.bounds.width, height: max(0, well.frame.maxY - textView.frame.minY))
+            textView.layer?.mask = mask
+        } else {
+            textView.layer?.mask = nil
+        }
+        CATransaction.commit()
     }
 
     /// `text` with its first line starting `indent` points in, after the label.

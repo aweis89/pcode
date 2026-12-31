@@ -1,5 +1,22 @@
 {
   "about": "`svg` blocks that name their colours: what the apps (`ThemedDrawing.swift`) and the terminal (`drawing_block.py`) read in each.",
+  "fences": [
+    {"name":"heading and prose", "source":"```svg\n<svg><box>Start</box></svg>\n\n### Next\n\nKeep going.", "recover":true},
+    {"name":"CRLF", "source":"```svg\r\n<svg><box>Start</box></svg>\r\nKeep going.", "recover":true},
+    {"name":"nested root", "source":"```svg\n<svg viewBox='0 0 300 100'><svg><text fill='{{text}}'>Hi</text></svg>\n</svg>\nKeep going.", "recover":true},
+    {"name":"comment", "source":"```svg\n<svg><!-- </svg>\n--><box>Start</box></svg>\nKeep going.", "recover":true},
+    {"name":"source only", "source":"```svg\n<svg width='40' height='40'><circle r='3'/></svg>\nKeep going.", "recover":false},
+    {"name":"unclosed root", "source":"```svg\n<svg><box>Start</box>\nKeep going.", "recover":false},
+    {"name":"unclosed comment", "source":"```svg\n<svg><!-- </svg>\nKeep going.", "recover":false},
+    {"name":"more XML", "source":"```svg\n<svg><box>Start</box></svg>\n<more/>", "recover":false},
+    {"name":"indented code", "source":"```svg\n<svg><box>Start</box></svg>\n    return x", "recover":false},
+    {"name":"longer fence", "source":"````svg\n<svg><box>Start</box></svg>\nKeep going.", "recover":false},
+    {"name":"tilde", "source":"~~~svg\n<svg><box>Start</box></svg>\nKeep going.", "recover":false},
+    {"name":"other language", "source":"```xml\n<svg><box>Start</box></svg>\nKeep going.", "recover":false},
+    {"name":"real closer", "source":"```svg\n<svg><box>Start</box></svg>\nKeep going.\n```", "recover":false},
+    {"name":"another fence", "source":"```svg\n<svg><box>Start</box></svg>\nKeep going.\n```python\nx = 1", "recover":false},
+    {"name":"normal", "source":"```svg\n<svg><box>Start</box></svg>\n```\nKeep going.", "recover":false}
+  ],
   "blocks": [
     {
       "name": "a drawing",

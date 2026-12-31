@@ -471,9 +471,14 @@ final class BlockActionButton: NSButton {
     }
 
     func setWidthExpanded(_ expanded: Bool) {
-        let symbol = expanded ? Self.collapseWidthSymbol : Self.expandWidthSymbol
-        let label = expanded ? Self.collapseWidthTitle : Self.expandWidthTitle
-        guard idleSymbol != symbol || idleAccessibilityTitle != label else { return }
+        setIdle(
+            symbol: expanded ? Self.collapseWidthSymbol : Self.expandWidthSymbol,
+            label: expanded ? Self.collapseWidthTitle : Self.expandWidthTitle)
+    }
+
+    /// Change what an icon-only button shows and says.
+    func setIdle(symbol: String, label: String) {
+        guard toolTip != label || idleSymbol != symbol || idleAccessibilityTitle != label else { return }
         idleSymbol = symbol
         idleAccessibilityTitle = label
         toolTip = label

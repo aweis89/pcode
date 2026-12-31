@@ -398,6 +398,9 @@ final class ScrollFollowing {
     /// The view is moving because the content is growing.
     var glidesWithGrowth: Bool { glide.isActive && !glide.isResumeGlide && followsBottom }
 
+    /// How far the view still has to go to show the end of what just arrived.
+    var glideDistance: CGFloat { glidesWithGrowth ? glide.remainingOffset : 0 }
+
     func stopGliding() { glide.reset() }
 
     func glideGently(over distance: CGFloat) { glide.startResumeGlide(offset: distance) }

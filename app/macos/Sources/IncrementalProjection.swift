@@ -17,9 +17,12 @@ struct ProjectionInputs {
     var itemizedTurnIDs: Set<String> = []
     /// Seconds each turn took, by `TurnWork.turnID`.
     var turnElapsed: [String: Double] = [:]
+    var foldSteps: Bool = false
+    var closingThoughtID: String?
     var foldSections: Bool = false
     /// Sections over although no message follows them yet, and sections left itemized for
-    /// now, both by `WorkSection.id(forFirstRowID:)`.
+    /// now, both by `WorkSection.id(forFirstRowID:)`. Steps left itemized are held too, by
+    /// their thought's ID.
     var closedSectionIDs: Set<String> = []
     var heldSectionIDs: Set<String> = []
 
@@ -41,6 +44,11 @@ struct ProjectionInputs {
     /// thread (`PreparedHistory`).
     func finishing(_ projection: ToolGrouper.Projection) -> ToolGrouper.Projection {
         var grouped = projection.groupingEvents(open: openEventIDs)
+        if foldSteps {
+            grouped = grouped.foldingEarlierSteps(
+                held: heldSectionIDs, expanded: expandedGroupIDs, foldsTurns: foldFinishedWork,
+                itemized: itemizedTurnIDs, closing: closingThoughtID)
+        }
         if foldSections {
             grouped = grouped.foldingWorkSections(
                 closed: closedSectionIDs, held: heldSectionIDs, expanded: expandedGroupIDs)
@@ -307,12 +315,17 @@ struct IncrementalProjector {
               old.hideThinking == new.hideThinking,
               old.demoteNotes == new.demoteNotes,
               old.foldFinishedWork == new.foldFinishedWork,
+              old.foldSteps == new.foldSteps,
               old.foldSections == new.foldSections,
               old.expansion.automatic == new.expansion.automatic
         else { return false }
         func agree(_ a: Set<String>, _ b: Set<String>) -> Bool {
             if a == b { return true }
             return a.symmetricDifference(b).allSatisfy { !mayConcern($0, baseIDs: baseIDs) }
+        }
+        if old.closingThoughtID != new.closingThoughtID,
+           [old.closingThoughtID, new.closingThoughtID].compactMap({ $0 }).contains(where: baseIDs.contains) {
+            return false
         }
         guard agree(old.expandedGroupIDs, new.expandedGroupIDs),
               agree(old.heldOpenIDs, new.heldOpenIDs),

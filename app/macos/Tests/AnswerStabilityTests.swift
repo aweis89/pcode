@@ -7,6 +7,35 @@ import Testing
 
 /// Hard rule: answer text on screen never moves up because a row above it shrank on its own.
 extension TranscriptTests {
+    @Test @MainActor func finalStepFoldsBeforeProseAndKeepsItsHeight() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.foldsFinishedWork = true
+        doc.foldsThoughts = true
+        let reducer = TranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Check", isSide: false, runID: "r"), reveal: false)
+        for n in 1...2 {
+            reducer.apply(.thinking(text: "Step \(n)", elapsedSeconds: 1), reveal: false)
+            doc.upsertItem(TranscriptItem(id: "call-\(n)", payload: .tool(PeekToolCall(
+                id: n, name: "shell", detail: "make", failed: false, elapsedSeconds: 1,
+                command: "make", output: "", isRunning: false, startedAt: nil), isExpanded: false)))
+        }
+        reducer.apply(.message(markdown: "All done."), reveal: false)
+        let summary = try #require(doc.items.first(where: EarlierSteps.isRow))
+        guard case .toolGroup(let group) = summary.payload else { Issue.record("No summary"); return }
+        #expect(group.section?.title == "2 steps")
+        #expect(group.totalCount == 2)
+        func answerY() throws -> CGFloat {
+            let index = try #require(doc.items.firstIndex { $0.kind == .prose })
+            return doc.layoutEngine.entries[index].yOffset
+        }
+        let y = try answerY()
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        #expect(doc.items.contains { $0.id.hasPrefix(TurnWork.idPrefix) })
+        #expect(try answerY() == y)
+    }
+
     @MainActor private static func stabilityDoc() -> (TranscriptScrollView, TranscriptDocumentView) {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)
@@ -21,6 +50,36 @@ extension TranscriptTests {
         doc.showThinking = true
         doc.cardHolds.minimumLiveCardSeconds = 0
         return (scrollView, doc)
+    }
+
+    @Test @MainActor func forgottenDrawingFenceSettlesBeforeItsProse() throws {
+        let drawing = "<svg><box>Start</box></svg>"
+        let source = "```svg\n" + drawing + "\n\n### Next\n\nKeep going."
+        let copy = TranscriptMarkdown.copyableSnippets(from: source)
+        #expect(copy.response == source)
+        #expect(copy.snippets == [CopySnippet(kind: .code(language: "svg"), text: drawing)])
+        let settler = MarkdownSettler()
+        for ch in source { #expect(settler.append(String(ch)).isEmpty) }
+        #expect(settler.finish().count == 3)
+        #expect(TranscriptMarkdown.parseBlocks(source + "\n```").count == 1)
+        #expect(TranscriptMarkdown.parseBlocks(source, recoverDrawing: false).count == 1)
+        for pinned in [true, false] {
+            let (scroll, doc) = Self.stabilityDoc()
+            defer { withExtendedLifetime(scroll) {} }
+            doc.beginStreamingTurn(prompt: "What happens?")
+            doc.beginStreamingMessage(id: "answer")
+            doc.appendStreamingDelta(String(repeating: "Earlier.\n\n", count: 26), reveal: false)
+            if !pinned { doc.handleWillStartLiveScroll(); scroll.contentView.scroll(to: .zero) }
+            doc.appendStreamingDelta(source + "\n")
+            #expect(!doc.items.contains { $0.plainText == "Keep going." })
+            doc.finishStreamingMessage(reveal: false)
+            let row = try #require(doc.items.firstIndex { $0.plainText == "Keep going." })
+            #expect(doc.items[row - 2].figure != nil)
+            let y = doc.layoutEngine.entries[row].yOffset
+            scroll.layoutSubtreeIfNeeded()
+            #expect(doc.layoutEngine.entries[row].yOffset == y)
+            if !pinned { doc.handleDidEndLiveScroll() }
+        }
     }
 
     @Test @MainActor func inlineQuestionKeepsItsPlaceAndReplaysBatches() throws {
@@ -98,6 +157,72 @@ extension TranscriptTests {
         doc.setItems([Self.prose("other", "No illustration")], pinToBottom: true)
         #expect(button.superview == nil)
         #expect(row.imageButtons.isEmpty)
+    }
+
+    /// The done button is only under the latest answer, and coming, changing or going on its own
+    /// never changes a row's height, however long the answer's last line is.
+    @Test @MainActor func theDoneButtonNeverMovesTheAnswer() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        func answer(_ id: String, _ text: String) -> TranscriptItem {
+            TranscriptItem(
+                id: id,
+                payload: .prose(
+                    markdown: text, referenceDefinitions: "", copyMarkdown: text, showCopyButton: true),
+                spacingAfter: 10)
+        }
+        for length in stride(from: 1, through: 60, by: 1) {
+            let text = String(repeating: "ab ", count: length)
+            doc.doneAction = nil
+            doc.setItems([answer("first-\(length)", text), answer("last-\(length)", text)], pinToBottom: true)
+            let first = try #require(doc.mountedRow(forItemID: "first-\(length)") as? ProseRowView)
+            let last = try #require(doc.mountedRow(forItemID: "last-\(length)") as? ProseRowView)
+            #expect(last.done.button.isHidden)
+            let height = last.frame.height, copy = last.copyButton.frame
+            for action in [DoneAction.markDone, .reopen, nil] {
+                doc.doneAction = action
+                #expect(first.done.button.isHidden)
+                #expect(last.done.button.isHidden == (action == nil))
+                #expect(last.frame.height == height, "\(length) words")
+                #expect(last.copyButton.frame == copy)
+            }
+        }
+
+        // A later answer takes it over without the session's state changing.
+        doc.setItems([answer("one", "First.")], pinToBottom: true)
+        doc.doneAction = .markDone
+        let one = try #require(doc.mountedRow(forItemID: "one") as? ProseRowView)
+        #expect(!one.done.button.isHidden)
+        doc.setItems([answer("one", "First."), answer("two", "Second.")], pinToBottom: true)
+        let two = try #require(doc.mountedRow(forItemID: "two") as? ProseRowView)
+        #expect(one.done.button.isHidden && !two.done.button.isHidden)
+
+        var pressed: [DoneAction] = []
+        doc.doneSync.onDone = { pressed.append($0) }
+        let button = two.done.button
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: doc.superview)
+        #expect(doc.hitTest(center) === button)
+        button.performClick(nil)
+        #expect(pressed == [.markDone])
+        #expect(doc.rowAccessibilityActions(at: 1).map(\.name).contains("Mark Done"))
+        withExtendedLifetime(scroll) {}
+    }
+
+    /// The sidebar can hear that a turn ended before the transcript does.
+    @Test @MainActor func theDoneButtonWaitsForTheTurnToEnd() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.setTurnLive(true) { _ in NSView() }
+        doc.beginStreamingTurn(prompt: "Go", isSide: false, turnID: "t1", forcePin: true, reveal: false)
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("All done.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        doc.doneAction = .markDone
+        func buttons() -> [NSButton] {
+            doc.subviews.compactMap { ($0 as? ProseRowView)?.done.button }.filter { !$0.isHidden }
+        }
+        #expect(buttons().isEmpty)
+        doc.setTurnLive(false) { _ in NSView() }
+        #expect(buttons().count == 1)
+        withExtendedLifetime(scroll) {}
     }
 
     /// A clip's controls sit under its picture, in room the row holds from the start.

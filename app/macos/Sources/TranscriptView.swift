@@ -86,6 +86,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let canExpandWidth: Bool
         let isWidthExpanded: Bool
         let tableSort: TableSort?
+        /// What its done button does, on the one row that has it.
+        let done: DoneAction?
     }
 
     /// No `oldValue`, so element edits stay in place.
@@ -131,6 +133,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastMountedState = nil
             knownMarks = nil
             answerRuleRow = (false, nil)
+            doneSync.rowsChanged()
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
             if sessionAssetsState.onChange != nil { scheduleSessionAssetsRefresh() }
         }
@@ -283,9 +286,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         didSet {
             guard foldsThoughts != oldValue else { return }
             relayThoughts()
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true)
         }
     }
-    /// The thought at the end, open until something follows it (`restAwakeThought`).
+    /// The latest thought, open until the model moves on from it (`restAwakeThought`).
     var awakeThoughtID: String?
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
@@ -345,6 +349,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
+    private(set) lazy var doneSync = TranscriptDoneSync(document: self)
     private(set) var rawItemIndexByID: [String: Int] = [:]
     var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.
@@ -886,6 +891,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
         }
         var actions: [NSAccessibilityCustomAction] = []
+        if let done = answerDone(forRow: item.id) { actions.append(action(done.action.title, done.perform)) }
         switch item.payload {
         case .prose:
             if let row = mountedViews[item.id] as? ProseRowView {
@@ -1047,11 +1053,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         cancelThinkingLayout()
         deferredThinkingID = nil
         shrinkHolds.rowsReplaced()
-        awakeThoughtID = nil
         clearActiveFoldGhostLayers()
         // A wholesale replace projects everything itself.
         projectionPending = false
         rawItems = newItems
+        awakeThoughtID = thoughtOverRunningCalls()
         editFoldRowsReplaced(by: newItems)
         following.dropSlack()
         rebuildRawItemIndexMap()
@@ -1589,8 +1595,23 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             return insertRawItem(item, at: insertAt)
         }
-        if existingRawIdx == nil, item.depth == 0 { restAwakeThought() }
-        if item.kind == .thinking, existingRawIdx.map({ $0 == rawItems.count - 1 }) ?? (insertAt == nil) {
+        let isNewRow = existingRawIdx == nil
+        // A title starts one with its first word.
+        let foldsSteps = foldSettings.foldsStepsNow
+        let startsStep = foldsSteps && EarlierSteps.startsStep(item)
+            && (existingRawIdx.map { rawItems[$0].isWordlessTitle == true } ?? true)
+        // Looked up while the step it ends is still on display.
+        let endingStep = reveal && startsStep ? EarlierSteps.current(in: items) : nil
+        let movesOn = foldsSteps && item.kind == .thinking ? startsStep : isNewRow && Self.movesOnFromThought(item)
+        let restedThoughtID = movesOn ? restAwakeThought(redraws: !startsStep) : nil
+        // Usually it folded away with its step; if not, it still has to take its look.
+        defer {
+            if item.kind == .thinking, let restedThoughtID, let index = itemIndexByID[restedThoughtID] {
+                relayRestedThought(at: index)
+            }
+        }
+        if item.kind == .thinking, !(foldsSteps && item.isWordlessTitle == true),
+           existingRawIdx.map({ $0 == rawItems.count - 1 }) ?? (insertAt == nil) {
             awakeThoughtID = item.id
         }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
@@ -1657,9 +1678,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             return max(0, items.count - 1)
         }
 
-        // Work after the text: the live heading goes back to the work.
-        if existingRawIdx == nil, item.depth == 0, Narration.isToolLike(item) || liveTurn.message == nil,
-           item.kind != .thinking { textFlow.stop() }
+        // Work or a thought after the text: the live heading goes back to it.
+        if existingRawIdx == nil, item.depth == 0, Narration.isToolLike(item) || liveTurn.message == nil {
+            textFlow.stop()
+        }
 
         // Batched: project once when the batch (or the next non-upsert change) needs it. The
         // fast path below reads display maps that are stale while a projection is pending.
@@ -1693,6 +1715,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         } else {
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && Narration.isToolLike(item))
+                // A new step folds the ones before it.
+                || startsStep
                 // A title joins the steps above it, and leaves them if it is written out after all.
                 || item.isWordlessTitle != existingRaw?.isWordlessTitle
         }
@@ -1718,6 +1742,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // If a parent settled before its last running nested child, animate the shift when
         // that child settles and collapses the nested group's 1-line preview.
         let nestedSettledLive = reveal && isNested && wasActiveBefore && !isActiveAfter
+        if let endingStep, endingStep != item.id {
+            startStep(item.id, foldingAway: endingStep, revealIDs: revealIDs)
+            return itemIndexByID[item.id] ?? max(0, items.count - 1)
+        }
         syncProjectedItems(
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
@@ -1726,6 +1754,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 // A listed row gliding from the running tail into its section.
                 || (reveal && listedRowChangedState && existingRawIdx != nil))
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
+    }
+
+    /// Glide the heading, not a snapshot of the outgoing text over the incoming thought.
+    private func startStep(_ id: String, foldingAway previous: String, revealIDs: Set<String>) {
+        if following.followsBottom, let index = itemIndexByID[previous],
+           layoutEngine.entries[index].yOffset < pcodeClipViewportRect.minY {
+            settlingAtTrueBottom { syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: nil) }
+        } else {
+            syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: nil, animateShift: true,
+                               leavingRoomUnder: following.followsBottom ? id : nil)
+        }
     }
 
     /// Insert a new row into `rawItems` (at the end without `insertAt`) and return its index.
@@ -1759,7 +1798,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         .init(
             groupTools: groupTools, showThinking: showThinking, demoteNotes: demoteNotes,
             autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWork, foldsSections: foldsSections,
-            isFinding: unfoldsForFind)
+            foldsThoughts: foldsThoughts, isFinding: unfoldsForFind)
     }
 
     /// What folding decides from, as things stand now.
@@ -1780,6 +1819,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 min($0.anchor.itemIndex, $0.focus.itemIndex)...max($0.anchor.itemIndex, $0.focus.itemIndex)
             },
             followsBottom: following.followsBottom,
+            isScrolledBack: following.mode == .userScrolledUp && !following.isHoldingAnswer,
             wouldMoveVisibleAnswer: { [unowned self] in foldWouldMoveVisibleAnswer($0) })
     }
 
@@ -2016,6 +2056,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true, isUserToggle: true)
     }
 
+    /// The live heading came, went or moved.
+    func reprojectForLiveHeading() {
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+    }
+
     /// Project `rawItems` again and bring the rows on display in line with the result: first
     /// work out what changed (`TranscriptChange`), then apply and animate it.
     ///
@@ -2032,7 +2077,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         isUserToggle: Bool = false,
         bypassCommandSectionHolds: Bool = false,
         inheritSplitWorkGroupOpenState: Bool = false,
-        turnFolds: TranscriptFolding.TurnFolds = .none
+        turnFolds: TranscriptFolding.TurnFolds = .none,
+        leavingRoomUnder roomThoughtID: String? = nil
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2052,6 +2098,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         var newItems = projection.items
         let firstHeld = holdTickers(in: &newItems)
         let headingStart = captureLiveHeadingStart()
+        let headingTop = liveHeadingID.flatMap { itemIndexByID[$0] }.map { layoutEngine.entries[$0].yOffset }
         placeLiveHeading(in: &newItems)
         if let row = foldRowsBelowEdit(in: &newItems) { matchingDisplayPrefix = min(matchingDisplayPrefix, row) }
         Self.normalizeStackedToolSpacings(&newItems)
@@ -2095,6 +2142,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
 
         mountViews(in: pcodeClipViewportRect)
+        // Only now do the rows above have the heights they keep.
+        if let headingTop, let index = roomThoughtID.flatMap({ itemIndexByID[$0] }) {
+            let entry = layoutEngine.entries[index]
+            let limit = entry.height + 3 * typography.lineHeight(scale: ThinkingCardView.bodyScale)
+            layoutEngine.reserveHeight(at: index, min(limit, headingTop - entry.yOffset - entry.spacingAfter))
+            mountViews(in: pcodeClipViewportRect)
+        }
         if !settlePresentationToggle {
             markUnreadIfOverflowedWhilePaused()
         }
@@ -3031,9 +3085,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring every row above to its final height before text of `messageID` lands below.
     private func settleRowsAbove(messageID: String) {
         textArrived()
+        // A reader may have put the last thought away already.
+        let closing = foldSettings.foldsStepsNow ? EarlierSteps.current(in: items) : nil
+        folding.closingThoughtID = closing
         restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
+        if closing != nil {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+        }
         closeWorkSection(beforeMessage: messageID)
         refreshLiveHeading()
     }
@@ -3776,9 +3836,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     // MARK: The live heading
 
-    private(set) var isTurnLive = false
+    var isTurnLive = false
     /// Whether text is arriving, which stands in for the live heading.
-    private lazy var textFlow: TextFlow = .init { [weak self] in
+    lazy var textFlow: TextFlow = .init { [weak self] in
         guard let self else { return false }
         // Still typing out what came: it has not gone quiet on screen yet.
         guard !self.reveals.isActive else { return false }
@@ -3787,9 +3847,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return true
     }
     /// The row the heading stands on.
-    private(set) var liveHeadingID: String?
+    var liveHeadingID: String?
     /// The first row shown as work under the heading (`LiveHeading.firstWorkID`).
-    private(set) var firstLiveWorkID: String?
+    var firstLiveWorkID: String?
     private(set) lazy var liveHeading: LiveHeadingModel = {
         let model = LiveHeadingModel(style: .init(typography: typography, theme: theme))
         // The row's highlight follows the line's width.
@@ -3799,81 +3859,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         return model
     }()
-    private(set) var liveHeadingView: NSView?
+    var liveHeadingView: NSView?
+    /// How far above its row the heading is drawn: the view is still scrolling to the lines a
+    /// thought just gained, and the spinner under them would drop a line and drift back up.
+    var liveHeadingLag: CGFloat = 0
+    /// The thought over the heading whose last lines wait for the scroll.
+    weak var concealedThought: ThinkingCardView?
 
-    /// A turn started or ended. `makeView` builds the heading's view, one for the whole turn.
-    func setTurnLive(_ live: Bool, makeView: (LiveHeadingModel) -> NSView) {
-        guard isTurnLive != live else { return }
-        if live { endEditFoldForLiveTurn() }
-        isTurnLive = live
-        textFlow.stop()
-        if live {
-            liveHeadingView?.removeFromSuperview()
-            let view = makeView(liveHeading)
-            view.wantsLayer = true
-            view.layer?.zPosition = 1
-            addSubview(view)
-            liveHeadingView = view
-        }
-        // A result can finish measuring before the turn change reaches us, or vice versa.
-        // Keep measuring it, but only show and reserve space for it once the turn is over.
-        resultFooterView?.isHidden = live || hidesRowsBelowEdit
-        if !live && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
-        refreshLiveHeading()
-        updateFooterLayout()
-    }
-
-    private func textArrived() {
-        if isTurnLive, !isReloadingHistory { textFlow.arrived() }
-    }
-
-    /// Project again if the heading is where it no longer belongs.
-    private func refreshLiveHeading() {
-        flushPendingProjection()
-        guard (liveHeadingID != nil) != (isTurnLive && !textFlow.isFlowing) else { return }
-        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
-    }
-
-    private func placeLiveHeading(in rows: inout [TranscriptItem]) {
-        let previous = liveHeadingID
-        liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
-        if let previous, previous != liveHeadingID { shrinkHolds.headingLeft(previous) }
-        firstLiveWorkID = LiveHeading.firstWorkID(under: liveHeadingID, in: rows)
-    }
-
-    /// Bring the heading's view in line with the row it stands on.
-    private func updateLiveHeading() {
-        guard let view = liveHeadingView else { return }
-        defer { liveHeading.onPlaced?() }
-        guard let id = liveHeadingID, let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index),
-              case .toolGroup(let group) = items[index].payload
-        else { return liveHeading.show(nil) }
-        liveHeading.restyle(.init(typography: typography, theme: theme))
-        liveHeading.show(.init(
-            summary: group.plainSummaryText, canExpand: !group.entries.isEmpty, isExpanded: group.isExpanded,
-            hasRunningCall: LiveHeading.hasRunningCall(in: items)))
-        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-        let column = columnMetrics(forAvailableWidth: availableWidth)
-        let span = rowHorizontalSpan(for: items[index], column: column, availableWidth: availableWidth)
-        let frame = CGRect(
-            x: span.x, y: layoutEngine.entries[index].yOffset, width: span.width, height: LiveHeading.height)
-        if view.frame != frame { view.frame = frame }
-    }
-
-    /// Where the heading is drawn on screen, if there is one.
-    private func captureLiveHeadingStart() -> CGFloat? {
-        guard liveHeadingID != nil, window != nil, !Motion.appKitReduceMotion, let view = liveHeadingView
-        else { return nil }
-        return view.frame.minY + Self.inFlightShift(of: view) - (enclosingScrollView?.contentView.bounds.minY ?? 0)
-    }
-
-    /// Move the heading from where it was to the row it stands on now, with the rows around it.
-    private func glideLiveHeading(from start: CGFloat, _ motion: Motion.Glide) {
-        guard liveHeadingID != nil, let view = liveHeadingView else { return }
-        let shift = start - (view.frame.minY - (enclosingScrollView?.contentView.bounds.minY ?? 0))
-        view.layer?.glideRow(
-            from: shift, limit: max(400, enclosingScrollView?.contentView.bounds.height ?? 400), motion)
-    }
 
     private func positionFooterAndHeading() {
         positionResultFooter()
@@ -4199,6 +4191,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let wasFollowing = following.paneLeft()
             completeAllReveals()
             stopDisplayLink()
+            updateLiveHeading()
             if wasFollowing {
                 reportGlide()
                 markUnreadIfOverflowedWhilePaused()
@@ -4722,6 +4715,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
 
         let markedRows = searchMarkRows()
+        let doneRowID = doneRowID
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
         releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
@@ -4763,7 +4757,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 appearanceGeneration: appearanceGeneration,
                 canExpandWidth: rowCanExpandWidth,
                 isWidthExpanded: rowIsWidthExpanded,
-                tableSort: tableSorts[item.id])
+                tableSort: tableSorts[item.id],
+                done: item.id == doneRowID ? doneAction : nil)
 
             // A watched job can remount the viewport between thinking deltas.
             // Keep the revision dirty until the next paint, but honor geometry changes.
@@ -5336,6 +5331,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
+                done: answerDone(forRow: item.id),
                 images: previews,
                 imageMaxWidth: standaloneMaxImageWidth,
                 // Offscreen measurements need the same space but must not decode anything.
@@ -5349,7 +5345,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 copyMarkdown: copyMarkdown,
                 width: width,
                 theme: theme,
-                turnActions: actions)
+                turnActions: actions,
+                done: answerDone(forRow: item.id))
 
         case (let view as CodeBlockView, .codeBlock(let lang, let code, let fullCopy, let showHeader, _, _)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (code as NSString).length)
@@ -6047,6 +6044,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 following.stopGliding()
             }
         }
+        if liveHeadingLag > 0 { updateLiveHeading() }
         reportGlide()
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).

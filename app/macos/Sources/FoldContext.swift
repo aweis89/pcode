@@ -14,6 +14,7 @@ struct FoldContext {
         var autoExpand: Set<AutoExpand> = []
         var foldsFinishedWork = true
         var foldsSections = true
+        var foldsThoughts = true
         /// The Find bar is up, which keeps finished work unfolded.
         var isFinding = false
 
@@ -21,6 +22,11 @@ struct FoldContext {
         /// calls or finished work left open the reader has asked to see the work.
         var foldsSectionsNow: Bool {
             foldsSections && foldsFinishedWork && groupTools && !demoteNotes && !isFinding
+        }
+
+        /// Whether a step folds away when the next one starts (`EarlierSteps`).
+        var foldsStepsNow: Bool {
+            foldsThoughts && showThinking && foldsFinishedWork && groupTools && !demoteNotes && !isFinding
         }
     }
 
@@ -46,6 +52,8 @@ struct FoldContext {
     var selectedRows: ClosedRange<Int>?
     /// Whether the view follows the end of the transcript.
     var followsBottom: Bool
+    /// Whether the reader scrolled up, away from where new rows arrive.
+    var isScrolledBack = false
     /// Whether folding a row (by ID) away would pull answer text on screen upward.
     var wouldMoveVisibleAnswer: (String) -> Bool
 
