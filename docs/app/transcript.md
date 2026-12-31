@@ -78,9 +78,9 @@ Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or 
 
 `⌃⌘T` and the eye in the title bar hide thinking and bring it back (in Peek, there is a button above the composer). Hidden thoughts stay recorded and appear immediately when turned back on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.
 
-While sub-agents run, they are listed on top of the editor, so you can see what each one is doing wherever you have scrolled. A question from one shows in orange on its line. When one finishes, its line becomes a link to its report, and stays until your next message.
+While sub-agents run, they are listed on top of the editor, so you can see what each one is doing wherever you have scrolled. A question from one shows in orange on its line. When one finishes, its line becomes a link to its report, and stays until your next turn. A message that steers the turn in progress doesn't clear it.
 
-Click the top line to collapse the list to a caret beside the model name, which shows how many are running, or turns orange when one needs you. Click it to bring the list back. Pcode remembers which you prefer.
+Click the top line to collapse the list to a caret beside the model name, which shows how many are running, or turns orange when one needs you. Click it to bring the list back. In a very short pane it opens the overview instead. Pcode remembers which you prefer.
 
 Click a running agent to read its stream and reply, or **All agents** for the [Sub-agent Overview](agents.md#sub-agent-overview). Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers. In the transcript, the line where the work was handed out ticks agents off as they finish; click it to see each one.
 
@@ -105,7 +105,7 @@ A long stretch of work would otherwise alternate between those rows and the summ
 - Hover a collapsed edit to read its diff: line numbers, syntax colors and changed words marked, in a card that widens to fit the code and scrolls when it is long. Other collapsed rows (commands, tools, groups, and notes) open on click rather than floating a popup over the transcript.
 - Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md).
 - Click a sub-agent's row to open its card in a split below the conversation. Click another to put it beside the first, and click an open one again to close it. The rows stay highlighted while their cards are open. See the [Sub-agent Overview](agents.md#sub-agent-overview).
-- Click a sub-agent's **Report** line to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
+- Click **Report** on a finished sub-agent's line above the editor to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
 
 ## Pictures, video, sound and documents
 

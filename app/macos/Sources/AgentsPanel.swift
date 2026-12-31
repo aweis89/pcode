@@ -12,8 +12,11 @@ struct AgentsPanel: Equatable {
     var hiddenCount = 0
     var runningCount = 0
     var finishedCount = 0
-    /// Of the finished ones, those that failed.
+    /// Of the finished ones, those that failed, and those that were stopped or never got to report.
     var failedCount = 0
+    var stoppedCount = 0
+    /// Finished agents with a report to open.
+    var reportedIDs: Set<String> = []
     var questionCount = 0
     /// The lead is done: only agents are still going.
     var isLeadIdle = false
@@ -32,8 +35,10 @@ struct AgentsPanel: Equatable {
         var panel = AgentsPanel(isLeadIdle: !isLeadBusy)
         panel.runningCount = listed.reduce(0) { $0 + ($1.isActive ? 1 : 0) }
         panel.finishedCount = listed.count - panel.runningCount
-        panel.failedCount = listed.reduce(0) { $0 + ($1.status == .failed ? 1 : 0) }
         let entries = listed.map(entry)
+        panel.failedCount = entries.reduce(0) { $0 + ($1.state == .failed ? 1 : 0) }
+        panel.stoppedCount = entries.reduce(0) { $0 + ($1.state == .cancelled ? 1 : 0) }
+        panel.reportedIDs = Set(listed.lazy.filter { !$0.isActive && !$0.reportMarkdown.isEmpty }.map(\.id))
         panel.questionCount = entries.reduce(0) { $0 + ($1.question == nil ? 0 : 1) }
         guard entries.count > rowLimit else {
             panel.rows = entries
@@ -52,19 +57,25 @@ struct AgentsPanel: Equatable {
     private static func entry(_ agent: InspectorAgentItem) -> ActiveAgents.Entry {
         var entry = ActiveAgents.entry(agent)
         if entry.state == .done {
-            let report = AgentReportResolver.stripWorkerHeader(agent.reportMarkdown)
+            // Only its opening: this runs again with every change in the session.
+            let opening = String(agent.reportMarkdown.prefix(4000))
+            let report = AgentReportResolver.parseSpill(opening)?.previewBody
+                ?? AgentReportResolver.stripWorkerHeader(opening)
             let preview = TranscriptEventCard.reportPreview(report[...])
             if !preview.isEmpty { entry.operation = preview }
         }
         return entry
     }
 
+    var doneCount: Int { finishedCount - failedCount - stoppedCount }
+
     /// "2 running · 1 done", or how they all ended.
     var summary: String {
         var parts: [String] = []
         if runningCount > 0 { parts.append("\(runningCount) running") }
-        if finishedCount > failedCount { parts.append("\(finishedCount - failedCount) done") }
+        if doneCount > 0 { parts.append("\(doneCount) done") }
         if failedCount > 0 { parts.append("\(failedCount) failed") }
+        if stoppedCount > 0 { parts.append("\(stoppedCount) stopped") }
         return parts.joined(separator: " · ")
     }
 
@@ -128,13 +139,35 @@ extension SessionPane {
     @MainActor
     func openFromPanel(_ entry: ActiveAgents.Entry) {
         guard entry.state.isFinished else { return showActiveAgent(entry.id) }
-        let reported = agentsStore.agent(for: entry.id)?.reportMarkdown.isEmpty == false
         _ = showAgentThread(
-            worker: entry.id, in: commandWorkspace, messageID: reported ? "report:" + entry.id : nil)
+            worker: entry.id, in: commandWorkspace,
+            messageID: agentsPanel.panel.reportedIDs.contains(entry.id) ? "report:" + entry.id : nil)
     }
 }
 
 // MARK: - Views
+
+/// Where a view of the session shows its sub-agents.
+enum AgentsPanelPlace {
+    /// On top of the editor, unless the reader closed it.
+    case panel
+    /// The pane is too short to spare the lines: the caret opens the overview instead.
+    case overview
+    /// Peek can't switch to an agent, so it only shows the count.
+    case countOnly
+
+    /// Below this the panel, the editor and its controls would leave no room to read.
+    static let minimumPaneHeight: CGFloat = 360
+
+    /// - Parameter paneHeight: 0 until the pane is laid out.
+    init(canSwitchAgents: Bool, paneHeight: CGFloat) {
+        guard canSwitchAgents else {
+            self = .countOnly
+            return
+        }
+        self = paneHeight > 0 && paneHeight < Self.minimumPaneHeight ? .overview : .panel
+    }
+}
 
 /// The panel's lines on top of the editor. Nothing while there are no agents, or it is closed.
 struct AgentsPanelView: View {
@@ -207,6 +240,7 @@ struct AgentsPanelView: View {
 
     private func row(_ entry: ActiveAgents.Entry) -> some View {
         let asks = entry.question != nil, finished = entry.state.isFinished
+        let hasReport = state.panel.reportedIDs.contains(entry.id)
         let quiet = Color(nsColor: ToolRowHeader.primaryColor(theme))
         return Button { pane.openFromPanel(entry) } label: {
             HStack(spacing: 7) {
@@ -222,7 +256,7 @@ struct AgentsPanelView: View {
                 if asks {
                     Text("Answer ›").fontWeight(.medium).foregroundStyle(Color.pcodeAttention).fixedSize()
                 } else if finished {
-                    Text(entry.state == .done ? "Report ›" : "Open ›").foregroundStyle(quiet).fixedSize()
+                    Text(hasReport ? "Report ›" : "Open ›").foregroundStyle(quiet).fixedSize()
                 } else {
                     if width >= 520, let model = entry.model {
                         Text(verbatim: WorkerIdentity.shortName(model))
@@ -246,7 +280,7 @@ struct AgentsPanelView: View {
         .accessibilityAddTraits(entry.id == selectedID ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(asks
             ? "\(entry.title), asks: \(entry.question ?? "")" : "\(entry.title), \(finished ? "finished, " : "")\(entry.operation)")
-        .accessibilityHint(asks ? "Opens the sub-agent to answer it" : finished ? "Opens its report" : "Opens the sub-agent")
+        .accessibilityHint(asks ? "Opens the sub-agent to answer it" : hasReport ? "Opens its report" : "Opens the sub-agent")
         .accessibilityAction { pane.openFromPanel(entry) }
     }
 
@@ -283,8 +317,7 @@ struct AgentsPanelView: View {
 struct AgentsPanelCaret: View {
     let pane: SessionPane
     @ObservedObject var state: AgentsPanelState
-    /// False where there is no panel to open (Peek), which only shows the count.
-    let canOpen: Bool
+    let place: AgentsPanelPlace
     /// Only the number, beside the text.
     var compact = false
     @AppStorage(AgentsPanelState.openKey) private var isOpen = true
@@ -292,14 +325,15 @@ struct AgentsPanelCaret: View {
 
     var body: some View {
         let panel = state.panel
-        if panel.count > 0, !(canOpen && isOpen) {
+        if panel.count > 0, !(place == .panel && isOpen) {
+            let canOpen = place != .countOnly
             let asks = panel.questionCount > 0
             let short = compact || !density.showsLabels
             let number = asks ? panel.questionCount : panel.runningCount > 0 ? panel.runningCount : panel.count
             let label = HStack(spacing: 4) {
                 if canOpen { Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold)) }
                 if panel.isLeadIdle, panel.runningCount > 0 { AgentsPanelSpinner() }
-                if short, panel.runningCount == 0 { Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)) }
+                if short, panel.doneCount == panel.count { Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)) }
                 Text(verbatim: short ? "\(number)" : panel.shortText).monospacedDigit().lineLimit(1)
             }
             .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
@@ -309,11 +343,13 @@ struct AgentsPanelCaret: View {
             .frame(minHeight: 20)
             let spoken = "Sub-agents: " + [panel.summary, panel.questionText].compactMap { $0 }.joined(separator: ", ")
             if canOpen {
-                Button { isOpen = true } label: { label.contentShape(Capsule()) }
+                Button {
+                    if place == .panel { isOpen = true } else { pane.showAgentOverview(in: pane.commandWorkspace) }
+                } label: { label.contentShape(Capsule()) }
                     .modifier(ComposerControl())
                     .help("Show sub-agents")
                     .accessibilityLabel(spoken)
-                    .accessibilityHint("Shows the sub-agents above the editor")
+                    .accessibilityHint("Shows the sub-agents")
                     .quickCornerBadge(.app(.nextAgent), in: pane.commandWorkspace, pane: pane)
             } else {
                 label.help(spoken).accessibilityLabel(spoken)

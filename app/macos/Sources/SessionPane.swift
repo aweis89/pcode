@@ -578,7 +578,7 @@ final class SessionPane: ObservableObject, Identifiable {
             if case .turnStarted(_, let isSide, _, _, _) = event, !isSide {
                 commandsStore.clearPostTurnFailedJobs()
             }
-            if Self.requiresImmediateInspectorUpdate(event) {
+            if Self.startsTurn(event) && !agentsStore.agents.isEmpty || Self.requiresImmediateInspectorUpdate(event) {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
                 agentsStore.apply(event, now: now)
@@ -595,6 +595,13 @@ final class SessionPane: ObservableObject, Identifiable {
                 pendingDeferredInspectorEvents?.append((event, now))
             }
         }
+    }
+
+    /// A new turn clears the finished sub-agents over the editor (`AgentsPanelState`), so a store
+    /// that holds any hears of it at once.
+    private static func startsTurn(_ event: HostEvent) -> Bool {
+        if case .turnStarted(_, let isSide, _, _, _) = event { return !isSide }
+        return false
     }
 
     /// Whether `events` ends inside an open main turn that delegated to a sub-agent, or has

@@ -1,38 +1,38 @@
-history: y=692 h=1112 c=1112 slack=0 pinned turn=t3/t3 | m2-b2@-10+46 p3@44+41 h3@97+48 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 | c1112 h1112 y692 turn:t3
-ask: y=692 h=1165 c=1165 slack=0 pinned gliding link turn=t2/t2 | m2-b2@-10+46 p3@44+41 h3@97+48 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 stream-turn-1-prompt@404+41 | c1165 glide+ h1165 turn:t2
-runs: y=692 h=1197 c=1197 slack=0 pinned gliding link turn=t2/t2 | m2-b2@-10+46 p3@44+41 h3@97+48 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 stream-turn-1-prompt@404+41 | c1197 h1197
-frames 6: y=698.5 h=1197 c=1197 slack=0 pinned gliding link turn=t3/t2 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | y692.5 y693 y694 y695.5 y697 y698.5
-leaves mid-glide: y=698.5 h=1197 c=1197 slack=0 paused unread turn=t3/t2 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | glide- pill+
-run 0: y=698.5 h=1337 c=1337 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1337 h1337 turn:t3
-run 1: y=698.5 h=1477 c=1477 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1477 h1477
-run 2: y=698.5 h=1617 c=1617 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1617 h1617
-run 3: y=698.5 h=1757 c=1757 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1757 h1757
-run 4: y=698.5 h=1897 c=1897 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1897 h1897
-run 5: y=698.5 h=1929 c=1929 slack=0 paused unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1929 h1929
-returns: y=698.5 h=1929 c=1929 slack=0 dwell unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | 
-run while dwelling: y=698.5 h=1961 c=1961 slack=0 dwell unread turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1961 h1961
-dwell over: y=698.5 h=1961 c=1961 slack=0 pinned resuming link turn=t3/t3 | m2-b2@-16.5+46 p3@37.5+41 h3@90.5+48 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | pill- glide+
-frames 8: y=730 h=1961 c=1961 slack=0 pinned resuming link turn=t3/t3 | p3@6+41 h3@59+48 n3-b0@115+25 a3@148+24 b3@172+24 m3-b0@204+46 m3-b1@258+46 m3-b2@312+46 stream-turn-1-prompt@366+41 a0@419+24 | y699.5...y730(8 #22e1ad)
-frames 8: y=788 h=1961 c=1961 slack=0 pinned resuming link turn=t3/t3 | h3@1+48 n3-b0@57+25 a3@90+24 b3@114+24 m3-b0@146+46 m3-b1@200+46 m3-b2@254+46 stream-turn-1-prompt@308+41 a0@361+24 c0@393+132 | y736.5...y788(8 #7275a7)
-frames 8: y=851.5 h=2069 c=2069 slack=0 pinned resuming link turn=t3/t3 | n3-b0@-6.5+25 a3@26.5+24 b3@50.5+24 m3-b0@82.5+46 m3-b1@136.5+46 m3-b2@190.5+46 stream-turn-1-prompt@244.5+41 a0@297.5+24 c0@329.5+132 | y795.5 y803.5 y811.5 y819.5 y827.5 y835.5 c2069 h2069 y843.5 y851.5
-frames 8: y=918.5 h=2069 c=2069 slack=0 pinned resuming link turn=t3/t3 | b3@-16.5+24 m3-b0@15.5+46 m3-b1@69.5+46 m3-b2@123.5+46 stream-turn-1-prompt@177.5+41 a0@230.5+24 c0@262.5+132 c1@402.5+132 | y860...y918.5(8 #fd0aad)
-frames 8: y=982.5 h=2160 c=2160 slack=0 pinned resuming link turn=t3/t3 | m3-b1@5.5+46 m3-b2@59.5+46 stream-turn-1-prompt@113.5+41 a0@166.5+24 c0@198.5+132 c1@338.5+132 | y927...y974.5(7 #a57ca6) c2160 h2160 y982.5
-say: y=982.5 h=2234 c=2234 slack=0 pinned resuming link turn=t3/t3 | m3-b1@5.5+46 m3-b2@59.5+46 stream-turn-1-prompt@113.5+41 a0@166.5+24 c0@198.5+132 c1@338.5+132 | c2197 h2197 c2234 h2234
-frames 300: y=1814 h=2234 c=2234 slack=0 pinned turn=t4/t3 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | y990.5...y1814(211 #21400e) glide-
-leaves at rest: y=1814 h=2234 c=2234 slack=0 paused turn=t4/t3 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
-returns, nothing new: y=1814 h=2234 c=2234 slack=0 pinned turn=t4/t3 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
-leaves: y=1814 h=2234 c=2234 slack=0 paused turn=t4/t3 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
-shrinks away: y=1814 h=2234 c=2234 slack=0 paused turn=t4/t4 | c4@-73+132 c5@67+132 d@207+115* n-b0@330+25 n-b1@367+25 | turn:t4
-grows a little: y=1814 h=2266 c=2266 slack=0 paused unread turn=t4/t4 | c4@-73+132 c5@67+132 d@207+115* n-b0@330+25 n-b1@367+25 e@404+24 | c2266 h2266 pill+
-reader wheels: y=1714 h=2198 c=2198 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | c2198 h2198 y1714
-forced pause: y=1714 h=2198 c=2198 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | 
-returns: y=1714 h=2198 c=2198 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | 
-jump: y=1778 h=2198 c=2198 slack=0 pinned turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 | pill- y1778
-leaves again: y=1778 h=2198 c=2198 slack=0 paused turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 | 
-run: y=1778 h=2930 c=2930 slack=0 paused unread turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 c6@404+132 | c2338 h2338 pill+ c2478 h2478 c2618 h2618 c2758 h2758 c2898 h2898 c2930 h2930
-jump while away: y=2618 h=3038 c=3038 slack=0 pinned turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 | pill- y2510 c3038 h3038 y2618
-run: y=2618 h=3178 c=3178 slack=0 pinned gliding link turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | c3178 glide+ h3178
-window hidden: y=2618 h=3178 c=3178 slack=0 paused unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | glide- pill+
-run: y=2618 h=3369 c=3369 slack=0 paused unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | c3369 h3369
-returns: y=2618 h=3369 c=3369 slack=0 dwell unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | 
-reader scrolls during dwell: y=2588 h=3369 c=3369 slack=0 up unread turn=t4/t4 | c8@-126+132 c9@14+132 c10@154+132 c11@294+132 | y2588
+history: y=668 h=1088 c=1088 slack=0 pinned turn=t3/t3 | m2-b2@-2+46 p3@52+41 h3@105+40 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 | c1088 h1088 y668 turn:t3
+ask: y=668 h=1141 c=1141 slack=0 pinned gliding link turn=t2/t2 | m2-b2@-2+46 p3@52+41 h3@105+40 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 stream-turn-1-prompt@404+41 | c1141 glide+ h1141 turn:t2
+runs: y=668 h=1173 c=1173 slack=0 pinned gliding link turn=t2/t2 | m2-b2@-2+46 p3@52+41 h3@105+40 n3-b0@153+25 a3@186+24 b3@210+24 m3-b0@242+46 m3-b1@296+46 m3-b2@350+46 stream-turn-1-prompt@404+41 | c1173 h1173
+frames 6: y=674.5 h=1173 c=1173 slack=0 pinned gliding link turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | y668.5 y669 y670 y671.5 y673 y674.5
+leaves mid-glide: y=674.5 h=1173 c=1173 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | glide- pill+
+run 0: y=674.5 h=1313 c=1313 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1313 h1313
+run 1: y=674.5 h=1453 c=1453 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1453 h1453
+run 2: y=674.5 h=1593 c=1593 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1593 h1593
+run 3: y=674.5 h=1733 c=1733 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1733 h1733
+run 4: y=674.5 h=1873 c=1873 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1873 h1873
+run 5: y=674.5 h=1905 c=1905 slack=0 paused unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1905 h1905
+returns: y=674.5 h=1905 c=1905 slack=0 dwell unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | 
+run while dwelling: y=674.5 h=1937 c=1937 slack=0 dwell unread turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | c1937 h1937
+dwell over: y=674.5 h=1937 c=1937 slack=0 pinned resuming link turn=t2/t2 | m2-b2@-8.5+46 p3@45.5+41 h3@98.5+40 n3-b0@146.5+25 a3@179.5+24 b3@203.5+24 m3-b0@235.5+46 m3-b1@289.5+46 m3-b2@343.5+46 stream-turn-1-prompt@397.5+41 | pill- glide+
+frames 8: y=706 h=1937 c=1937 slack=0 pinned resuming link turn=t3/t2 | m2-b2@-40+46 p3@14+41 h3@67+40 n3-b0@115+25 a3@148+24 b3@172+24 m3-b0@204+46 m3-b1@258+46 m3-b2@312+46 stream-turn-1-prompt@366+41 a0@419+24 | y675.5...y706(8 #8ca1b3)
+frames 8: y=764 h=1937 c=1937 slack=0 pinned resuming link turn=t3/t2 | h3@9+40 n3-b0@57+25 a3@90+24 b3@114+24 m3-b0@146+46 m3-b1@200+46 m3-b2@254+46 stream-turn-1-prompt@308+41 a0@361+24 c0@393+132 | y712.5...y764(8 #4b0d63)
+frames 8: y=827.5 h=2045 c=2045 slack=0 pinned resuming link turn=t3/t2 | n3-b0@-6.5+25 a3@26.5+24 b3@50.5+24 m3-b0@82.5+46 m3-b1@136.5+46 m3-b2@190.5+46 stream-turn-1-prompt@244.5+41 a0@297.5+24 c0@329.5+132 | y771.5 y779.5 y787.5 y795.5 y803.5 y811.5 c2045 h2045 y819.5 y827.5
+frames 8: y=894.5 h=2045 c=2045 slack=0 pinned resuming link turn=t3/t2 | b3@-16.5+24 m3-b0@15.5+46 m3-b1@69.5+46 m3-b2@123.5+46 stream-turn-1-prompt@177.5+41 a0@230.5+24 c0@262.5+132 c1@402.5+132 | y836...y894.5(8 #447af0)
+frames 8: y=958.5 h=2136 c=2136 slack=0 pinned resuming link turn=t3/t2 | m3-b1@5.5+46 m3-b2@59.5+46 stream-turn-1-prompt@113.5+41 a0@166.5+24 c0@198.5+132 c1@338.5+132 | y903...y950.5(7 #542e10) c2136 h2136 y958.5
+say: y=958.5 h=2210 c=2210 slack=0 pinned resuming link turn=t3/t2 | m3-b1@5.5+46 m3-b2@59.5+46 stream-turn-1-prompt@113.5+41 a0@166.5+24 c0@198.5+132 c1@338.5+132 | c2173 h2173 c2210 h2210
+frames 300: y=1790 h=2210 c=2210 slack=0 pinned turn=t4/t2 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | y966.5...y1790(211 #f97929) glide-
+leaves at rest: y=1790 h=2210 c=2210 slack=0 paused turn=t4/t2 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
+returns, nothing new: y=1790 h=2210 c=2210 slack=0 pinned turn=t4/t2 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
+leaves: y=1790 h=2210 c=2210 slack=0 paused turn=t4/t2 | c4@-73+132 c5@67+132 d@207+115 n-b0@330+25 n-b1@367+25 | 
+shrinks away: y=1790 h=2210 c=2210 slack=0 paused turn=t4/t4 | c4@-73+132 c5@67+132 d@207+115* n-b0@330+25 n-b1@367+25 | turn:t4
+grows a little: y=1790 h=2242 c=2242 slack=0 paused unread turn=t4/t4 | c4@-73+132 c5@67+132 d@207+115* n-b0@330+25 n-b1@367+25 e@404+24 | c2242 h2242 pill+
+reader wheels: y=1690 h=2174 c=2174 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | c2174 h2174 y1690
+forced pause: y=1690 h=2174 c=2174 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | 
+returns: y=1690 h=2174 c=2174 slack=0 up unread turn=t4/t4 | c3@-113+132 c4@27+132 c5@167+132 d@307+47 n-b0@362+25 n-b1@399+25 | 
+jump: y=1754 h=2174 c=2174 slack=0 pinned turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 | pill- y1754
+leaves again: y=1754 h=2174 c=2174 slack=0 paused turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 | 
+run: y=1754 h=2906 c=2906 slack=0 paused unread turn=t4/t4 | c4@-37+132 c5@103+132 d@243+47 n-b0@298+25 n-b1@335+25 e@372+24 c6@404+132 | c2314 h2314 pill+ c2454 h2454 c2594 h2594 c2734 h2734 c2874 h2874 c2906 h2906
+jump while away: y=2594 h=3014 c=3014 slack=0 pinned turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 | pill- y2486 c3014 h3014 y2594
+run: y=2594 h=3154 c=3154 slack=0 pinned gliding link turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | c3154 glide+ h3154
+window hidden: y=2594 h=3154 c=3154 slack=0 paused unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | glide- pill+
+run: y=2594 h=3345 c=3345 slack=0 paused unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | c3345 h3345
+returns: y=2594 h=3345 c=3345 slack=0 dwell unread turn=t4/t4 | c9@-16+132 c10@124+132 c11@264+132 f@404+132 | 
+reader scrolls during dwell: y=2564 h=3345 c=3345 slack=0 up unread turn=t4/t4 | c8@-126+132 c9@14+132 c10@154+132 c11@294+132 | y2564

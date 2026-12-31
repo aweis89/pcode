@@ -171,10 +171,9 @@ import Testing
         let resolved = TranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .resolvedError))
         #expect(Self.projectSections([Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a"), resolved] + next)
             .items.contains { $0.id == "err" })
-        // An agent's report is part of the section it lands in; an error is not.
-        let report = Self.prompt("report", "w1\nAll good", source: "worker", main: false)
+        // An error is not part of the section it lands in.
         let error = TranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .error))
-        let rows = [Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a"), report, error] + next
+        let rows = [Self.prompt("p"), Self.prose("n1", "Go."), Self.tool("a"), error] + next
         #expect(Self.projectSections(rows).items.map(\.id) == ["p", "work-section-n1-b0", "err", "n2-b0", "call-z"])
     }
 
@@ -214,8 +213,8 @@ import Testing
     // MARK: The fuller reply
 
     @Test func aShortLastWordLeavesTheHeadingOnTheWriteUp() throws {
-        let report = Self.prompt("report", "w1\nAll good", source: "worker", main: false)
-        let rows = [Self.prompt("p"), Self.tool("a"), Self.prose("long", Self.writeUp), report,
+        // As when an agent reports back after the write-up, which adds no row of its own.
+        let rows = [Self.prompt("p"), Self.tool("a"), Self.prose("long", Self.writeUp),
                     Self.prose("short", "Already covered above.", answer: true)]
         #expect(Narration.latestAnswerStart(in: rows)?.messageID == "short")
         #expect(Narration.leadingAnswerStart(in: rows)?.messageID == "long")

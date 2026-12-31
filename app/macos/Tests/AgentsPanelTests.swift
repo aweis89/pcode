@@ -52,6 +52,48 @@ struct AgentsPanelTests {
         #expect(state.panel.count == 0)
     }
 
+    @Test func stoppedAgentsAreNotCalledDone() {
+        let agents = [Self.agent(1, status: .cancelled), Self.agent(2, status: .incomplete), Self.agent(3, status: .completed)]
+        let panel = AgentsPanel.build(agents: agents, finished: ["w1", "w2", "w3"], isLeadBusy: false)
+        #expect(panel.summary == "1 done · 2 stopped")
+        // Nothing to open: the line doesn't promise a report.
+        #expect(panel.reportedIDs.isEmpty)
+    }
+
+    @Test func aStoredReportPreviewsItsWordsNotWhereItIsStored() {
+        let stored = "[Tool output too large (90,000 chars); stored to handle 'a/b.0'. Read it with read_tool_result(handle='a/b.0').]\n"
+            + "---\nworker_id: w1\n---\n\nAll fine."
+        let panel = AgentsPanel.build(
+            agents: [Self.agent(1, status: .completed, report: stored)], finished: ["w1"], isLeadBusy: false)
+        #expect(panel.rows.first?.operation == "All fine.")
+        #expect(panel.reportedIDs == ["w1"])
+    }
+
+    @Test func aShortPaneKeepsItsRoomForTheTranscript() {
+        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 700) == .panel)
+        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 240) == .overview)
+        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 0) == .panel)
+        #expect(AgentsPanelPlace(canSwitchAgents: false, paneHeight: 700) == .countOnly)
+    }
+
+    /// After a reconnect the history waits for the Inspector, but a new turn must still clear these.
+    @Test func aNewTurnReachesThePanelWhileHistoryIsDeferred() {
+        let (_, session) = Self.state()
+        defer { session.stop() }
+        let pane = SessionPane(composer: session, directory: FileManager.default.temporaryDirectory.path, sessionID: "panel")
+        let turn: [HostEvent] = [
+            .turnStarted(prompt: "Go", isSide: false, runID: "a"),
+            .toolStarted(callID: "d", parentCallID: "", name: "delegate_task", detail: "x", command: "", purpose: ""),
+            .turnEnded(status: .complete),
+        ]
+        for event in turn { pane.applyInspectorEvent(event) }
+        #expect(!pane.agentsStore.agents.isEmpty)
+        pane.applyInspectorEvent(.history(turn))
+        let before = pane.agentsStore.readerTurnIndex
+        pane.applyInspectorEvent(.turnStarted(prompt: "Next", isSide: false, runID: "b"))
+        #expect(pane.agentsStore.readerTurnIndex == before + 1)
+    }
+
     @Test func openingAnOldSessionListsNothing() {
         let (state, session) = Self.state()
         defer { session.stop() }

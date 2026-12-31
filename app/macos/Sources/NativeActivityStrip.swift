@@ -28,6 +28,8 @@ struct NativeActivityStrip: View {
     var showsThinkingToggle: Bool? = nil
     /// A sub-agent's stream covers the transcript.
     var viewingWorker = false
+    /// The editor is put away, and the sub-agents listed on it.
+    var hidesAgentsPanel = false
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.
     var showsCompactStop = false
@@ -178,8 +180,8 @@ struct NativeActivityStrip: View {
             if status.busy && session.state.isOnlyMCPWork {
                 Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
                     .pcodeIdealWidth(atMost: density.textCap)
-            } else if status.busy, viewingWorker, let agentsStore {
-                // Over Main, the agents section at the transcript's end says it.
+            } else if status.busy, viewingWorker || hidesAgentsPanel, let agentsStore {
+                // Otherwise the panel on the editor, or its caret, says it.
                 ActivityStripDetailView(
                     busy: status.busy,
                     agentsStore: agentsStore,

@@ -277,7 +277,7 @@ extension Narration {
         return false
     }
 
-    /// A job (whatever its exit code) or an agent reporting back, not someone asking for something.
+    /// A job reporting back (whatever its exit code), not someone asking for something.
     static func isRoutineEvent(_ item: TranscriptItem) -> Bool {
         item.promptSource == "event_group" || item.eventCard?.quiet == true
     }
