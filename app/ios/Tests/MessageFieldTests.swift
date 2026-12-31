@@ -86,20 +86,21 @@ import UIKit
         try await until { field.isFirstResponder && field.isEditable }
     }
 
-    @Test func lockKeepsVisibleDictationThroughKeyboardRollback() async throws {
+    @Test(arguments: ["A draft with speech", "Yes"])
+    func lockKeepsVisibleDictationThroughKeyboardRollback(_ visible: String) async throws {
         let model = Model()
         let (window, field) = try await host(model)
         defer { window.isHidden = true }
         field.becomeFirstResponder()
         #expect(UIApplication.shared.isIdleTimerDisabled)
-        field.text = "A draft with speech"
+        field.text = visible
         let center = NotificationCenter.default
         center.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
-        #expect(model.text == "A draft with speech")
+        #expect(model.text == visible)
         field.text = "A draft"
         field.delegate?.textViewDidChange?(field)
         center.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared)
-        #expect(field.text == "A draft with speech")
+        #expect(field.text == visible)
         field.text = ""
         field.delegate?.textViewDidChange?(field)
         #expect(model.text.isEmpty)

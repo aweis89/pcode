@@ -97,7 +97,7 @@ struct MessageField: UIViewRepresentable {
             guard let editor, editor.isFirstResponder, isEnabled else { return }
             interrupted = true
             releaseDisplay()
-            if field.text == lastText, editor.text != lastText, editor.text.count >= field.text.count {
+            if field.text == lastText, editor.text != lastText, !editor.text.isEmpty {
                 lastText = editor.text
                 field.text = editor.text
             }
@@ -157,9 +157,8 @@ struct MessageField: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             // Losing the keyboard can retract provisional text while the phone locks.
-            if interrupted {
-                guard field.text == lastText, textView.text.count >= field.text.count else { return }
-            } else if textView.isFirstResponder { editing() }
+            guard !interrupted else { return }
+            if textView.isFirstResponder { editing() }
             lastText = textView.text
             field.text = textView.text
         }
