@@ -369,7 +369,7 @@ struct NativeSessionPaneContent: View {
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
-                SessionQuestionScope(workspace: workspace, pane: pane, interactive: interactive) { expanded in
+                SessionQuestionScope(workspace: workspace, pane: pane, interactive: interactive && !showsResult) { expanded in
                     trayContent(
                         geometry: geometry, maxEditor: maxEditor, editorHeight: editorHeight, cardWidth: cardWidth,
                         completionMaxHeight: completionMaxHeight, showsResult: showsResult, peekResult: peekResult,
@@ -983,7 +983,7 @@ struct NativeSessionPaneContent: View {
         return VStack(spacing: Self.stripCardSpacing) {
             cards(
                 verticalPadding: noticeVerticalPadding, paneHeight: geometry.size.height,
-                showsQuestion: interactive, questionHidesComposer: qHides,
+                showsQuestion: interactive && !showsResult, questionHidesComposer: qHides,
                 editorShown: workerID == nil && !hideComposer)
             if workerID == nil, !hideComposer, let edit = session.promptEdit {
                 PromptEditBar(session: session, edit: edit, accent: Color(nsColor: theme.accent))

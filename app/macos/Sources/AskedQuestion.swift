@@ -47,12 +47,27 @@ final class QuestionDraft: ObservableObject {
     /// Put away in its session, to read what led to it.
     @Published var folded = false
     private var openRequested = false
-    private let deliver: @MainActor (String) async -> Bool
+    @Published private(set) var sentIndices: Set<Int> = []
+    private let deliver: @MainActor (String, [Int: AnsweredQuestion]) async -> Bool
 
-    init(_ questions: [AskedQuestion], deliver: @escaping @MainActor (String) async -> Bool) {
+    convenience init(_ questions: [AskedQuestion], deliver: @escaping @MainActor (String) async -> Bool) {
+        self.init(questions, sentAnswers: [:]) { text, _ in await deliver(text) }
+    }
+
+    init(
+        _ questions: [AskedQuestion], sentAnswers: [Int: AnsweredQuestion],
+        deliver: @escaping @MainActor (String, [Int: AnsweredQuestion]) async -> Bool
+    ) {
         self.questions = questions
         self.deliver = deliver
         answers = questions.map { _ in Answer() }
+        for (index, sent) in sentAnswers where questions.indices.contains(index) {
+            let options = questions[index].options
+            let picked = Set(options.indices.filter { sent.picked.contains(options[$0].label) })
+            answers[index] = Answer(picked: picked, typed: sent.typed, skipped: sent.skipped)
+            sentIndices.insert(index)
+        }
+        step = questions.indices.first { !sentIndices.contains($0) } ?? 0
     }
 
     /// The user asked to see it again, which a draft in the editor doesn't stop.
@@ -76,8 +91,11 @@ final class QuestionDraft: ObservableObject {
         showsModeSwitch && (answer.picked.isEmpty || (answer.picked.count == 1 && answer.trimmed.isEmpty))
     }
     var isLast: Bool { step == questions.count - 1 }
-    var isComplete: Bool { !answers.contains { $0.isEmpty } }
-    var isStarted: Bool { answers.contains { !$0.isEmpty } }
+    private var ready: [Int] { answers.indices.filter { !sentIndices.contains($0) && !answers[$0].isEmpty } }
+    var unsentCount: Int { ready.count }
+    var remainingCount: Int { questions.count - sentIndices.count - unsentCount }
+    var isComplete: Bool { remainingCount == 0 }
+    var isStarted: Bool { unsentCount > 0 }
     var isBusy: Bool { phase == .sending || phase == .sent }
     /// What the one button does. A pick needs none: it moves on, and the last one sends. Only
     /// the reader knows when they are done typing, or ticking answers off.
@@ -91,7 +109,7 @@ final class QuestionDraft: ObservableObject {
 
     private var nextOpen: Int? {
         let order = Array(questions.indices[(step + 1)...]) + Array(questions.indices[..<step])
-        return order.first { answers[$0].isEmpty }
+        return order.first { !sentIndices.contains($0) && answers[$0].isEmpty }
     }
 
     func title(of index: Int) -> String {
@@ -99,7 +117,7 @@ final class QuestionDraft: ObservableObject {
     }
 
     func show(_ index: Int) {
-        guard questions.indices.contains(index), !isBusy else { return }
+        guard questions.indices.contains(index), !sentIndices.contains(index), !isBusy else { return }
         step = index
         highlighted = nil
     }
@@ -141,13 +159,13 @@ final class QuestionDraft: ObservableObject {
     }
 
     func pressButton() {
-        if canSkip { skip() } else { advance() }
+        if phase == .failed { sendPartial() } else if canSkip { skip() } else { advance() }
     }
 
     /// On to the next question without an answer, or send them all.
     func advance() {
         guard canAdvance else { return }
-        if let nextOpen { show(nextOpen) } else { send() }
+        if let nextOpen { show(nextOpen) } else { sendPartial() }
     }
 
     func handle(_ key: Key) -> Bool {
@@ -167,18 +185,20 @@ final class QuestionDraft: ObservableObject {
         case .several:
             guard canSwitchMode else { return false }
             switchMode()
-        case .left: show(step - 1)
-        case .right: show(step + 1)
+        case .left:
+            if let previous = (0..<step).last(where: { !sentIndices.contains($0) }) { show(previous) }
+        case .right:
+            if let next = questions.indices.first(where: { $0 > step && !sentIndices.contains($0) }) { show(next) }
         case .enter:
-            if let highlighted { pick(highlighted) } else { advance() }
+            if let highlighted { pick(highlighted) } else if phase == .failed { sendPartial() } else { advance() }
         }
         return true
     }
 
     /// What the agent reads and what the transcript styles: each question with its header,
     /// picked option(s), typed prose, or skipped note.
-    var text: String {
-        let entries = zip(questions, answers).map { question, answer in
+    var entries: [AnsweredQuestion] {
+        zip(questions, answers).map { question, answer in
             let picks = answer.picked.sorted().map { question.options[$0].label }
             return AnsweredQuestion(
                 header: question.header,
@@ -188,14 +208,40 @@ final class QuestionDraft: ObservableObject {
                 skipped: answer.skipped
             )
         }
-        return AnsweredQuestion.format(entries)
     }
 
-    private func send() {
-        guard isComplete, !isBusy else { return }
-        phase = .sending
+    var text: String {
+        let entries = entries
+        let reply = AnsweredQuestion.format(ready.map { entries[$0] })
+        let pending = questions.indices.compactMap { index -> String? in
+            guard !sentIndices.contains(index), answers[index].isEmpty else { return nil }
+            let question = questions[index]
+            return question.header.isEmpty ? question.question : question.header
+        }
+        return pending.isEmpty ? reply : reply + AnsweredQuestion.pendingPrefix + pending.joined(separator: ", ")
+    }
+
+    /// The prompt contains only this batch. The attention flag keeps all sent
+    /// answers under the original indices so any surface can resume the draft.
+    func sendPartial() {
+        let batch = ready
+        guard !batch.isEmpty, !isBusy else { return }
+        let sent = sentIndices.union(batch)
+        let entries = entries
+        let progress = Dictionary(uniqueKeysWithValues: sent.map { ($0, entries[$0]) })
         let text = text
-        Task { phase = await deliver(text) ? .sent : .failed }
+        phase = .sending
+        Task {
+            guard await deliver(text, progress) else { phase = .failed; return }
+            sentIndices = sent
+            highlighted = nil
+            if let next = questions.indices.first(where: { !sent.contains($0) }) {
+                step = next
+                phase = .answering
+            } else {
+                phase = .sent
+            }
+        }
     }
 }
 
@@ -304,30 +350,17 @@ struct QuestionForm<FooterLeading: View>: View {
                         .accessibilityAddTraits(.isHeader)
                     if draft.multiSelect || draft.showsModeSwitch { mode }
                 }
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
-                            if index > 0 {
-                                Rectangle().fill(hairline).frame(height: 1)
-                            }
-                            QuestionOptionRow(
-                                number: index + 1, option: option, multiSelect: draft.multiSelect,
-                                picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
-                                sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
-                            ) {
-                                if !Self.isSecondClick { draft.pick(index) }
-                            }
-                            .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+                Group {
+                    if maxAnswersHeight.isInfinite {
+                        options
+                    } else {
+                        ScrollView {
+                            options.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                         }
-                        if !draft.current.options.isEmpty {
-                            Rectangle().fill(hairline).frame(height: 1)
-                        }
-                        ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: min(answersHeight, maxAnswersHeight))
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(answersHeight, maxAnswersHeight))
                 .background(
                     Color.primary.opacity(colorScheme == .dark ? 0.035 : 0.025),
                     in: groupShape
@@ -348,6 +381,28 @@ struct QuestionForm<FooterLeading: View>: View {
         .allowsHitTesting(!draft.isBusy)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.step)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.phase)
+    }
+
+    private var options: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
+                if index > 0 {
+                    Rectangle().fill(hairline).frame(height: 1)
+                }
+                QuestionOptionRow(
+                    number: index + 1, option: option, multiSelect: draft.multiSelect,
+                    picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
+                    sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
+                ) {
+                    if !Self.isSecondClick { draft.pick(index) }
+                }
+                .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+            }
+            if !draft.current.options.isEmpty {
+                Rectangle().fill(hairline).frame(height: 1)
+            }
+            ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+        }
     }
 
     /// The second half of a double-click, which would land on the next question. Only a mouse
@@ -439,6 +494,13 @@ struct QuestionForm<FooterLeading: View>: View {
         HStack(spacing: 8) {
             if draft.phase == .sending { ProgressView().controlSize(.small) }
             if !draft.isBusy {
+                if draft.unsentCount > 0, draft.remainingCount > 0, draft.phase != .failed {
+                    Button(draft.unsentCount == 1 ? "Send 1 answer now" : "Send \(draft.unsentCount) answers now") {
+                        if !Self.isSecondClick { draft.sendPartial() }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.system(size: 12, weight: .medium))
+                    .help("Send these answers and leave the other questions open")
+                }
                 let press = { if !Self.isSecondClick { draft.pressButton() } }
                 if draft.canSkip {
                     // Quiet: a way out, not one more answer.

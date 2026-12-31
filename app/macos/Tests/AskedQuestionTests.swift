@@ -67,6 +67,13 @@ struct AskedQuestionTests {
         #expect(event.questionContext == nil)
     }
 
+    @Test func historyUsesTopicAndQuestionAndConsumesEachAnswerOnce() throws {
+        let questions = try #require(InlineQuestions.decode(#"{"questions":[{"header":"Mac","question":"Save   it?"},{"header":"Phone","question":"Save it?"}]}"#))
+        let mac = AnsweredQuestion(header: "Mac", question: "Save it?", picked: ["No"])
+        let phone = AnsweredQuestion(header: "Phone", question: "Save it?", picked: ["Yes"])
+        #expect(InlineQuestions.matched([phone, mac], to: questions + [questions[0]]) == [mac, phone, nil])
+    }
+
     // MARK: Answering
 
     @Test func oneClickAnswersALoneQuestion() async {
@@ -232,6 +239,75 @@ struct AskedQuestionTests {
         draft.pressButton()
         await settle(draft)
         #expect(sent.texts == ["[Store] Which store?\n→ Neither", "[Store] Which store?\n→ Neither"])
+    }
+
+    @Test func partialSendKeepsTheRequestOpenAndRestoresItsProgress() async throws {
+        let watcher = watcher()
+        let asked = event("partial", questions: [store, checks, AskedQuestion("Any notes?")])
+        let sent = Sent()
+        watcher.onSendReply = { _, text, _ in sent.texts.append(text); return true }
+        watcher.deliver(asked, isAppActive: true)
+        let draft = watcher.draft(for: asked)
+        draft.sendPartial()
+        #expect(draft.phase == .answering)
+        draft.skip()
+        draft.pick(1)
+        draft.type("  Docs  ")
+        #expect(draft.unsentCount == 2)
+        #expect(draft.remainingCount == 1)
+        draft.sendPartial()
+        draft.sendPartial()
+        await settle(draft)
+        #expect(sent.texts == ["[Store] Which store?\n→ \(QuestionDraft.skipped)\n\n[Checks] Which checks?\n→ ✓ Tests\n→ Docs\n\nStill pending: Any notes?"])
+        #expect(AnsweredQuestion.parse(sent.texts.first ?? "")?.count == 2)
+        #expect(!watcher.resolvedIDs.contains(asked.id))
+        #expect(watcher.panelQuestion?.id == asked.id)
+        #expect(watcher.draft(for: asked) === draft)
+        #expect(draft.step == 2)
+        #expect(draft.unsentCount == 0)
+        #expect(draft.phase == .answering)
+        let data = try JSONEncoder().encode(try #require(watcher.history.first))
+        let restored = try JSONDecoder().decode(SessionAttention.self, from: data)
+        let nextWatcher = self.watcher()
+        nextWatcher.onSendReply = watcher.onSendReply
+        nextWatcher.deliver(restored, isAppActive: true)
+        let next = nextWatcher.draft(for: restored)
+        #expect(next.sentIndices == [0, 1])
+        #expect(next.answers[0].skipped)
+        #expect(next.answers[1].picked == [1])
+        #expect(next.answers[1].typed == "Docs")
+        next.show(0)
+        _ = next.handle(.left)
+        #expect(next.step == 2)
+        next.type("No other notes")
+        next.advance()
+        await settle(next)
+        #expect(sent.texts.count == 2)
+        #expect(sent.texts.last == "Any notes?\n→ No other notes")
+        #expect(nextWatcher.resolvedIDs.contains(asked.id))
+    }
+
+    @Test func failedPartialCanRetryFromAnEmptyStepAndAutoSendTheRest() async {
+        let sent = Sent()
+        let draft = QuestionDraft([store, checks]) { text in
+            sent.texts.append(text)
+            return sent.texts.count != 1
+        }
+        draft.show(1)
+        draft.pick(0)
+        draft.advance()
+        draft.sendPartial()
+        await settle(draft)
+        #expect(draft.phase == .failed)
+        #expect(draft.sentIndices.isEmpty)
+        #expect(draft.unsentCount == 1)
+        draft.pressButton()
+        await settle(draft)
+        #expect(draft.sentIndices == [1])
+        draft.pick(0)
+        await settle(draft)
+        #expect(draft.phase == .sent)
+        #expect(sent.texts.last == "[Store] Which store?\n→ ✓ SQLite")
     }
 
     @Test func keysPickMoveAndSend() async {

@@ -72,6 +72,15 @@ struct QuestionTests {
         }
         #expect(session == "s1")
         #expect(pending?.id == "q-123")
+        #expect(pending?.partial == false)
+        let updated = try Self.decode(questionJSON.replacingOccurrences(
+            of: #""id": "q-123""#, with: #""id": "q-123:1", "partial": true"#))
+        guard case .question(_, let remaining) = updated else {
+            Issue.record("Expected a partial question")
+            return
+        }
+        #expect(remaining?.partial == true)
+        #expect(remaining?.id == "q-123:1")
         #expect(pending?.questionContext == "Need your preference before editing.")
         #expect(pending?.summaryHeader == "Store")
         #expect(pending?.summaryQuestion == "Which store?")

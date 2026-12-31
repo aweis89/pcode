@@ -15,6 +15,7 @@ final class SessionPane: ObservableObject, Identifiable {
     let composer: ComposerSession
     /// Kept by the transcript below, for the model pill's logo.
     let headingSight = LiveHeadingSight()
+    let questions = InlineQuestions()
     /// The most recently mounted transcript, so a live peek scrolls this pane's.
     weak var transcriptScrollView: TranscriptScrollView? {
         didSet {

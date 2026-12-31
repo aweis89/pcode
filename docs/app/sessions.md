@@ -259,11 +259,13 @@ When an agent needs a decision from you, it asks with a card instead of ending o
 The card appears in two places, and they share what you've filled in so far:
 
 - **At the top of the screen, over any app.** A question from any session drops down as a single line in the top right corner, so it's hard to miss without covering what you're reading. Rest the mouse on it to see the answers, and move away to fold it again. Click it, or press `⌥⌘Return` from any app, to keep it open. Pick an answer and it is sent, without opening Pcode. It stays until you deal with it, and never takes the keyboard by itself, so typing in another app can't answer it.
-- **Above the message field in the session.** If you're already looking at the session, this is the only card you get. Click the arrow in its corner, or press `Esc`, to put it away while you read what led up to it. It becomes a question button in the message field, which stays until you answer or send another message. Click the button to open the question again, even with a message half written. `⌥⌘Return` does the same from the keyboard. To drop a question without answering, right-click the button and choose **Dismiss Without Answering**. You can also just type a reply as usual.
+- **In the conversation, where the agent asked.** The card scrolls with the text around it. Click the chevron to collapse it without answering. If you scroll past it, the arrow beside the message field points back to it and shows how many questions are left. Click it or press `⌥⌘Return` to jump back. Returning to the session also brings the open question into view. To drop it, right-click the arrow and choose **Dismiss Without Answering**.
 
-Your answer is sent as soon as you pick it. When an agent asks several things at once, each pick takes you to the next one and the last pick sends them all. Until then you can go back and change an answer. If you type your own answer, or a question lets you pick more than one, press `Return` or **Done** when you're finished.
+For one question, a single pick sends your answer. For several, each pick opens the next question. The card shows how many answers are still **unsent**. Click an earlier question to change your choice. The last pick sends the group together. For a typed answer or multiple selections, press `Return`, **Next** or **Done** when you're finished.
 
-Want two of the answers when the question only takes one? Click **Pick Several** under the question. The answers turn into checkboxes and nothing is sent until you press **Done**.
+To unblock part of the work, click **Send 1 answer now** (the count changes as you go). Those answers are marked **Sent**. The rest stay open, even if you close the session. Answering later sends only the new answers. A regular message in the composer closes the entire group instead. Once you're done, expand the summary in the conversation to see the original choices.
+
+Want two of the answers when the question only takes one? Click **Pick Several** under the question. The answers turn into checkboxes so you can choose more than one before sending.
 
 No preference? **Skip** tells the agent to use its own judgment and carry on. When there are several questions, you can skip just one of them.
 
