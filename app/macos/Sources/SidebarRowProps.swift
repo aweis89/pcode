@@ -103,9 +103,11 @@ struct SidebarRowProps: Equatable {
             status = work.status
             // Reserve the check for Mark Done. Delivery can mean a commit or an open PR.
             switch status {
-            case .done where work.source == .pullRequest:
-                symbol = work.prState == "MERGED" ? GitHubSymbol.merge : GitHubSymbol.pullRequest
-            case .done: symbol = "shippingbox.fill"
+            case .done:
+                // Local receipts record the merge in their reason, not in prState.
+                let merged = work.source == .local
+                    ? work.reason.hasPrefix("Merged into ") : work.prState == "MERGED"
+                symbol = merged ? GitHubSymbol.merge : "arrow.triangle.branch"
             case .blocked: symbol = "exclamationmark.octagon.fill"
             case .waiting: symbol = "hourglass"
             case .manual: symbol = "person.crop.circle.badge.questionmark"
