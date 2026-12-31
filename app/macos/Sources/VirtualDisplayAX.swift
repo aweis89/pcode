@@ -431,6 +431,27 @@ final class AXElement: GUIAXNode {
         return Bundle(url: url)?.object(forInfoDictionaryKey: "UIDeviceFamily") != nil
     }
 
+    var isBackgroundCatalyst: Bool {
+        isCatalyst && NSRunningApplication(processIdentifier: pid)?.isActive == false
+    }
+
+    enum CatalystContent { case content(CGRect), alert, frame }
+
+    /// Whether this is in what a Catalyst app draws, and where all of that is, or in what AppKit
+    /// puts around it. In a window, sheet or popover, UIKit draws in one group.
+    var catalystContent: CatalystContent {
+        var current = self
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        while deadline > .now, !["AXWindow", "AXSheet", "AXPopover"].contains(current.role), let parent = current.parent {
+            if ["AXWindow", "AXSheet", "AXPopover"].contains(parent.role) {
+                if current.role == "AXGroup" { return .content(current.frame) }
+                return parent.role == "AXSheet" ? .alert : .frame
+            }
+            current = parent
+        }
+        return .content(.null)
+    }
+
     var isInWebPage: Bool {
         var current: AXElement? = self
         let deadline = Date(timeIntervalSinceNow: 0.5)

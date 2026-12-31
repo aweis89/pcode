@@ -31,15 +31,87 @@ enum GUIInput {
         }
     }
 
+    /// Left buttons whose press was sent as a third click: the drag and the release are too.
+    private static var renumbered: Set<Grip> = []
+
+    /// Who takes a click in a Catalyst app in the background.
+    enum Part {
+        /// The toolbar, the window's buttons or a menu.
+        case appKit
+        /// A button of an alert, which takes no posted click at all.
+        case alert(AXElement)
+        /// What the app draws, in this global frame, and the window that is in.
+        case uiKit(CGRect, GUIWindow)
+    }
+
+    /// Nil for any other app, whose clicks need nothing.
+    private static func part(at point: CGPoint, pid: pid_t) -> Part? {
+        guard AXElement.application(pid).isBackgroundCatalyst else { return nil }
+        let windows = GUIWindow.onScreen(of: pid)
+        // Any click while a menu is open is the menu's: beside it, it closes it.
+        if windows.contains(where: \.isMenu) { return .appKit }
+        guard let window = windows.first(where: { $0.frame.contains(point) }) else { return nil }
+        guard let hit = AXElement.hit(at: point, pid: pid) else { return .uiKit(window.frame, window) }
+        switch hit.catalystContent {
+        case .content(let frame):
+            let shown = frame.intersection(window.frame)
+            return .uiKit(shown.isEmpty ? window.frame : shown, window)
+        case .alert: return .alert(hit)
+        case .frame: return .appKit
+        }
+    }
+
+    /// What to send before a press, and the click count to press with.
+    ///
+    /// A Catalyst app in the background ignores a first left click and whatever is dragged from it:
+    /// to AppKit it only brings the window forward. A third is let through, and UIKit, which counts
+    /// for itself, takes it as one tap. (A second would be made up to a whole double click.) But it
+    /// must follow a first click in UIKit's content, not one in the toolbar, and a release if a menu
+    /// took the last one. Buttons do take a first click, so that one goes to the edge of the content
+    /// and is let go well outside the window (a button allows for some 70 points), where nothing
+    /// comes of it.
+    static func press(_ count: Int, on part: Part?) -> (before: [(type: CGEventType, at: CGPoint)], state: Int64) {
+        guard count == 1, case .uiKit(let content, _) = part else { return ([], Int64(count)) }
+        let edge = CGPoint(x: content.minX + 4, y: content.midY)
+        let outside = CGPoint(x: content.minX - 400, y: content.midY)
+        return ([(.leftMouseUp, edge), (.leftMouseDown, edge), (.leftMouseUp, outside)], 3)
+    }
+
+    /// Send one press, drag or release, with the click count that the app will act on.
+    private static func send(
+        _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags = []
+    ) {
+        func post(_ type: CGEventType, at point: CGPoint, _ state: Int64, in window: GUIWindow? = nil) {
+            let event = mouse(type, at: point, button: button.cg, pid: pid, in: window)
+            event?.setIntegerValueField(.mouseEventClickState, value: state)
+            event?.flags = flags
+            self.post(event, to: pid)
+        }
+        let grip = Grip(pid: pid, button: Int64(button.cg.rawValue))
+        guard type != .leftMouseDown else {
+            // With ⌃ it is a right click, which gets through as it is.
+            let part = clicks == 1 && !flags.contains(.maskControl) ? part(at: point, pid: pid) : nil
+            if case .alert(let button) = part, button.actions.contains(kAXPressAction as String) {
+                renumbered.remove(grip)
+                _ = button.perform(kAXPressAction as String)
+                return
+            }
+            let press = press(clicks, on: part)
+            if press.before.isEmpty { renumbered.remove(grip) } else { renumbered.insert(grip) }
+            // Another window may be in front of that edge.
+            if case .uiKit(_, let window) = part { press.before.forEach { post($0.type, at: $0.at, 1, in: window) } }
+            return post(type, at: point, press.state)
+        }
+        // A release that ends a drag has no count.
+        post(type, at: point, clicks == 1 && renumbered.contains(grip) ? 3 : Int64(clicks))
+        if type == .leftMouseUp { renumbered.remove(grip) }
+    }
+
     static func click(at point: CGPoint, pid: pid_t, button: Button = .left, clicks: Int = 1) {
         let types = button.events
         post(mouse(.mouseMoved, at: point, button: button.cg, pid: pid), to: pid)
         for state in 1...max(1, min(clicks, 3)) {
-            for type in [types.down, types.up] {
-                let event = mouse(type, at: point, button: button.cg, pid: pid)
-                event?.setIntegerValueField(.mouseEventClickState, value: Int64(state))
-                post(event, to: pid)
-            }
+            for type in [types.down, types.up] { send(type, at: point, pid: pid, button: button, clicks: state) }
         }
     }
 
@@ -47,10 +119,7 @@ enum GUIInput {
     static func pointer(
         _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags
     ) {
-        let event = mouse(type, at: point, button: button.cg, pid: pid)
-        event?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
-        event?.flags = flags
-        post(event, to: pid)
+        send(type, at: point, pid: pid, button: button, clicks: clicks, flags: flags)
     }
 
     /// One of the user's own key events: repeats, modifiers and layout included.
@@ -66,18 +135,6 @@ enum GUIInput {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
         event?.flags = []
         post(event, to: pid)
-    }
-
-    static func drag(from start: CGPoint, to end: CGPoint, pid: pid_t, button: Button = .left, steps: Int = 12) {
-        let types = button.events
-        post(mouse(types.down, at: start, button: button.cg, pid: pid), to: pid)
-        let count = max(1, steps)
-        for step in 1...count {
-            let t = CGFloat(step) / CGFloat(count)
-            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            post(mouse(types.drag, at: point, button: button.cg, pid: pid), to: pid)
-        }
-        post(mouse(types.up, at: end, button: button.cg, pid: pid), to: pid)
     }
 
     /// Positive `dy` scrolls the content down (toward the end), as a trackpad swipe up does.
@@ -125,10 +182,10 @@ enum GUIInput {
 
     /// Without modifiers unless given some: a new event starts with whatever the user is holding
     /// on the keyboard right now, and their ⌃ would make the agent's click a right click.
-    static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, pid: pid_t) -> CGEvent? {
+    static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton, pid: pid_t, in window: GUIWindow? = nil) -> CGEvent? {
         let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
         event?.flags = []
-        address(event, at: point, pid: pid)
+        address(event, at: point, pid: pid, in: window)
         return event
     }
 
@@ -148,7 +205,7 @@ enum GUIInput {
         return unsafeBitCast(symbol, to: SetWindowLocation.self)
     }()
 
-    private static func address(_ event: CGEvent?, at point: CGPoint, pid: pid_t) {
+    private static func address(_ event: CGEvent?, at point: CGPoint, pid: pid_t, in named: GUIWindow? = nil) {
         guard let event else { return }
         let downs: Set<CGEventType> = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         let ups: Set<CGEventType> = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
@@ -157,7 +214,7 @@ enum GUIInput {
         let windows = GUIWindow.onScreen(of: pid)
         let held = drags.contains(event.type) || ups.contains(event.type) ? grips[grip] : nil
         if ups.contains(event.type) { grips[grip] = nil }
-        guard let window = windows.first(where: { $0.id == held }) ?? windows.first(where: { $0.frame.contains(point) }) else { return }
+        guard let window = named ?? windows.first(where: { $0.id == held }) ?? windows.first(where: { $0.frame.contains(point) }) else { return }
         if downs.contains(event.type) { grips[grip] = window.id }
         for field in windowFields { event.setIntegerValueField(field, value: Int64(window.id)) }
         setWindowLocation?(event, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
@@ -233,6 +290,8 @@ struct GUIWindow {
 
     /// A menu, popover or tooltip, which comes and goes above the app's windows.
     var isTransient: Bool { layer >= Int(CGWindowLevelForKey(.mainMenuWindow)) }
+
+    var isMenu: Bool { layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
 
     static func onScreen(of pid: pid_t) -> [GUIWindow] { onScreen().filter { $0.pid == pid } }
 

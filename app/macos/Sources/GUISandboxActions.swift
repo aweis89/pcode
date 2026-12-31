@@ -407,18 +407,7 @@ struct GUIActionTarget {
         }
         var did = "Clicked", also = ""
         if posts {
-            // In the background a Catalyst app ignores a posted click, so press what is there.
-            // Text that has the keyboard is left to the click, which places the caret.
-            let isCatalyst = AXElement.application(pid).isCatalyst
-            if isCatalyst, button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid), !(control.takesText && control.isFocused),
-               let pressed = await press(control) {
-                did = "Pressed the control at"
-                also = pressed
-            } else {
-                guard isOurs(pid) else { return Self.usersNow }
-                GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
-                if isCatalyst { also = " This app may ignore a click there while in the background: check with gui_screenshot." }
-            }
+            GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
         } else {
             guard button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid) else {
                 return GUISandbox.inputFailure()

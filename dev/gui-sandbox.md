@@ -186,10 +186,21 @@ Catalyst apps (Messages) in the background have traps of their own, measured on 
   from the app while ⌘ is down, so UIKit takes it as still held. Typed text goes as key 0, which
   is A, so after ⌘A its first event (20 characters) vanished every time. `GUIInput.letGo` posts
   the release again without ⌘.
-- **Posted left clicks are ignored** on rows, buttons and unfocused fields. Pauses, pressure, event
-  numbers, another event source and telling the app its window is key (`SLPSPostEventRecordTo`)
-  made no difference. So a click at a point presses the control there (`AXElement.control`). The
-  user's own clicks in the Apps tab are still posted.
+- **A posted single left click, or a drag, is ignored**: AppKit takes a first click on a background
+  window as only bringing it forward. Pauses, pressure, event numbers, another event source and
+  telling the app its window is key (`SLPSPostEventRecordTo`) made no difference; the click count
+  does. `GUIInput.press` sends 3 for 1, for the agent and the user's clicks in the Apps tab.
+  UIKit counts taps itself, so it is one tap, and a real double click after it is still two. With 2
+  it adds the tap it missed, a double click.
+  - A 3 only counts after a first click in UIKit's content. After one in the toolbar, or when a menu
+    took the release, UIKit ignores everything. A release and a first click put that right, so they
+    go before every single click rather than tracking what was clicked before.
+  - `UIButton` does take a first click, so that extra one would press it. It goes to the edge of
+    the content and is let go outside the window. (The outermost pixels are for resizing, and don't work.)
+  - A ⌃-click is ignored too, so the Apps tab sends the right click it stands for.
+  - An alert's buttons (AppKit's, straight in an `AXSheet`) take no posted click of any count, so
+    they are pressed through Accessibility.
+  - The toolbar, window buttons and menus are AppKit's and keep 1: a toolbar button ignores 3.
 - **`AXPress` on a row can add it to the selection** (Messages' conversations) instead of opening
   it. `press` compares the list's `AXSelectedChildren` and presses the one other row to deselect
   it. With several selected already it leaves them.
