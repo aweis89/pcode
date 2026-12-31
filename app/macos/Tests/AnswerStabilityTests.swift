@@ -100,6 +100,54 @@ extension TranscriptTests {
         #expect(row.imageButtons.isEmpty)
     }
 
+    /// The done button is only under the latest answer, and coming, changing or going on its own
+    /// never changes a row's height, however long the answer's last line is.
+    @Test @MainActor func theDoneButtonNeverMovesTheAnswer() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        func answer(_ id: String, _ text: String) -> TranscriptItem {
+            TranscriptItem(
+                id: id,
+                payload: .prose(
+                    markdown: text, referenceDefinitions: "", copyMarkdown: text, showCopyButton: true),
+                spacingAfter: 10)
+        }
+        for length in stride(from: 1, through: 60, by: 1) {
+            let text = String(repeating: "ab ", count: length)
+            doc.doneAction = nil
+            doc.setItems([answer("first-\(length)", text), answer("last-\(length)", text)], pinToBottom: true)
+            let first = try #require(doc.mountedRow(forItemID: "first-\(length)") as? ProseRowView)
+            let last = try #require(doc.mountedRow(forItemID: "last-\(length)") as? ProseRowView)
+            #expect(last.done.button.isHidden)
+            let height = last.frame.height, copy = last.copyButton.frame
+            for action in [DoneAction.markDone, .reopen, nil] {
+                doc.doneAction = action
+                #expect(first.done.button.isHidden)
+                #expect(last.done.button.isHidden == (action == nil))
+                #expect(last.frame.height == height, "\(length) words")
+                #expect(last.copyButton.frame == copy)
+            }
+        }
+
+        // A later answer takes it over without the session's state changing.
+        doc.setItems([answer("one", "First.")], pinToBottom: true)
+        doc.doneAction = .markDone
+        let one = try #require(doc.mountedRow(forItemID: "one") as? ProseRowView)
+        #expect(!one.done.button.isHidden)
+        doc.setItems([answer("one", "First."), answer("two", "Second.")], pinToBottom: true)
+        let two = try #require(doc.mountedRow(forItemID: "two") as? ProseRowView)
+        #expect(one.done.button.isHidden && !two.done.button.isHidden)
+
+        var pressed: [DoneAction] = []
+        doc.onDone = { pressed.append($0) }
+        let button = two.done.button
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: doc.superview)
+        #expect(doc.hitTest(center) === button)
+        button.performClick(nil)
+        #expect(pressed == [.markDone])
+        #expect(doc.rowAccessibilityActions(at: 1).map(\.name).contains("Mark Done"))
+        withExtendedLifetime(scroll) {}
+    }
+
     /// A clip's controls sit under its picture, in room the row holds from the start.
     @Test @MainActor func playingAClipNeverMovesTheAnswerUnderIt() async throws {
         let (scroll, doc) = Self.stabilityDoc()

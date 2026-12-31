@@ -246,6 +246,7 @@ extension NSColor {
     static var pcodeAccent: NSColor { AppPalette.current.color(.accent) }
     static var pcodeRunning: NSColor { AppPalette.current.color(.running) }
     static var pcodeAttention: NSColor { AppPalette.current.color(.attention) }
+    static var pcodeSuccess: NSColor { AppPalette.current.color(.success) }
     static var pcodeError: NSColor { AppPalette.current.color(.error) }
     static var pcodeLink: NSColor { AppPalette.current.color(.link) }
     static var pcodeSideThread: NSColor { AppPalette.current.color(.sideThread) }
