@@ -1245,7 +1245,7 @@ extension InspectorActivityView {
         let showExpandedCommand = item.isShell && (
             fullCommand.contains("\n")
                 || fullCommand.count > 64
-                || fullCommand != item.displayTitle
+                || fullCommand != (item.displaySubtitle ?? item.displayTitle)
         )
         let formattedArgs = item.isShell
             ? ""
