@@ -97,7 +97,8 @@ bundled extensions, `web_research.py` and `session_history.py`, register plain
 | --- | --- | --- | --- |
 | `ClaudeModel` | `claude_sdk/model.py` | `AnthropicModel` | `claude:` models: requests go through a long-lived Claude Code CLI process instead of HTTP, reusing Pydantic AI's Anthropic message mapping. |
 | `ClaudeProvider` | `claude_sdk/model.py` | `AnthropicProvider` | Names responses `claude`; its client is never called. |
-| `ProxiedCodexProvider` | `llm_proxy.py` | `OpenAICodexProvider` | Codex through a proxy on a dedicated HTTP client, without touching process-wide HTTP settings. |
+| `ChatGPTProvider` | `llm_proxy.py` | `OpenAIProvider` | ChatGPT plan authentication and optional proxy on a dedicated HTTP client. |
+| `ChatGPTModel` | `llm_proxy.py` | `OpenAIResponsesModel` | Sends local tools as developer `additional_tools` items on the public Responses API. |
 | `DisplayFileSystemToolset` | `filesystem.py` | Harness `FileSystemToolset` | Snapshots a file under Harness's write lock to build before/after diffs. |
 | `JobShellToolset` | `shell_tools.py` | Harness `ShellToolset` | Replaces the persistent shell tool with `shell`, `wait_for_job`, `job_output`, `stop_job`, `list_jobs`. |
 | `WorkspaceSubAgentToolset` | `isolated_delegation.py` | Harness `SubAgentToolset` | `delegate_task` in a throwaway worktree, plus `task_worktree` (list, integrate, discard) and `manage_worker`. |

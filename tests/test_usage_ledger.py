@@ -422,19 +422,10 @@ def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsy
     assert all("api_equivalent_usd" not in w for w in claude_sum["windows"])
     assert not any("API value" in line for line in usage.claude_lines(claude_text, now=now))
 
-    codex_body = {
-        "plan_type": "plus",
-        "rate_limit": {
-            "primary_window": {
-                "used_percent": 5,
-                "limit_window_seconds": 5 * 3600,
-                "reset_at": now + 3 * 3600,
-            },
-        },
-    }
-    codex_sum = usage.codex_summary(codex_body)
-    assert all("api_equivalent_usd" not in w for w in codex_sum["windows"])
-    assert not any("API value" in line for line in usage.codex_lines(codex_body, now=now))
+    # No plan meter is available. Never substitute an estimate from the ledger.
+    with pytest.raises(usage.UsageUnavailable, match="ChatGPT settings"):
+        usage.usage_summary("openai-codex")
+    assert not any("API value" in line for line in usage.codex_usage())
 
     r5_iso = datetime.fromtimestamp(now + 2 * 3600, tz=UTC).isoformat()
     agy_body = {
@@ -456,7 +447,6 @@ def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsy
     assert not any("API value" in line for line in usage.antigravity_lines(agy_body, now=now))
 
     monkeypatch.setattr(usage, "claude_usage", lambda: usage.claude_lines(claude_text, now=now))
-    monkeypatch.setattr(usage, "codex_usage", lambda: usage.codex_lines(codex_body, now=now))
     monkeypatch.setattr(
         usage, "antigravity_usage", lambda: usage.antigravity_lines(agy_body, now=now)
     )
