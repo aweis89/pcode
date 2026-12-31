@@ -30,6 +30,7 @@ extension TranscriptTests {
             doc.foldsFinishedWork = false
             doc.groupTools = true
             doc.demoteNotes = false
+            doc.foldsThoughts = false
             doc.autoExpand = []
             doc.cardHolds.minimumLiveCardSeconds = 0
             doc.setShowThinking(true, animate: false)
@@ -248,7 +249,6 @@ extension TranscriptTests {
         #expect(doc.textSelection.selection?.anchor.itemIndex == 1)
         #expect(doc.selectedPlainText() == "Some")
         doc.showThinking = true
-        doc.foldsThoughts = false
         #expect(doc.textSelection.selection?.anchor.itemIndex == 2)
         #expect(doc.selectedPlainText() == "Some")
 

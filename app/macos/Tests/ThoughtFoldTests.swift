@@ -126,6 +126,57 @@ import Testing
         #expect(height < folded * 2)
     }
 
+    /// Folding one taller than the pane leaves nothing where the reader was looking.
+    @Test func whatFollowsATallThoughtIsOnScreen() throws {
+        for paragraph in 0..<6 { reducer.apply(.message(markdown: "Paragraph \(paragraph)."), reveal: false) }
+        let tall = Array(repeating: Self.long, count: 6).joined(separator: "\n\n")
+        reducer.apply(.thinking(text: tall, elapsedSeconds: 60), reveal: true)
+        scroll.layoutSubtreeIfNeeded()
+        #expect(height > scroll.frame.height)
+        reducer.apply(.message(markdown: "The answer."), reveal: true)
+        scroll.layoutSubtreeIfNeeded()
+        let viewport = scroll.contentView.bounds
+        let thought = try #require(card?.frame)
+        let answer = try #require(doc.layoutEngine.entries.last)
+        #expect(thought.minY >= viewport.minY)
+        #expect(answer.yOffset >= viewport.minY && answer.yOffset + answer.height <= viewport.maxY)
+    }
+
+    @Test func foldsInAPaneNobodyIsLookingAt() {
+        reducer.apply(.thinkingDelta(Self.long), reveal: true)
+        doc.setPaneActive(false)
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: true)
+        call("t1")
+        doc.setPaneActive(true)
+        #expect(card?.look == .folded)
+    }
+
+    @Test func aNoteInTheMiddleOfAThoughtLeavesItProtected() throws {
+        reducer.apply(.thinkingDelta(Self.long), reveal: false)
+        reducer.apply(.warning("Slow connection."), reveal: false)
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: false)
+        #expect(card?.look == .live)
+        let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
+        doc.textSelection.select(TranscriptSelection(
+            anchor: .init(itemIndex: index, utf16Offset: 4), focus: .init(itemIndex: index, utf16Offset: 40)))
+        call("t1")
+        #expect(card?.look == .open)
+    }
+
+    @Test func aThoughtTheReaderFoldedOpensAgainAndCopiesWithItsLineBreaks() throws {
+        doc.foldsThoughts = false
+        reducer.apply(.thinking(text: "First.\n\nSecond.", elapsedSeconds: 2), reveal: false)
+        call("t1")
+        let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
+        let open = doc.plainTextForCopy(at: index)
+        #expect(open.contains("\n"))
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .folded)
+        #expect(doc.plainTextForCopy(at: index) == open)
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .open)
+    }
+
     @Test func blocksWithNothingBetweenThemAreOneThought() throws {
         reducer.apply(.thinking(text: "First.", elapsedSeconds: 9), reveal: false)
         reducer.apply(.thinkingDelta("Sec"), reveal: false)

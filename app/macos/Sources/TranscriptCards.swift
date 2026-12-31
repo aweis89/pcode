@@ -729,7 +729,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     /// A click folds or unfolds the thought: it is too long for the preview, and settled.
     private(set) var isExpandable = false
     /// Where thoughts fold on their own, an open one always shows that it can.
-    private var alwaysShowsChevron = false
+    private var foldsByItself = false
     private var isHovered = false
     private var onToggle: (() -> Void)?
 
@@ -820,6 +820,14 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         return rest == 0 ? "\(minutes)m" : "\(minutes)m \(rest)s"
     }
 
+    /// On a folded thought's text, what it says with its line breaks, for copying.
+    private static let unfoldedText = NSAttributedString.Key("pcode.unfoldedThought")
+
+    static func plainText(of drawn: NSAttributedString) -> String {
+        guard drawn.length > 0 else { return "" }
+        return drawn.attribute(unfoldedText, at: 0, effectiveRange: nil) as? String ?? drawn.string
+    }
+
     /// `Thinking 4s`, then `Thought 6s`.
     static func labelText(
         for thinking: ThinkingPayload, typography: TypographySnapshot, theme: TranscriptTheme
@@ -859,6 +867,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
                     .font: typography.proseNSFont(scale: ToolRowHeader.lineScale, italic: true),
                     .foregroundColor: ToolRowHeader.primaryColor(theme),
                     .paragraphStyle: style,
+                    unfoldedText: open,
                 ])
         }
         let trimmed = thinking.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -959,7 +968,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         theme: TranscriptTheme,
         selectedRange: NSRange?,
         look: Look = .open,
-        alwaysShowsChevron: Bool = false,
+        foldsByItself: Bool = false,
         onToggle: (() -> Void)? = nil
     ) -> CGFloat {
         lastTheme = theme
@@ -973,7 +982,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         label.isHidden = isCaption
         well.isHidden = isCaption || look == .folded
         self.look = isCaption ? nil : look
-        self.alwaysShowsChevron = alwaysShowsChevron
+        self.foldsByItself = foldsByItself
         guard isCaption else {
             let height = layoutThought(
                 thinking, attributedText: attributedText, look: look, width: width,
@@ -1023,7 +1032,8 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let preview = look == .folded ? textView.lineFrames(limit: Self.maxFoldedLines) : nil
         let lastPreviewLine = preview?.hasMore == true ? preview?.frames.last : nil
         let textHeight = lastPreviewLine.map { ceil($0.maxY) } ?? fullHeight
-        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel)
+        // One the reader folded opens again, even if the preview shows all of it.
+        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel) || (look == .folded && !foldsByItself)
         let labelHeight = typography.lineHeight(scale: header.lineScale)
         let textY = runsIn ? top : top + labelHeight
         textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)
@@ -1086,7 +1096,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private func configureChevron(animated: Bool) {
         guard let theme = lastTheme, steps != nil || isExpandable else { return }
         let isExpanded = steps?.isExpanded ?? (look != .folded)
-        glyphView.alphaValue = steps != nil || !isExpanded || alwaysShowsChevron || isHovered ? 1 : 0
+        glyphView.alphaValue = steps != nil || !isExpanded || foldsByItself || isHovered ? 1 : 0
         glyphView.configure(
             status: .none, canExpand: true, isExpanded: isExpanded, hovered: isHovered, theme: theme,
             animated: animated)

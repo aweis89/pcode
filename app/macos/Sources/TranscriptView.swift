@@ -4285,7 +4285,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Run `body` (which measures and mounts rows) so a pinned view ends on the content's true
     /// bottom: rows that come out shorter than their estimates leave no blank slack below.
-    private func settlingAtTrueBottom(_ body: () -> Void) {
+    func settlingAtTrueBottom(_ body: () -> Void) {
         following.dropSlack()
         following.beginSettling()
         defer { following.endSettling() }
@@ -5462,7 +5462,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 look: thoughtLook(of: item),
-                alwaysShowsChevron: foldsThoughts,
+                foldsByItself: foldsThoughts,
                 onToggle: { [weak self] in self?.toggleLine(id: item.id) })
 
         case (let view as NoteRowView, .note(let text, let tone)):
@@ -6371,7 +6371,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 ? cachedDiffAttributedString(for: item.id, payload: payload).string
                 : DiffCardView.summaryLine(for: payload)
         case .thinking(let thinking):
-            return cachedThinkingAttributedString(for: item.id, thinking: thinking).string
+            return ThinkingCardView.plainText(of: cachedThinkingAttributedString(for: item.id, thinking: thinking))
         case .note(let text, let tone):
             return cachedNoteAttributedString(for: item.id, text: text, tone: tone).string
         case .status(let status):
