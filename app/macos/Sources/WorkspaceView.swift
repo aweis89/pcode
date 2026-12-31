@@ -547,7 +547,7 @@ struct WorkspaceView: View {
                 ZStack(alignment: .top) {
                     if showingDirectoryOverlay {
                         Color.black.opacity(0.32)
-                            .ignoresSafeArea()
+                            .padding(.top, -workspace.titlebarHeight)
                             .onTapGesture { workspace.dismissDirectoryPicker() }
                             .transition(.opacity)
 
@@ -566,7 +566,7 @@ struct WorkspaceView: View {
                 ZStack(alignment: .top) {
                     if workspace.showingQuickAddTask {
                         Color.black.opacity(0.32)
-                            .ignoresSafeArea()
+                            .padding(.top, -workspace.titlebarHeight)
                             .onTapGesture { workspace.showingQuickAddTask = false }
                             .transition(.opacity)
 
@@ -591,7 +591,6 @@ struct WorkspaceView: View {
             }
         }
         .overlay { QuickClickOverlay(workspace: workspace) }
-        .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
         .background { WorkspaceShortcutKeys(
                 workspace: workspace, boardEnabled: taskBoard.enabled, terminalOffered: workspace.canPerform(.showTerminal)) }
