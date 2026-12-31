@@ -65,8 +65,8 @@ def record(job: Job) -> None:
             return
         found = pr_history.created(job.command, _output(job.output_path), job.exit_code)
         if found:
-            _append(
-                job.pulls,
+            append(
+                job.pulls / FILE,
                 {
                     "repo": found.repo,
                     "number": found.number,
@@ -88,11 +88,12 @@ def _output(path: Path) -> str:
         return stream.read().decode("utf-8", "replace")
 
 
-def _append(directory: Path, row: dict) -> None:
+def append(path: Path, row: dict) -> None:
+    """Add a line to a file kept with a session."""
     # One append per row: another pcode can finish a job of this session after a handover.
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
     with _writing:
-        fd = os.open(directory / FILE, flags, 0o600)
+        fd = os.open(path, flags, 0o600)
         try:
             os.write(fd, json.dumps(row).encode() + b"\n")
         finally:

@@ -2,7 +2,8 @@
 
 A pull request already shows its checks (`review_github.branch_status`). Work pushed without
 one, such as straight to the default branch, had only the agent's word: "CI is still running".
-The commit comes from the session's own record (`session_changes`), never from the model.
+The commit comes from the session's own record (`session_changes`), or in a shared checkout
+from what its commands were seen to commit (`session_commits`), never from the model.
 
 CI runs on the commit that was pushed, which is often a merge made after the session's own
 last commit. So this looks from that commit forward along the default branch, and takes the
@@ -14,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pcode import session_changes
+from pcode import session_changes, session_commits
 from pcode.board_git import _Blocked, _Checks
 from pcode.review_github import _api, _select_account
 from pcode.review_policy import project_policy
@@ -23,6 +24,8 @@ from pcode.trust import is_folder_trusted
 
 # How far forward to look for the pushed commit.
 MAX_COMMITS = 12
+# And how far back from the end of the branch for one that was rebased.
+MAX_LATER = 200
 MAX_NAMED = 3
 _SHA = re.compile(r"[0-9a-f]{40}")
 _FAILED = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
@@ -52,20 +55,46 @@ def candidates(checks: _Checks, tree: dict[str, Any]) -> list[str]:
     # Asked of Git, not of the record: nobody writes that down when the user pushes later. And
     # only of the newest: CI on earlier work says nothing of what the last answer was about.
     newest = commits[-1]
+    is_shared = bool(tree.get("shared"))
 
     def pushed(name: object) -> str:
         ref = f"refs/remotes/origin/{name}"
         held = checks.git("for-each-ref", "--contains", newest, "--format=%(refname)", ref)
         return ref if name and ref in held.split() else ""
 
-    if base := pushed(tree.get("base")):
-        forward = checks.git(
-            "rev-list", "--reverse", "--ancestry-path", "--first-parent", f"{newest}..{base}"
+    def forward(ref: str) -> list[str]:
+        later = checks.git(
+            "rev-list", "--reverse", "--ancestry-path", "--first-parent", f"{newest}..{ref}"
         )
-        return [newest, *forward.split()][:MAX_COMMITS]
-    if branch := pushed(tree.get("branch")):
-        return [checks.git("rev-parse", branch)]
+        return [newest, *later.split()][:MAX_COMMITS]
+
+    names = [tree.get("base"), tree.get("branch")]
+    if is_shared and not any(map(pushed, names)):
+        # No log says what became of it: `git pull --rebase` before a push makes it anew.
+        newest = _copy(checks, newest, names) or newest
+    if base := pushed(names[0]):
+        return forward(base)
+    if branch := pushed(names[1]):
+        # Others' work goes to a shared checkout's branch too, so not from its end.
+        return forward(branch) if is_shared else [checks.git("rev-parse", branch)]
     return []
+
+
+def _copy(checks: _Checks, commit: str, names: list[object]) -> str:
+    """The pushed commit that `commit` became when it was rebased or amended, if there is one:
+    these keep who wrote it, when, and here also the subject."""
+    form = "--format=%ct%x00%H%x00%an%x00%ae%x00%at%x00%s"
+    made, _, written = checks.git("log", "-1", form, commit).split("\0", 2)
+    for ref in (f"refs/remotes/origin/{name}" for name in names if name):
+        if not checks.git("for-each-ref", "--format=%(refname)", ref):
+            continue
+        for line in checks.git("log", f"-{MAX_LATER}", form, f"{commit}..{ref}").split("\n"):
+            if not line:
+                break
+            when, sha, same = line.split("\0", 2)
+            if same == written and int(when) >= int(made):
+                return sha
+    return ""
 
 
 def _made(checks: _Checks, tree: dict[str, Any]) -> int:
@@ -143,10 +172,11 @@ def commit_status(args: list[str]) -> int:
     try:
         if not Path.cwd().samefile(project) or not is_folder_trusted(project):
             return 1
-        record = session_changes.load(session_root() / args[1])
+        directory = session_root() / args[1]
+        record = session_changes.load(directory) or {}
         checks = _Checks(project)
         origin = checks.github_origin(required=False)
-        if not record or not origin:
+        if not origin:
             return 0
         # Another repository's checks need that project's own trust and account.
         trees = [
@@ -154,6 +184,11 @@ def commit_status(args: list[str]) -> int:
             for tree in [record, *(record.get("worktrees") or [])]
             if (main := tree.get("main")) and Path(main).exists() and project.samefile(main)
         ]
+        # Its own worktrees' logs know better what became of the commits made there.
+        own = {tree["root"] for tree in trees if "root" in tree}
+        made = session_commits.latest(directory, project, without=own)
+        if made and _made(checks, made):
+            trees.append(made)
         newest = max(reversed(trees), key=lambda tree: _made(checks, tree), default={})
         shas = [sha for sha in candidates(checks, newest) if _SHA.fullmatch(sha)]
         if not shas:
