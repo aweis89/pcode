@@ -275,6 +275,16 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
+    /// When `true` (default), a thought folds to a two-line preview once the model moves on.
+    var foldsThoughts: Bool = TranscriptPreferences.shared.foldThoughts {
+        didSet {
+            guard foldsThoughts != oldValue else { return }
+            relayThoughts()
+        }
+    }
+    /// The thought at the end, open until something follows it (`restAwakeThought`).
+    var awakeThoughtID: String?
+
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
     private var animateShowThinkingChanges = true
@@ -1011,6 +1021,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         cancelThinkingLayout()
         deferredThinkingID = nil
         shrinkHolds.rowsReplaced()
+        awakeThoughtID = nil
         clearActiveFoldGhostLayers()
         // A wholesale replace projects everything itself.
         projectionPending = false
@@ -1548,6 +1559,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             return insertRawItem(item, at: insertAt)
         }
+        if existingRawIdx == nil, item.depth == 0 { restAwakeThought() }
+        if item.kind == .thinking, existingRawIdx.map({ $0 == rawItems.count - 1 }) ?? (insertAt == nil) {
+            awakeThoughtID = item.id
+        }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { ToolGrouper.isActive($0) } ?? false
         let isActiveAfter = ToolGrouper.isActive(item)
@@ -1718,7 +1733,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// What folding decides from, as things stand now.
-    private var foldContext: FoldContext {
+    var foldContext: FoldContext {
         FoldContext(
             settings: foldSettings,
             runs: toolRuns,
@@ -2985,6 +3000,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring every row above to its final height before text of `messageID` lands below.
     private func settleRowsAbove(messageID: String) {
         textArrived()
+        restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         closeWorkSection(beforeMessage: messageID)
@@ -3172,6 +3188,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         suppressStatusBadge: Bool = false
     ) {
         flushPendingProjection()
+        restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
@@ -4235,7 +4252,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Whether any of the row is inside the part of the viewport the reader can see.
-    private func isRevealRowInView(_ itemID: String) -> Bool {
+    func isRevealRowInView(_ itemID: String) -> Bool {
         revealWindow.shows(rowSpan(itemID))
     }
 
@@ -4268,7 +4285,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Run `body` (which measures and mounts rows) so a pinned view ends on the content's true
     /// bottom: rows that come out shorter than their estimates leave no blank slack below.
-    private func settlingAtTrueBottom(_ body: () -> Void) {
+    func settlingAtTrueBottom(_ body: () -> Void) {
         following.dropSlack()
         following.beginSettling()
         defer { following.endSettling() }
@@ -5444,6 +5461,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 typography: typography,
                 theme: theme,
                 selectedRange: localSel,
+                look: thoughtLook(of: item),
+                foldsByItself: foldsThoughts,
                 onToggle: { [weak self] in self?.toggleLine(id: item.id) })
 
         case (let view as NoteRowView, .note(let text, let tone)):
@@ -5524,7 +5543,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    /// Open or close a folded note, or the line titled steps are merged into.
+    /// Open or close a folded note, a thought, or the line titled steps are merged into.
     private func toggleLine(id: String) {
         guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
         switch items[index].payload {
@@ -5533,7 +5552,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if !note.isExpanded { unpinFromBottom() }
             note.isExpanded ? folding.closeNote(id) : folding.openNote(id)
         case .thinking(let thinking):
-            guard let steps = thinking.steps else { return }
+            guard let steps = thinking.steps else { return toggleThought(id: id) }
             shrinkHolds.readerResized(id)
             if !steps.isExpanded { unpinFromBottom() }
             steps.isExpanded ? folding.closeGroup(id) : folding.openGroup(id)
@@ -6154,6 +6173,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
            !eventIsExpanded(items[index]) {
             toggleEvent(id: items[index].id)
         }
+        // What was found may be past the preview's end.
+        if localRange != nil, thoughtLook(of: items[index]) == .folded { toggleThought(id: items[index].id) }
 
         let scrollToY: (CGFloat) -> Void = { targetY in
             let viewport = TranscriptViewport(scrollView)
@@ -6350,7 +6371,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 ? cachedDiffAttributedString(for: item.id, payload: payload).string
                 : DiffCardView.summaryLine(for: payload)
         case .thinking(let thinking):
-            return cachedThinkingAttributedString(for: item.id, thinking: thinking).string
+            return ThinkingCardView.plainText(of: cachedThinkingAttributedString(for: item.id, thinking: thinking))
         case .note(let text, let tone):
             return cachedNoteAttributedString(for: item.id, text: text, tone: tone).string
         case .status(let status):
@@ -6516,7 +6537,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             width: bounds.width,
             typography: typography,
             toggledEventIDs: folding.toggledEventIDs,
-            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
+            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID,
+            thoughtLook: thoughtLook)
     }
 
     func cachedProseAttributedString(
@@ -6649,8 +6671,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if let cached = attributedCache.value(for: id) {
             return cached
         }
+        let isFolded = itemIndexByID[id].map { thoughtLook(of: items[$0]) == .folded } ?? false
         let built = ThinkingCardView.attributedText(
             for: thinking,
+            isFolded: isFolded,
             typography: typography,
             theme: theme)
         attributedCache.store(built, for: id)

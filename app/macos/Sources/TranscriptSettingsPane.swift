@@ -43,6 +43,13 @@ struct TranscriptSettingsPane: View {
                             + "and folds it in with the calls around it.")
                 }
                 .settingsAnchor("transcript.demoteNotes")
+                Toggle(isOn: $transcriptPrefs.foldThoughts) {
+                    SettingLabel(
+                        "Collapse finished thoughts",
+                        detail: "Shrinks the model's thinking to two lines once it moves on. Click a thought "
+                            + "to open it. The session info card can also hide thinking.")
+                }
+                .settingsAnchor("transcript.foldThoughts")
                 Toggle(isOn: $transcriptPrefs.foldFinishedWork) {
                     SettingLabel(
                         "Fold finished work",

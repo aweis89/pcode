@@ -471,6 +471,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     private var demoteNotesCancellable: AnyCancellable?
     private var foldFinishedWorkCancellable: AnyCancellable?
     private var foldSectionsCancellable: AnyCancellable?
+    private var foldThoughtsCancellable: AnyCancellable?
 
     /// Find searches the rows on display, so finished work unfolds while its bar is up.
     /// `nonisolated` only to match how callers outside the main actor's types read the
@@ -953,6 +954,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
                     self?.transcriptDocumentView.foldsSections = fold
                 }
         }
+        foldThoughtsCancellable = TranscriptPreferences.shared.$foldThoughts
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.transcriptDocumentView.foldsThoughts = $0 }
         promptStyleCancellable = TranscriptPreferences.shared.$promptStyle
             .dropFirst()
             .receive(on: DispatchQueue.main)

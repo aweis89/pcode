@@ -106,9 +106,10 @@ struct NativeCommandsTests {
             ("/todo   ", .action(.todo(nil))),
             ("/todo fix flaky resize test", .action(.todo("fix flaky resize test"))),
             ("/show-thinking", .thinking(nil)),
-            ("/show-thinking on", .thinking("scrollback")),
-            ("/show-thinking off", .thinking("off")),
-            ("/show-thinking scrollback", .thinking("scrollback")),
+            ("/show-thinking on", .thinking(.shown)),
+            ("/show-thinking auto", .thinking(.autoCollapsed)),
+            ("/show-thinking off", .thinking(.hidden)),
+            ("/show-thinking scrollback", .thinking(.shown)),
             ("/group-tools", .groupTools(nil)),
             ("/group-tools off", .groupTools(false)),
             ("/redraw", .ignore),
@@ -204,7 +205,9 @@ struct NativeCommandsTests {
         #expect(recorder.toasts.last == "No links in this conversation yet.")
     }
 
-    @Test func showThinkingUpdatesTranscriptAndTogglesFromCurrentVisibility() {
+    @Test @MainActor func showThinkingUpdatesTranscriptAndTogglesFromCurrentVisibility() {
+        let folds = TranscriptPreferences.shared.foldThoughts
+        defer { TranscriptPreferences.shared.foldThoughts = folds }
         var currentShown = true
         let recorder = Recorder()
         let context = Self.context(recorder, showThinking: { currentShown })
@@ -222,7 +225,16 @@ struct NativeCommandsTests {
         #expect(NativeCommands.run("/show-thinking", context: context))
         #expect(recorder.actions.last == .setThinking(true))
         #expect((recorder.notified.last?.1.first as? String) == "scrollback")
-        #expect(recorder.toasts.last == "Thinking: on.")
+
+        // `on` and `auto` both show it; which one is the app's own setting, and hiding keeps it.
+        for (argument, folds) in [("on", false), ("auto", true)] {
+            #expect(NativeCommands.run("/show-thinking \(argument)", context: context))
+            #expect(TranscriptPreferences.shared.foldThoughts == folds)
+            #expect(recorder.savedPreferences.last?.1 == "scrollback")
+            #expect(recorder.toasts.last == "Thinking: \(argument).")
+        }
+        #expect(NativeCommands.run("/show-thinking off", context: context))
+        #expect(TranscriptPreferences.shared.foldThoughts)
     }
 
     /// `choose_model` must answer exactly once, however the picker ends.

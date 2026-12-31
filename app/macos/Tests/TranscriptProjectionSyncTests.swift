@@ -30,6 +30,7 @@ extension TranscriptTests {
             doc.foldsFinishedWork = false
             doc.groupTools = true
             doc.demoteNotes = false
+            doc.foldsThoughts = false
             doc.autoExpand = []
             doc.cardHolds.minimumLiveCardSeconds = 0
             doc.setShowThinking(true, animate: false)
