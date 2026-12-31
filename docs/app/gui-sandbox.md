@@ -53,6 +53,10 @@ Under **Apps**, you can set one app to **Allow**, **Ask** or **Deny**, whatever 
 the rest. **Always Allow** adds an app there. Denying one that an agent is using takes it away
 at once. A plain executable that isn't an app can only be allowed for the session.
 
+Allowing an app in Pcode doesn't give Pcode the macOS permission to control it. An app you set
+to **Allow** says **Needs macOS permission** while that is missing, and **Grant…** opens the
+right list in System Settings.
+
 Password managers, Keychain Access, System Settings and Pcode itself are always refused.
 
 ## Apps you already have open

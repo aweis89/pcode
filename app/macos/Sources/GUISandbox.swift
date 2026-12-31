@@ -534,7 +534,7 @@ final class GUISandbox: ObservableObject {
 
     /// What it takes to control an app. Before 27.3 it's all or nothing, and a plain executable
     /// has no bundle ID to allow it by.
-    private static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
+    static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
         guard #available(macOS 27.3, *), let bundleID else { return .accessibility }
         return .app(bundleID: bundleID, name: name)
     }

@@ -91,6 +91,20 @@ struct GUISandboxAppsTests {
         #expect(await code(launch(next, other)) == "denied")
     }
 
+    @Test func onlyAllowedAppsAreSaidToMissThePermission() {
+        let sandbox = makeSandbox()
+        sandbox.setRule(.allow, bundleID: Self.textEdit, name: "TextEdit")
+        sandbox.setRule(.ask, bundleID: Self.calculator, name: "Calculator")
+        sandbox.setRule(.deny, bundleID: "com.apple.Notes", name: "Notes")
+        #expect(sandbox.appsMissingPermission().isEmpty)
+        sandbox.isGranted = { _ in false }
+        #expect(sandbox.appsMissingPermission() == [
+            "com.apple.textedit": GUISandbox.control(Self.textEdit, name: "TextEdit"),
+        ])
+        sandbox.access = .off
+        #expect(sandbox.appsMissingPermission().isEmpty)
+    }
+
     @Test func aPlainExecutableCanOnlyBeAllowedForTheSession() throws {
         let target = try GUILauncher.resolve("/bin/sleep", directory: "/tmp", allowSimulator: false).get()
         let app = GUISandboxApp(target)

@@ -352,6 +352,8 @@ private struct GUIRecordingControl: View {
 private struct GUISandboxAppRules: View {
     @ObservedObject var sandbox: GUISandbox
     @State private var refusal: String?
+    /// Kept, not asked for at every redraw: each is a question to macOS.
+    @State private var missing: [GUISandboxAppRule.ID: GUISandboxPermission] = [:]
 
     var body: some View {
         LabeledContent {
@@ -363,9 +365,18 @@ private struct GUISandboxAppRules: View {
         }
         .disabled(!sandbox.enabled)
         .settingsAnchor("agents.guiSandbox.apps")
+        .onAppear(perform: check)
+        .onChange(of: sandbox.appRules) { check() }
+        .onChange(of: sandbox.access) { check() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in check() }
         ForEach(sandbox.appRules.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { rule in
             LabeledContent {
                 HStack(spacing: 8) {
+                    if let permission = missing[rule.id] {
+                        Button("Grant…") { sandbox.openSettings(permission) }
+                            .help("Open \(permission.paneTitle) in System Settings")
+                            .accessibilityLabel("Grant macOS permission for \(rule.name)")
+                    }
                     Picker("\(rule.name)", selection: Binding(
                         get: { rule.choice },
                         set: { sandbox.setRule($0, bundleID: rule.bundleID, name: rule.name) }
@@ -381,12 +392,23 @@ private struct GUISandboxAppRules: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(nsImage: Self.icon(rule)).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
-                    Text(rule.name)
+                    if let permission = missing[rule.id] {
+                        SettingLabel(rule.name, detail: Self.note(permission), detailColor: .orange)
+                    } else {
+                        Text(rule.name)
+                    }
                 }
                 .help(rule.bundleID)
             }
             .disabled(!sandbox.enabled)
         }
+    }
+
+    private func check() { missing = sandbox.appsMissingPermission() }
+
+    /// Only adding one more app is quick to explain. The rest is what the Accessibility row says.
+    private static func note(_ permission: GUISandboxPermission) -> String {
+        "Needs macOS permission. " + (permission.isLimitedToChosenApps ? permission.steps : "See Accessibility below for the steps.")
     }
 
     private static func icon(_ rule: GUISandboxAppRule) -> NSImage {

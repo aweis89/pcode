@@ -91,6 +91,16 @@ extension GUISandbox {
         }
     }
 
+    /// Allowed here, but macOS doesn't let Pcode control them yet. The others wait for the
+    /// user's answer first, or need nothing.
+    func appsMissingPermission() -> [GUISandboxAppRule.ID: GUISandboxPermission] {
+        guard enabled else { return [:] }
+        return appRules.filter { $0.choice == .allow }.reduce(into: [:]) { missing, rule in
+            let permission = Self.control(rule.bundleID, name: rule.name)
+            if !isGranted(permission) { missing[rule.id] = permission }
+        }
+    }
+
     func removeRule(_ id: GUISandboxAppRule.ID) { appRules.removeAll { $0.id == id } }
 
     /// Why `session` may not use `app`, asking the user if they haven't decided.
