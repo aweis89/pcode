@@ -93,11 +93,13 @@ struct SidebarRowPropsTests {
         #expect(Badge(blocked, activity: .waiting) == nil)
         #expect(Badge(blocked, activity: .failed) == nil)
         #expect(Badge(blocked, activity: .idle)?.status == .blocked)
-        let local = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
+        let local = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged into main", source: .local)
         #expect(Badge(local, activity: .failed) == nil)
-        #expect(Badge(local, activity: .idle)?.symbol == "shippingbox.fill")
+        #expect(Badge(local, activity: .idle)?.symbol == GitHubSymbol.merge)
+        let pushed = WorkSnapshot(sessionID: "s", status: .done, reason: "Pushed to origin", source: .local)
+        #expect(Badge(pushed, activity: .idle)?.symbol == "arrow.triangle.branch")
         var pr = WorkSnapshot(sessionID: "s", status: .done, reason: "", source: .pullRequest, prState: "OPEN")
-        #expect(Badge(pr, activity: .idle)?.symbol == GitHubSymbol.pullRequest)
+        #expect(Badge(pr, activity: .idle)?.symbol == "arrow.triangle.branch")
         pr.prState = "MERGED"
         #expect(Badge(pr, activity: .idle)?.symbol == GitHubSymbol.merge)
         for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
