@@ -18,6 +18,7 @@ struct ProjectionInputs {
     /// Seconds each turn took, by `TurnWork.turnID`.
     var turnElapsed: [String: Double] = [:]
     var foldSteps: Bool = false
+    var closingThoughtID: String?
     var foldSections: Bool = false
     /// Sections over although no message follows them yet, and sections left itemized for
     /// now, both by `WorkSection.id(forFirstRowID:)`. Steps left itemized are held too, by
@@ -46,7 +47,7 @@ struct ProjectionInputs {
         if foldSteps {
             grouped = grouped.foldingEarlierSteps(
                 held: heldSectionIDs, expanded: expandedGroupIDs, foldsTurns: foldFinishedWork,
-                itemized: itemizedTurnIDs)
+                itemized: itemizedTurnIDs, closing: closingThoughtID)
         }
         if foldSections {
             grouped = grouped.foldingWorkSections(
@@ -321,6 +322,10 @@ struct IncrementalProjector {
         func agree(_ a: Set<String>, _ b: Set<String>) -> Bool {
             if a == b { return true }
             return a.symmetricDifference(b).allSatisfy { !mayConcern($0, baseIDs: baseIDs) }
+        }
+        if old.closingThoughtID != new.closingThoughtID,
+           [old.closingThoughtID, new.closingThoughtID].compactMap({ $0 }).contains(where: baseIDs.contains) {
+            return false
         }
         guard agree(old.expandedGroupIDs, new.expandedGroupIDs),
               agree(old.heldOpenIDs, new.heldOpenIDs),

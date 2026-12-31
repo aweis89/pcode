@@ -1036,7 +1036,9 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let lastPreviewLine = preview?.hasMore == true ? preview?.frames.last : nil
         let textHeight = lastPreviewLine.map { ceil($0.maxY) } ?? fullHeight
         // One the reader folded opens again, even if the preview shows all of it.
-        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel) || (look == .folded && !foldsByItself)
+        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel)
+            || (look == .live && !thinking.isStreaming && fullHeight > 2 * typography.lineHeight(scale: Self.bodyScale))
+            || (look == .folded && !foldsByItself)
         let labelHeight = typography.lineHeight(scale: header.lineScale)
         let textY = runsIn ? top : top + labelHeight
         textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)

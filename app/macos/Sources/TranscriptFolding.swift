@@ -18,6 +18,7 @@ final class TranscriptFolding {
         case all
     }
 
+    var closingThoughtID: String?
     private var expandedGroupIDs: Set<String> = []
     private var collapsedGroupIDs: Set<String> = []
     /// `.narration` row IDs the user expanded back into the message's own rows.
@@ -50,6 +51,7 @@ final class TranscriptFolding {
 
     /// Forget everything about the rows shown so far, the reader's choices included.
     func reset() {
+        closingThoughtID = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
@@ -124,6 +126,7 @@ final class TranscriptFolding {
     /// Whether the reader opened the displayed row at `index` or has text in it selected.
     private func isRowInUse(at index: Int, in context: FoldContext) -> Bool {
         var item = context.rows[index]
+        if context.settings.foldsThoughts && toggledThoughtIDs.contains(item.id) { return true }
         if expandedGroupIDs.contains(item.id) || expandedNoteIDs.contains(item.id) { return true }
         // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
         if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(item.id) {
@@ -262,6 +265,7 @@ final class TranscriptFolding {
             itemizedTurnIDs: Set(itemizedTurnRows.keys),
             turnElapsed: turnElapsed,
             foldSteps: settings.foldsStepsNow,
+            closingThoughtID: closingThoughtID,
             foldSections: settings.foldsSectionsNow,
             heldSectionIDs: Set(heldSectionRows.keys))
     }
@@ -564,6 +568,12 @@ final class TranscriptFolding {
         var holds = false
         for turnID in folding {
             let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs, in: context)
+            // The sole step summary and Worked row have the same height and trailing gap.
+            if rows.count == 1, let index = context.indexByID[rows[0]], EarlierSteps.isRow(context.rows[index]),
+               context.rows[index].spacingAfter == TurnWork.spacingAfter, !isRowInUse(at: index, in: context),
+               case .toolGroup(let previous) = context.rows[index].payload,
+               !previous.entries.isEmpty, let owner = projection.groupIDByRawItemID[previous.entries[0].id],
+               owner == TurnWork.idPrefix + turnID { continue }
             guard turnFolds == .clearOfReader
                 ? turnFoldDisturbsReader(rows, givesWayAbove: answerTop, in: context) : !rows.isEmpty
             else { continue }

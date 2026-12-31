@@ -1538,10 +1538,12 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
         tapButton.frame = hugRect
         tapButton.toolTip = nil
         // The live heading's own row has nothing to open.
-        tapButton.isHidden = payload.entries.isEmpty
-        if payload.entries.isEmpty { hugRect = .zero }
+        tapButton.isHidden = payload.isBareHeading
+        if payload.isBareHeading { hugRect = .zero }
         let expandLabel: String
-        if let title = payload.sectionTitle {
+        if let section = payload.section {
+            expandLabel = (payload.isExpanded ? "Collapse " : "Expand ") + section.title
+        } else if let title = payload.sectionTitle {
             expandLabel = payload.isExpanded
                 ? "Collapse \(title.lowercased())"
                 : "Expand \(payload.totalCount) \(title.lowercased()): \(payload.fullSummaryText)"

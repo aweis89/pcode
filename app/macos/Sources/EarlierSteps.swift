@@ -44,30 +44,16 @@ enum EarlierSteps {
     }
 }
 
-/// How the screen gets from one step to the next while the view follows the end. The step that
-/// folds away is usually taller than what replaces it.
-enum StepHandoff: String {
-    /// The spinner moves up under the new thought, over blank space the turn fills again.
-    case rise
-    /// The spinner stays, with a gap between the new thought and it that the thought grows into.
-    case gap
-    /// The spinner stays at the bottom, and what is above slides down to it.
-    case slide
-
-    static var stored: Self {
-        UserDefaults.standard.string(forKey: "PCodeStepHandoff").flatMap(Self.init) ?? .slide
-    }
-}
-
 extension ToolGrouper.Projection {
-    /// Fold every step but the latest of each run into one row above it.
+    /// Keep the current step until a message closes it. `closing` names the thought just before
+    /// that message lands, so the first line is laid out below the final summary.
     ///
     /// Calls still running keep their rows, and a run of titles alone is left to
     /// `ThinkingSteps`. `held` steps (by their thought's ID) stay: the reader is using them.
     /// With `foldsTurns`, a turn about to fold into "Worked for" keeps its steps apart, so
     /// opening that shows them at once.
     func foldingEarlierSteps(
-        held: Set<String>, expanded: Set<String>, foldsTurns: Bool, itemized: Set<String>
+        held: Set<String>, expanded: Set<String>, foldsTurns: Bool, itemized: Set<String>, closing: String?
     ) -> Self {
         var rows: [TranscriptItem] = []
         var foldByRowID: [String: String] = [:]
@@ -94,14 +80,19 @@ extension ToolGrouper.Projection {
                 // Only those: work without calls has no "Worked for", and stays as it was.
                 if foldsWithTurn.contains(where: { $0.contains(runStart) }) { continue }
                 let thoughts = Self.stepStarts(in: items, runStart..<index)
-                guard thoughts.count > 1, let first = thoughts.first, let latest = thoughts.last else { continue }
+                guard let first = thoughts.first, let latest = thoughts.last else { continue }
+                let followedByText = index < end && Narration.messageID(for: items[index]) != nil
+                let closed = (followedByText || items[latest].id == closing)
+                    && items[first..<index].contains(where: Narration.isToolLike)
+                guard closed || thoughts.count > 1 else { continue }
+                let boundary = closed ? index : latest
 
                 let id = EarlierSteps.id(forFirstThoughtID: items[first].id)
                 let isExpanded = expanded.contains(id)
                 var folded: [TranscriptItem] = []
                 var kept: [TranscriptItem] = []
                 var count = 0
-                for (step, next) in zip(thoughts, thoughts.dropFirst()) {
+                for (step, next) in zip(thoughts, thoughts.dropFirst() + [index]) where step < boundary {
                     guard !held.contains(items[step].id) else {
                         kept += items[step..<next]
                         continue
@@ -120,15 +111,16 @@ extension ToolGrouper.Projection {
                 }
                 guard count > 0 else { continue }
                 rows += items[copied..<first]
-                let title = EarlierSteps.title(count: count)
+                let title = closed && kept.isEmpty && !isExpanded
+                    ? (count == 1 ? "1 step" : "\(count) steps") : EarlierSteps.title(count: count)
                 rows.append(TranscriptItem(
                     id: id,
                     payload: .toolGroup(Self.foldPayload(
                         for: folded[...], isExpanded: isExpanded, section: WorkSection(title: title, openTitle: title))),
-                    spacingAfter: 6))
+                    spacingAfter: closed ? TurnWork.spacingAfter : 6))
                 rows += kept
                 if !isExpanded { for row in folded { foldByRowID[row.id] = id } }
-                copied = latest
+                copied = boundary
             }
         }
         guard copied > 0 else { return self }

@@ -66,7 +66,7 @@ Once a turn finishes, everything between your prompt and the answer folds into o
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
-The model's reasoning sits in a soft box under a label such as `Thought 6s`, so you can tell it from the answer at a glance. It stays open while the commands it led to run, so you can see why they are running. When the next thought starts, the finished step folds into one row above it, such as `3 earlier steps`; click that row to see each thought with its commands, in order. Before a message or the answer, a thought folds to a two-line preview; click it to read the rest, and click its label to fold it again. A thought you have selected text in, or scrolled back to read, stays open.
+The model's reasoning sits in a soft box under a label such as `Thought 6s`, so you can tell it from the answer at a glance. It stays open while the commands it led to run, so you can see why they are running. When the next thought starts, the finished step folds into one row above it, such as `3 earlier steps`; click that row to see each thought with its commands, in order. Click the label of a long thought to fold it while commands run. With tool grouping and finished-work folding on, the last step joins the summary before the answer starts. When the turn finishes, `Worked for …` opens directly to the steps. A thought you have selected text in, or scrolled back to read, stays open.
 
 Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or `/show-thinking`:
 

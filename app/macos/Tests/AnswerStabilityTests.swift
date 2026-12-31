@@ -7,6 +7,35 @@ import Testing
 
 /// Hard rule: answer text on screen never moves up because a row above it shrank on its own.
 extension TranscriptTests {
+    @Test @MainActor func finalStepFoldsBeforeProseAndKeepsItsHeight() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.foldsFinishedWork = true
+        doc.foldsThoughts = true
+        let reducer = TranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Check", isSide: false, runID: "r"), reveal: false)
+        for n in 1...2 {
+            reducer.apply(.thinking(text: "Step \(n)", elapsedSeconds: 1), reveal: false)
+            doc.upsertItem(TranscriptItem(id: "call-\(n)", payload: .tool(PeekToolCall(
+                id: n, name: "shell", detail: "make", failed: false, elapsedSeconds: 1,
+                command: "make", output: "", isRunning: false, startedAt: nil), isExpanded: false)))
+        }
+        reducer.apply(.message(markdown: "All done."), reveal: false)
+        let summary = try #require(doc.items.first(where: EarlierSteps.isRow))
+        guard case .toolGroup(let group) = summary.payload else { Issue.record("No summary"); return }
+        #expect(group.section?.title == "2 steps")
+        #expect(group.totalCount == 2)
+        func answerY() throws -> CGFloat {
+            let index = try #require(doc.items.firstIndex { $0.kind == .prose })
+            return doc.layoutEngine.entries[index].yOffset
+        }
+        let y = try answerY()
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        #expect(doc.items.contains { $0.id.hasPrefix(TurnWork.idPrefix) })
+        #expect(try answerY() == y)
+    }
+
     @MainActor private static func stabilityDoc() -> (TranscriptScrollView, TranscriptDocumentView) {
         let theme = TranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = TranscriptScrollView(typography: .shared, theme: theme)

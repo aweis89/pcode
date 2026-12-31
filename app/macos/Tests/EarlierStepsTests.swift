@@ -23,7 +23,6 @@ import Testing
         doc.foldsThoughts = true
         doc.foldsFinishedWork = true
         doc.foldsSections = true
-        doc.stepHandoff = .slide
         doc.cardHolds.minimumLiveCardSeconds = 0
         doc.setTurnLive(true) { _ in NSView() }
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
@@ -109,7 +108,8 @@ import Testing
 
     @Test func aMessageEndsTheRun() {
         let shown = project([prompt, thought("a"), item("a1"), prose("m"), thought("b"), item("b1")])
-        #expect(title(shown) == nil)
+        #expect(title(shown) == "1 step")
+        #expect(shown.items.last?.id != "m-b0")
     }
 
     @Test func titlesAloneKeepTheirOwnLine() {
@@ -170,11 +170,29 @@ import Testing
         #expect(doc.items.last?.id == LiveHeading.rowID)
     }
 
-    @Test(arguments: [StepHandoff.rise, .gap, .slide])
-    func theSpinnerMovesAsChosen(_ handoff: StepHandoff) throws {
-        doc.stepHandoff = handoff
+    @Test func manualCollapseWhileRunning() throws {
+        think(ThoughtFoldTests.long)
+        start("read")
+        let id = try #require(doc.awakeThoughtID)
+        let card = try #require(doc.mountedRow(forItemID: id) as? ThinkingCardView)
+        #expect(card.isExpandable)
+        doc.toggleExpansionForAccessibility(id: id)
+        #expect(card.look == .folded)
+        doc.toggleExpansionForAccessibility(id: id)
+        #expect(card.look == .open)
+    }
+
+    @Test func thoughtOnlySummaryCanOpen() throws {
+        doc.setItems([prompt, thought("a"), thought("b")], pinToBottom: true)
+        let group = try #require(doc.mountedRow(forItemID: "earlier-steps-a") as? ToolGroupCardView)
+        #expect(!group.tapButton.isHidden)
+        group.tapButton.performClick(nil)
+        #expect(doc.items.contains { $0.id == "a" })
+    }
+
+    @Test func theGapIsBoundedAndConsumedByGrowth() throws {
         for paragraph in 0..<12 { reducer.apply(.message(markdown: "Paragraph \(paragraph)."), reveal: false) }
-        think(ThoughtFoldTests.long + "\n\n" + ThoughtFoldTests.long)
+        think(ThoughtFoldTests.long)
         // Two calls are a group, which the spinner heads: the rows then change places one for one.
         for id in ["t1", "t2"] { doc.upsertItem(item(id), reveal: false) }
         // Nothing ticks the glide here.
@@ -188,14 +206,15 @@ import Testing
         reducer.apply(.thinkingDelta("Next"), reveal: true)
         scroll.layoutSubtreeIfNeeded()
         let after = try spinnerY()
-        switch handoff {
-        case .rise: #expect(after < before - 60)
-        case .gap: #expect(abs(after - before) < 1.5, "\(before) → \(after)")
-        // The call that ran under it is gone, and it takes that room too.
-        case .slide: #expect(after > before - 1.5 && after < before + 40, "\(before) → \(after)")
-        }
+        #expect(after < before)
+        let index = try #require(doc.items.lastIndex { $0.kind == .thinking })
+        let height = doc.layoutEngine.entries[index].height
+        #expect(height < 160)
+        #expect(doc.layoutEngine.entries[index].minHeight > 0)
+        reducer.apply(.thinkingDelta("\nMore"), reveal: true)
+        #expect(try abs(spinnerY() - after) < 1)
         // However it got there, no room is left over the answer.
-        reducer.apply(.thinking(text: "Next", elapsedSeconds: 1), reveal: true)
+        reducer.apply(.thinking(text: "Next\nMore", elapsedSeconds: 1), reveal: true)
         reducer.apply(.message(markdown: "The answer."), reveal: true)
         for (row, entry) in zip(doc.items, doc.layoutEngine.entries) where row.kind == .thinking {
             #expect(entry.height < 40)

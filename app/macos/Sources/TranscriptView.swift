@@ -288,7 +288,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
     /// The latest thought, open until the model moves on from it (`restAwakeThought`).
     var awakeThoughtID: String?
-    var stepHandoff: StepHandoff = .stored
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
@@ -1758,15 +1757,14 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 targetGroupID: $0.targetGroupID, rawItemID: step.thoughtID, contentLayer: $0.contentLayer,
                 originTopY: $0.originTopY, originBottomY: $0.originBottomY)
         }
-        func sync(leavingRoomUnder thoughtID: String? = nil) {
-            syncProjectedItems(
-                revealNewIDs: revealIDs, foldSnapshot: folding, animateShift: true, leavingRoomUnder: thoughtID)
-        }
-        switch stepHandoff {
-        case .rise: sync()
-        case .slide where following.followsBottom: settlingAtTrueBottom { sync() }
-        case .slide: sync()
-        case .gap: sync(leavingRoomUnder: id)
+        let tall = itemIndexByID[step.thoughtID].map {
+            layoutEngine.entries[$0].yOffset < pcodeClipViewportRect.minY
+        } ?? false
+        if following.followsBottom && tall {
+            settlingAtTrueBottom { syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: folding) }
+        } else {
+            syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: folding, animateShift: true,
+                               leavingRoomUnder: following.followsBottom ? id : nil)
         }
     }
 
@@ -2148,7 +2146,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // Only now do the rows above have the heights they keep.
         if let headingTop, let index = roomThoughtID.flatMap({ itemIndexByID[$0] }) {
             let entry = layoutEngine.entries[index]
-            layoutEngine.reserveHeight(at: index, headingTop - entry.yOffset - entry.spacingAfter)
+            let limit = entry.height + 3 * typography.lineHeight(scale: ThinkingCardView.bodyScale)
+            layoutEngine.reserveHeight(at: index, min(limit, headingTop - entry.yOffset - entry.spacingAfter))
             mountViews(in: pcodeClipViewportRect)
         }
         if !settlePresentationToggle {
@@ -3087,9 +3086,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring every row above to its final height before text of `messageID` lands below.
     private func settleRowsAbove(messageID: String) {
         textArrived()
+        // A reader may have put the last thought away already.
+        let closing = foldSettings.foldsStepsNow ? EarlierSteps.current(in: items)?.thoughtID : nil
+        folding.closingThoughtID = closing
         restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
+        if closing != nil {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+        }
         closeWorkSection(beforeMessage: messageID)
         refreshLiveHeading()
     }

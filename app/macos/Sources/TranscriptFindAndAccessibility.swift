@@ -626,7 +626,7 @@ extension TranscriptDocumentView {
             }
             let title = ThinkingCardView.accessibilityTitle(for: thinking)
             let look = thoughtLook(of: item)
-            guard thinking.caption == nil, look != .live,
+            guard thinking.caption == nil, !thinking.isStreaming,
                   (mountedRow(forItemID: item.id) as? ThinkingCardView)?.isExpandable != false
             else { return (.group, "Thinking", title, false) }
             return (.group, "Thinking", "\(title) (\(look == .folded ? "collapsed" : "expanded"))", true)

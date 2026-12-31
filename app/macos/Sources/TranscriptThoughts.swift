@@ -24,9 +24,14 @@ extension TranscriptDocumentView {
     func toggleThought(id: String) {
         guard let index = itemIndexByID[id] else { return }
         let look = thoughtLook(of: items[index])
-        guard look != .live, (mountedViews[id] as? ThinkingCardView)?.isExpandable != false else { return }
+        guard !items[index].isStreamingThought, (mountedViews[id] as? ThinkingCardView)?.isExpandable != false else { return }
         if look == .folded { unpinFromBottom() }
-        folding.toggleThought(id)
+        // A settled thought can be put away before its calls finish.
+        if awakeThoughtID == id { awakeThoughtID = nil }
+        let wantsFold = look != .folded
+        let needsOverride = wantsFold != foldsThoughts
+        if needsOverride != folding.toggledThoughtIDs.contains(id) { folding.toggleThought(id) }
+        layoutEngine.setTailRatchet(at: index, active: false)
         shrinkHolds.readerResized(id)
         relayThought(at: index)
     }

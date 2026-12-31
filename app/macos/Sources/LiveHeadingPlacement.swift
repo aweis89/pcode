@@ -26,7 +26,6 @@ extension TranscriptDocumentView {
 
     var showsLiveHeading: Bool { isTurnLive && !textFlow.isFlowing }
 
-
     func textArrived() {
         if isTurnLive, !isReloadingHistory { textFlow.arrived() }
     }
