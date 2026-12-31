@@ -130,26 +130,6 @@ struct WorkerIdentity: Equatable, Sendable {
     static func shortName(_ spec: String) -> String { ModelShorthand.name(spec) }
 }
 
-struct WorkerActivity: Equatable {
-    let identity: WorkerIdentity
-    let purpose: String
-
-    static func label(_ workers: [Self], lead: String) -> String {
-        guard let first = workers.first else { return "" }
-        let source = first.identity.lead.isEmpty ? lead : first.identity.lead
-        var names: [String] = []
-        for worker in workers where !names.contains(worker.identity.displayName) {
-            names.append(worker.identity.displayName)
-        }
-        let models = names.prefix(2).joined(separator: " + ") + (names.count > 2 ? " + …" : "")
-        let leadName = WorkerIdentity.shortName(source)
-        let sameModel = WorkerIdentity.displayName(source) == models
-        let route = leadName.isEmpty || sameModel ? models : "\(leadName) → \(models)"
-        let detail = workers.count > 1 ? "\(workers.count) workers active" : first.purpose
-        return detail.isEmpty ? route : "\(route) · \(detail)"
-    }
-}
-
 /// Parsed once on receipt, not every time tool groups are reprojected.
 struct WorkerPrompt: Equatable {
     let source: String

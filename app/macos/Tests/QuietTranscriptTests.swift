@@ -334,23 +334,10 @@ extension TranscriptTests {
         #expect(doc.indexOfItem(id: "call-c2") != nil)
     }
 
-    @Test func sameModelActivityShowsOneName() {
-        let model = "openai-codex:gpt-6.3-astra"
-        let worker = WorkerActivity(identity: .init(model: model, lead: model), purpose: "Editing tests")
-        #expect(WorkerActivity.label([worker], lead: "") == "Codex: Astra 6.3 · Editing tests")
-        #expect(WorkerActivity.label([worker, worker], lead: "") == "Codex: Astra 6.3 · 2 workers active")
-        // The same model from another provider is a different route, so both are named.
-        let api = WorkerActivity(
-            identity: .init(model: "openai@work:gpt-6.3-astra", lead: model), purpose: "Editing tests")
-        #expect(WorkerActivity.label([api], lead: "") == "Astra 6.3 → OpenAI@work: Astra 6.3 · Editing tests")
-    }
-
-    @Test @MainActor func delegateModelsSurviveReplayWithoutRestartingActivity() throws {
+    @Test @MainActor func delegateModelsSurviveReplay() throws {
         let doc = TranscriptDocumentView(typography: Typography.shared.snapshot,
             theme: .make(background: .black, foreground: .white))
         let reducer = TranscriptEventReducer(documentView: doc)
-        var active: [WorkerActivity] = []
-        reducer.onWorkerActivity = { active = $0 }
         func start(_ id: String) -> HostEvent {
             .toolStarted(callID: id, parentCallID: "", name: "delegate_task",
                          detail: "worker", command: "", purpose: "Editing tests")
@@ -366,14 +353,10 @@ extension TranscriptTests {
         for event in [start("a"), neon, start("a"), start("b"), opus] {
             reducer.apply(event, reveal: false, isLive: true)
         }
-        #expect(WorkerActivity.label(active, lead: "") == "Astra 6.3 → Antigravity: Neon 4 + Claude: Opus 5.5 · 2 workers active")
         reducer.apply(.workerStatus(callID: "b", workerID: "b", question: nil, answered: nil,
                                     status: "done"), reveal: false, isLive: true)
-        #expect(WorkerActivity.label(active, lead: "") == "Astra 6.3 → Antigravity: Neon 4 · Editing tests")
         reducer.apply(.turnEnded(status: .cancelled), reveal: false, isLive: true)
-        #expect(active.isEmpty)
         reducer.loadHistory([start("a"), neon, .turnEnded(status: .cancelled)])
-        #expect(active.isEmpty)
         guard case .tool(let call, _) = doc.items.first?.payload else { Issue.record("Missing delegate"); return }
         #expect(call.workerIdentity?.displayName == "Antigravity: Neon 4")
         #expect(call.workerIdentity?.help.contains("Automatic routing") == true)

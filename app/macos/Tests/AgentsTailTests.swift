@@ -182,7 +182,82 @@ struct AgentsTailTests {
         let folded = ToolGrouper.project(
             rawItems: settled, groupTools: true, expandedGroupIDs: [], absorbPulses: [:], demoteNotes: true)
         #expect(folded.items.contains { $0.id == "agents-call-2" })
+        // Nested calls are found through the line too: their own row isn't on display.
+        let nested = Self.project([rows[0], Self.delegation(9, running: false, depth: 1), rows[1]])
+        #expect(nested.groupIDByRawItemID["call-9"] == "agents-call-1")
         // One on its own is its own line.
         #expect(Self.project([rows[0]]).items.map(\.id) == ["call-1"])
+    }
+
+    private static func reported(_ id: Int, after anchor: String? = nil) -> TranscriptItem {
+        let result = "---\nworker_id: w\(id)\n---\n\nFound \(id)."
+        var prompt = WorkerPrompt.report(name: "delegate_task", result: result)
+        prompt?.afterItemID = anchor
+        return TranscriptItem(id: "call-\(id)", payload: .tool(PeekToolCall(
+            id: id, name: "delegate_task", detail: "worker · checking part \(id) → Completed", failed: false,
+            elapsedSeconds: 2, command: "", output: result, workerPrompt: prompt), isExpanded: false))
+    }
+
+    /// Handed out one after the other or together, with or without a record of when each
+    /// report came: one line for the agents, and each report once under it.
+    @Test func everyReportShowsExactlyOnce() {
+        let expected = ["agents-call-1", "worker-report-call-1", "worker-report-call-2"]
+        #expect(Self.project([Self.reported(1), Self.reported(2)]).items.map(\.id) == expected)
+        #expect(Self.project([Self.reported(1, after: "call-1"), Self.reported(2, after: "call-2")]).items.map(\.id) == expected)
+        // Opened, each row shows its own report.
+        #expect(Self.project([Self.reported(1), Self.reported(2)], expanded: ["agents-call-1"]).items.map(\.id)
+            == ["agents-call-1", "call-1", "call-2"])
+        // One that came after something was said keeps the line it has there.
+        #expect(Self.project([Self.reported(1), Self.reported(2, after: "said"), Self.prose("said", "Meanwhile.")])
+            .items.map(\.id) == ["agents-call-1", "worker-report-call-1", "said", "worker-report-call-2"])
+        // Alone, or with nothing grouped, the row says it.
+        #expect(Self.project([Self.reported(1)]).items.map(\.id) == ["call-1"])
+        #expect(ToolGrouper.project(
+            rawItems: [Self.reported(1), Self.reported(2)], groupTools: false, expandedGroupIDs: [], absorbPulses: [:]
+        ).items.map(\.id) == ["call-1", "call-2"])
+    }
+
+    @Test func aHiddenThoughtBetweenAgentsNeverHidesAReport() {
+        let thought = TranscriptItem(id: "t", payload: .thinking(ThinkingPayload(text: "Hm")))
+        let rows = [Self.reported(1, after: "call-1"), thought, Self.reported(2, after: "call-2")]
+        #expect(Self.project(rows).items.map(\.id) == ["call-1", "t", "call-2"])
+        let hidden = ToolGrouper.project(
+            rawItems: rows, groupTools: true, hideThinking: true, expandedGroupIDs: [], absorbPulses: [:])
+        #expect(hidden.items.map(\.id) == ["agents-call-1", "worker-report-call-1", "worker-report-call-2"])
+    }
+
+    @Test func aSecondAgentLeavesTheRowTheReaderOpenedOpen() {
+        let (scroll, doc) = Self.transcript()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.upsertItem(Self.delegation(1, running: true))
+        doc.upsertItem(Self.delegation(9, running: false, depth: 1))
+        doc.toggleExpansionForAccessibility(id: "call-1")
+        #expect(doc.indexOfItem(id: "call-9") != nil)
+        doc.upsertItem(Self.delegation(2, running: true))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: "agents-call-1") != nil)
+        #expect(doc.indexOfItem(id: "call-9") != nil)
+    }
+
+    @Test func theSharedLineSaysHowItsAgentsEnded() throws {
+        let line = Self.project([
+            Self.delegation(1, running: true), Self.delegation(2, running: false),
+            Self.delegation(3, running: false, failed: true),
+        ]).items[0]
+        guard case .toolGroup(let payload) = line.payload else { Issue.record("no line"); return }
+        #expect(ToolGroupCardView.statusLabel(for: payload) == "1 of 3 sub-agents done, 1 did not finish")
+    }
+
+    @Test func scrollingAwayDoesNotDropAHeldSectionAtOnce() throws {
+        let (scroll, doc) = Self.transcript()
+        scroll.agentsTail.show(Self.tail(2))
+        doc.setTurnLive(true) { _ in NSView() }
+        doc.layoutSubtreeIfNeeded()
+        scroll.agentsTail.show(Self.tail(2, idle: true))
+        doc.layoutSubtreeIfNeeded()
+        let top = try #require(doc.agentsTailTop)
+        doc.unpinFromBottom()
+        doc.updateFooterLayout()
+        #expect(doc.agentsTailTop == top)
     }
 }

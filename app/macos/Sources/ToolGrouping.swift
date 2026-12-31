@@ -1016,6 +1016,8 @@ enum ToolGrouper {
         var groupMap = steps.owners
         // Collapsed tool groups' rows, for an expanded work group to show without their header.
         var toolGroupBodies: [String: [TranscriptItem]] = [:]
+        /// Sub-agents whose report already has a line where it arrived.
+        let reportedRowIDs = Set(rawItems.compactMap(\.reportingRowID))
         /// Settled calls auto-expand gave their own rows instead of folding them into a pill.
         var liftedIDs: Set<String> = []
 
@@ -1200,7 +1202,7 @@ enum ToolGrouper {
                 if case .tool(let call, _) = item.payload, call.isDelegate {
                     // Count siblings, not their expanded children. Keep each original row
                     // mounted and in sequence; only the heading changes as work settles.
-                    let start = out.count
+                    let start = out.count, firstRaw = i
                     var running = 0, completed = 0, unsuccessful = 0
                     repeat {
                         let recovered = recoveredDelegate(at: i) ? rawItems[i] : nil
@@ -1233,19 +1235,18 @@ enum ToolGrouper {
                         let isExpanded = expandedGroupIDs.contains(receiptID)
                         let rows = Array(out[start...])
                         out.removeSubrange(start...)
-                        out.append(TranscriptItem(
-                            id: receiptID,
-                            payload: .toolGroup(ToolGroupPayload(
-                                entries: rows.compactMap { row in
-                                    guard row.depth == item.depth, case .tool(let call, _) = row.payload else { return nil }
-                                    return ToolGroupEntry(id: row.id, content: .tool(call), depth: 0)
-                                },
-                                isExpanded: isExpanded, isAgentReceipt: true)),
-                            spacingAfter: isExpanded ? 4 : rows[rows.count - 1].spacingAfter))
+                        out.append(agentReceipt(id: receiptID, of: rows, isExpanded: isExpanded))
                         if isExpanded {
                             out += rows.map { $0.withDepth($0.depth + 1) }
                         } else {
-                            for row in rows { groupMap[row.id] = receiptID }
+                            // Nested calls too: their own row is not on display to stand for them.
+                            for raw in rawItems[firstRaw..<i] { groupMap[raw.id] = receiptID }
+                            // Reports the agents' own rows would have shown.
+                            let reports = rows.filter { $0.depth == item.depth && !reportedRowIDs.contains($0.id) }
+                                .compactMap(\.workerReportRow)
+                            for (index, report) in reports.enumerated() {
+                                out.append(index + 1 < reports.count ? report.withSpacingAfter(2) : report)
+                            }
                         }
                     } else if running + completed + unsuccessful > 1 {
                         let done = completed + unsuccessful

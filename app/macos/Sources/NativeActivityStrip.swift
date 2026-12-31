@@ -26,7 +26,7 @@ struct NativeActivityStrip: View {
     /// over Peek's result, which shows no thinking, and in Conductor's panel, which keeps
     /// to the main composer's controls.
     var showsThinkingToggle: Bool? = nil
-    /// The composer already presents the team in its switcher.
+    /// A sub-agent's stream covers the transcript.
     var viewingWorker = false
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.

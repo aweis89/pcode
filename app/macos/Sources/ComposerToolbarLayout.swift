@@ -59,7 +59,6 @@ struct ComposerToolbarLayout: Equatable {
         var isFallback = false
         var showsModelChevron = true
         var effort: String?
-        /// The Agents pill stays inline while workers run; it is absent when idle.
         var badge: Badge = .none
         var context = ""
         /// `Full access` / `Sandbox`; nil in Conductor.

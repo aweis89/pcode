@@ -61,6 +61,8 @@ final class AgentsTailModel: ObservableObject {
     @Published fileprivate(set) var typography: TypographySnapshot
     /// The prose column in the transcript's viewport, for the stuck header.
     @Published fileprivate(set) var column = CGRect.zero
+    /// Whether this view of the session can switch to an agent. Peek can't.
+    @Published fileprivate(set) var canOpen = true
     fileprivate(set) weak var pane: SessionPane?
     fileprivate var jumpToLatest: () -> Void = {}
 
@@ -69,8 +71,13 @@ final class AgentsTailModel: ObservableObject {
         self.typography = typography
     }
 
-    func show(_ id: String) { pane?.showActiveAgent(id) }
-    func showAll() { pane?.showAgentOverview(in: pane?.commandWorkspace) }
+    func show(_ id: String) {
+        if canOpen { pane?.showActiveAgent(id) }
+    }
+
+    func showAll() {
+        if canOpen { pane?.showAgentOverview(in: pane?.commandWorkspace) }
+    }
 }
 
 /// Keeps the section of one transcript up to date and its header at the edge.
@@ -109,13 +116,21 @@ final class AgentsTailController {
         sync()
     }
 
+    func setCanOpen(_ canOpen: Bool) {
+        guard model.canOpen != canOpen else { return }
+        // This runs inside a SwiftUI update.
+        DispatchQueue.main.async { [model] in
+            if model.canOpen != canOpen { model.canOpen = canOpen }
+        }
+    }
+
     func sync() {
         guard let pane = model.pane, !pane.composer.isConductor else { return show(AgentsTail()) }
         let session = pane.composer
         show(.build(
             agents: pane.agentsStore.agents,
             isLeadBusy: session.isTurnRunning && !session.state.isOnlyMCPWork
-                && !ActivityState.isDelegating(session.composerStatus.phase)))
+                && !session.state.isWaitingOnAgents))
     }
 
     func show(_ tail: AgentsTail) {
@@ -240,8 +255,9 @@ extension TranscriptDocumentView {
         let height = agentsTailSlot.height
         let natural = layoutEngine.totalHeight - Self.baseBottomPadding - height
         var top = natural
-        // Pinned, the document keeps the height a shrink left, so there is room to stay put.
-        if isTurnLive, following.followsBottom, let last = agentsTailSlot.top,
+        // The document keeps the height a shrink left for as long as it is in view, so there is
+        // room to stay put, also once the reader scrolls.
+        if isTurnLive, let last = agentsTailSlot.top,
            last > natural, last - natural <= AgentsTailSlot.holdLimit {
             top = max(natural, min(last, frame.height - Self.baseBottomPadding - height))
         }
@@ -290,6 +306,7 @@ struct AgentsTailView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(AgentsTailButtonStyle(theme: model.theme))
+        .disabled(!model.canOpen)
         .accessibilityLabel("\(count) more sub-agents")
         .help("Show all sub-agents")
     }
@@ -353,7 +370,7 @@ private struct AgentsTailRow: View {
                     .foregroundStyle(asks ? Color.pcodeAttention : Color(nsColor: ToolRowHeader.primaryColor(theme)))
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if asks {
+                if asks, model.canOpen {
                     Text("Answer ›").fontWeight(.medium).foregroundStyle(Color.pcodeAttention).fixedSize()
                 } else {
                     if width >= 520, let model = entry.model {
@@ -374,6 +391,7 @@ private struct AgentsTailRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(AgentsTailButtonStyle(theme: theme))
+        .disabled(!model.canOpen)
         .help(entry.tooltip(now: .now))
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
@@ -423,6 +441,7 @@ private struct AgentsTailHeader: View {
                     .frame(minHeight: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(AgentsTailButtonStyle(theme: theme))
+                .disabled(!model.canOpen)
                 .help("Answer \(entry.title)")
             } else {
                 Button { model.showAll() } label: {
@@ -442,8 +461,9 @@ private struct AgentsTailHeader: View {
                     .fixedSize().frame(minHeight: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(AgentsTailButtonStyle(theme: theme))
+                .disabled(!model.canOpen)
                 .help("Show all sub-agents")
-                .quickCornerBadge(.app(.nextAgent), in: model.pane?.commandWorkspace, pane: model.pane)
+                .quickCornerBadge(.app(.nextAgent), in: model.canOpen ? model.pane?.commandWorkspace : nil, pane: model.pane)
             }
             Spacer(minLength: 8)
             if isStuck {
@@ -457,12 +477,13 @@ private struct AgentsTailHeader: View {
                 }
                 .buttonStyle(AgentsTailButtonStyle(theme: theme))
                 .help("Jump to the latest")
-            } else {
+            } else if model.canOpen {
                 Button { model.showAll() } label: {
                     Text("All agents ›").foregroundStyle(quiet).fixedSize()
                         .frame(minHeight: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(AgentsTailButtonStyle(theme: theme))
+                .disabled(!model.canOpen)
                 .accessibilityLabel("Show all sub-agents")
             }
         }
@@ -501,12 +522,13 @@ private struct AgentsTailButtonStyle: ButtonStyle {
         let configuration: Configuration
         let theme: TranscriptTheme
         @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
             configuration.label
                 .background {
                     RoundedRectangle(cornerRadius: ToolRowHeader.hugCornerRadius)
-                        .fill(Color(nsColor: theme.foreground).opacity(configuration.isPressed ? 0.1 : isHovered ? 0.05 : 0))
+                        .fill(Color(nsColor: theme.foreground).opacity(!isEnabled ? 0 : configuration.isPressed ? 0.1 : isHovered ? 0.05 : 0))
                         .padding(.horizontal, -4)
                 }
                 .onHover { isHovered = $0 }

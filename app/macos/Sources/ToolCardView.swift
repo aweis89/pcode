@@ -586,14 +586,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.onShowAll = onShowAll
         let agentCard = isExpanded ? nil : agentCard
         let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
-        let compactDelegate = call.isDelegate && !isExpanded
-        // Only the text changes; leave the clock and spinning glyph undisturbed.
-        if compactDelegate, !expansionChanged, let previous = currentCall, previous.id == call.id,
-           Self.isEffectivelyRunning(previous), Self.isEffectivelyRunning(call) {
-            if previous.nestedSummary?.activeTicker != call.nestedSummary?.activeTicker {
-                Motion.crossfadeSettle(textView)
-            }
-        } else if expansionChanged || currentCall?.id != call.id {
+        if expansionChanged || currentCall?.id != call.id {
             cancelSettle()
         }
         self.onToggle = onToggle
@@ -1286,8 +1279,17 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
 
     static func statusLabel(for payload: ToolGroupPayload) -> String {
         if payload.isAgentReceipt {
-            return payload.runningCount > 0
-                ? "\(payload.totalCount - payload.runningCount) of \(payload.totalCount) sub-agents done" : "Sub-agents done"
+            let states = payload.entries.compactMap { entry -> RowDisclosureGlyph.Status? in
+                guard case .tool(let call) = entry.content else { return nil }
+                return ToolCardView.glyphStatus(for: call)
+            }
+            func count(_ matching: RowDisclosureGlyph.Status...) -> Int {
+                states.reduce(0) { $0 + (matching.contains($1) ? 1 : 0) }
+            }
+            return ToolGrouper.sectionHeadingParts(
+                "\(count(.succeeded)) of \(states.count) sub-agents done",
+                [(count(.failed, .stopped), "did not finish"), (count(.waiting), "waiting for an answer")]
+            ).joined(separator: ", ")
         }
         if let title = payload.sectionTitle {
             return title + (payload.failedCount > 0 ? " completed with failures" : " completed")

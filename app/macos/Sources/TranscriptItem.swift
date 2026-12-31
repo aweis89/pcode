@@ -165,6 +165,21 @@ struct TranscriptItem: Identifiable, Equatable {
         return String(id.dropFirst(Self.workerReportPrefix.count))
     }
 
+    /// The line of its own a worker's question, message or report gets.
+    private func exchangeRow(for prompt: WorkerPrompt) -> Self {
+        Self(
+            id: prompt.source == "worker" ? Self.workerReportPrefix + id : id,
+            payload: .prompt(label: Self.promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
+            spacingAfter: 12, revision: revision, isMainTurnPrompt: false, promptSource: prompt.source)
+    }
+
+    /// The report of the sub-agent whose row this is, as a line of its own.
+    var workerReportRow: Self? {
+        guard case .tool(let call, _) = payload, !call.failed,
+              let prompt = call.workerPrompt, prompt.source == "worker" else { return nil }
+        return exchangeRow(for: prompt)
+    }
+
     /// Leave raw tool rows intact for inspectors, updates by call ID and replay.
     /// Questions should be visible even when the delegate's child tools are folded.
     /// Keep its whole child block contiguous, then show questions before the report.
@@ -183,20 +198,12 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             output.append(row)
         }
-        func isDelegation(_ index: Int?) -> Bool {
-            guard let index, case .tool(let call, _) = items[index].payload else { return false }
-            return call.isDelegate
-        }
-        func hasSibling(_ index: Int) -> Bool {
-            isDelegation(items[..<index].lastIndex { $0.depth == 0 })
-                || isDelegation(items[(index + 1)...].firstIndex { $0.depth == 0 })
-        }
         // A report that came back with nothing said since its delegation: the sub-agent's own
         // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own. An
         // anchor that is gone proves nothing: a line already on screen must not vanish with it.
-        // One delegated along with others has only a tick there (`isAgentReceipt`).
+        // Where such rows share one line, the grouping pass adds the report under it (`isAgentReceipt`).
         func isShownByItsRow(_ prompt: WorkerPrompt, at index: Int) -> Bool {
-            guard prompt.source == "worker", items[index].depth == 0, !hasSibling(index) else { return false }
+            guard prompt.source == "worker", items[index].depth == 0 else { return false }
             guard let id = prompt.afterItemID else { return true }
             guard let anchor = indexByID[id] else { return false }
             return anchor <= index || items[(index + 1)...anchor].allSatisfy { item in
@@ -209,10 +216,7 @@ struct TranscriptItem: Identifiable, Equatable {
         for (index, item) in items.enumerated() {
             if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
                 let isReport = prompt.source == "worker"
-                let row = Self(
-                    id: isReport ? workerReportPrefix + item.id : item.id,
-                    payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
-                    spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
+                let row = item.exchangeRow(for: prompt)
                 if isReport { output.append(item) }
                 let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
                 if !isShownByItsRow(prompt, at: index) {

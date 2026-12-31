@@ -96,6 +96,20 @@ extension TranscriptDocumentView {
     }
 }
 
+extension ToolGrouper {
+    /// The line sub-agents delegated together share, from their own rows and what nests under them.
+    static func agentReceipt(id: String, of rows: [TranscriptItem], isExpanded: Bool) -> TranscriptItem {
+        let entries = rows.compactMap { row -> ToolGroupEntry? in
+            guard row.depth == 0, case .tool(let call, _) = row.payload else { return nil }
+            return ToolGroupEntry(id: row.id, content: .tool(call), depth: 0)
+        }
+        return TranscriptItem(
+            id: id,
+            payload: .toolGroup(ToolGroupPayload(entries: entries, isExpanded: isExpanded, isAgentReceipt: true)),
+            spacingAfter: isExpanded ? 4 : rows.last?.spacingAfter ?? 0)
+    }
+}
+
 extension ToolCardView {
     /// What a closed sub-agent row says after its task: how it ended, or that it waits. Not what
     /// a running one is doing, which the agents section says where the work is (`AgentsTail`).
