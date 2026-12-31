@@ -110,11 +110,6 @@ struct ActiveAgents: Equatable {
         return result
     }
 
-    /// Whether the Active Agents strip has any entries to show for the current turn.
-    static func hasEntries(agents: [InspectorAgentItem], currentTurnIndex: Int?) -> Bool {
-        agents.contains { $0.isActive || ($0.turnIndex != nil && $0.turnIndex == currentTurnIndex) }
-    }
-
     static func mainEntry(busy: Bool, phase: String, startedAt: Date?) -> Entry {
         let trimmed = phase.trimmingCharacters(in: .whitespacesAndNewlines)
         return Entry(
@@ -131,7 +126,7 @@ struct ActiveAgents: Equatable {
     }
 
     @MainActor
-    private static func entry(_ agent: InspectorAgentItem) -> Entry {
+    static func entry(_ agent: InspectorAgentItem) -> Entry {
         let asked = agent.isActive ? question(of: agent) : nil
         let state: State
         switch agent.status {
@@ -161,6 +156,13 @@ struct ActiveAgents: Equatable {
         case .cancelled: return agent.status == .incomplete ? "Did not complete" : "Stopped"
         case .idle, .running:
             let phase = agent.activityPhase.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The call it is on says more than the phase; between calls, the last one does unless
+            // the phase has something to say.
+            let isGeneric = phase.isEmpty || phase == "Working"
+            if let call = agent.nestedCalls.last(where: \.isRunning) ?? (isGeneric ? agent.nestedCalls.last : nil) {
+                let ticker = ToolGrouper.nestedTicker(for: call)
+                if !ticker.isEmpty { return ticker }
+            }
             let base = phase.isEmpty ? "Working" : phase
             guard let step = agent.livePlan.first(where: { $0.status == "in_progress" }) else { return base }
             let label = (step.activeForm.isEmpty ? step.content : step.activeForm)
@@ -217,14 +219,5 @@ enum ActivityStripDetail {
     static func workerQuestionsText(busy: Bool, workerQuestions: Int) -> String? {
         guard busy, workerQuestions > 0 else { return nil }
         return workerQuestions == 1 ? "1 needs your answer" : "\(workerQuestions) need your answer"
-    }
-
-    /// Omit the fallback text when the interactive agent control shows the team.
-    static func showsWorkerSummary(
-        busy: Bool,
-        hasWorkerActivity: Bool,
-        activeAgentsStripVisible: Bool
-    ) -> Bool {
-        busy && hasWorkerActivity && !activeAgentsStripVisible
     }
 }

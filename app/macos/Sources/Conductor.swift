@@ -2246,7 +2246,6 @@ struct ConductorSidePanel: View {
             ZStack {
                 if visible && isOverlay {
                     Color.black.opacity(isDark ? 0.24 : 0.10)
-                        .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { workspace.dismissConductor() }
                         .transition(.opacity)

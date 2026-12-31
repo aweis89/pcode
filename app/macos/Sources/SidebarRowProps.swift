@@ -79,6 +79,7 @@ struct SidebarRowProps: Equatable {
     struct ReviewBadge: Equatable {
         let status: WorkSnapshot.Status
         let symbol: String
+        let showsUnmerged: Bool
         let number: Int?
         let help: String
 
@@ -102,19 +103,25 @@ struct SidebarRowProps: Equatable {
             }
             status = work.status
             // Reserve the check for Mark Done. Delivery can mean a commit or an open PR.
+            // Local receipts record the merge in their reason, not in prState.
+            let merged = work.source == .local
+                ? work.reason.hasPrefix("Merged into ") : work.prState == "MERGED"
+            showsUnmerged = status == .done && !merged
             switch status {
-            case .done:
-                // Local receipts record the merge in their reason, not in prState.
-                let merged = work.source == .local
-                    ? work.reason.hasPrefix("Merged into ") : work.prState == "MERGED"
-                symbol = merged ? GitHubSymbol.merge : "arrow.triangle.branch"
+            case .done: symbol = showsUnmerged ? "arrow.triangle.branch" : GitHubSymbol.merge
             case .blocked: symbol = "exclamationmark.octagon.fill"
             case .waiting: symbol = "hourglass"
             case .manual: symbol = "person.crop.circle.badge.questionmark"
             case .review, .unverified: symbol = work.status.symbol
             }
             number = work.source == .pullRequest && work.number > 0 ? work.number : nil
-            let label = work.status == .blocked ? "Needs intervention" : work.status.label
+            let label: String
+            switch status {
+            case .blocked: label = "Needs intervention"
+            case .done where showsUnmerged: label = work.prState == "OPEN" ? "Open" : "Merge not confirmed"
+            case .done: label = "Merged"
+            default: label = status.label
+            }
             help = ["\(source) · \(label)", work.title, work.reason]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
         }

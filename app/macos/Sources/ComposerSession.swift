@@ -350,7 +350,6 @@ final class ComposerSession: ObservableObject {
     @Published var pendingApproval: PendingApproval? {
         didSet { updatePhaseClock() }
     }
-    @Published private(set) var workerActivity: [WorkerActivity] = []
     /// Feed the count through the same debounce and elapsed clock as socket phases.
     @Published private(set) var activeAgentCount = 0 {
         didSet { if oldValue != activeAgentCount { updatePhaseClock() } }
@@ -534,7 +533,6 @@ final class ComposerSession: ObservableObject {
         }
         state = initialState
         transcript.onActiveAgentCount = { [weak self] count in self?.activeAgentCount = count }
-        transcript.onWorkerActivity = { [weak self] workers in self?.workerActivity = workers }
         transcript.onPlanPreloaded = { [weak self] items in
             guard let self, self.connection != .attached, self.state.plan.isEmpty, !items.isEmpty else { return }
             var next = self.currentState

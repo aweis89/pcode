@@ -1606,14 +1606,6 @@ final class TranscriptEventReducer {
     // Count the same live calls as the transcript. A worker status can arrive
     // before its final tool summary; the Inspector has its own lifecycle.
     var onActiveAgentCount: ((Int) -> Void)?
-    var onWorkerActivity: (([WorkerActivity]) -> Void)?
-    private var activeWorkers: [String: WorkerActivity] = [:] {
-        didSet {
-            guard oldValue != activeWorkers else { return }
-            let ordered = activeWorkers.keys.sorted { (toolCallsByID[$0]?.id ?? 0) < (toolCallsByID[$1]?.id ?? 0) }
-            onWorkerActivity?(ordered.compactMap { activeWorkers[$0] })
-        }
-    }
     private var liveDelegates: Set<String> = [] {
         didSet {
             if oldValue.count != liveDelegates.count { onActiveAgentCount?(liveDelegates.count) }
@@ -1706,7 +1698,6 @@ final class TranscriptEventReducer {
         activeThinkingBase = state.activeThinkingBase
         activeShellModeCallID = state.activeShellModeCallID
         toolCallsByID = state.toolCallsByID
-        activeWorkers.removeAll()
         liveDelegates.removeAll()
         diffsByCallID = state.diffsByCallID
         toolDepthByID = state.toolDepthByID
@@ -1799,7 +1790,6 @@ final class TranscriptEventReducer {
         activeThinkingBase = nil
         activeShellModeCallID = nil
         toolCallsByID.removeAll()
-        activeWorkers.removeAll()
         liveDelegates.removeAll()
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
@@ -2286,7 +2276,6 @@ final class TranscriptEventReducer {
             toolCallsByID[key] = call
             if call.isDelegate {
                 liveDelegates.remove(key)
-                activeWorkers.removeValue(forKey: key)
             }
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = TranscriptItem(
@@ -2487,12 +2476,6 @@ final class TranscriptEventReducer {
                         spacingAfter: 5, depth: toolDepthByID[callID] ?? 0)
                     doc.upsertItem(item, reveal: false)
                 }
-            }
-            guard liveClock, liveDelegates.contains(callID) else { return }
-            if let status, !["running", "waiting"].contains(status) {
-                activeWorkers.removeValue(forKey: callID)
-            } else if let identity = call.workerIdentity, model != nil || status == "running" {
-                activeWorkers[callID] = WorkerActivity(identity: identity, purpose: call.purpose)
             }
 
         case .turnElapsed(let seconds):
@@ -2802,7 +2785,6 @@ final class TranscriptEventReducer {
         in doc: any TranscriptTarget
     ) {
         liveDelegates.removeAll()
-        activeWorkers.removeAll()
         // A wait cannot outlive its turn, even one cancelled before the wait's own result.
         let folded = Set(jobWaitTargetByCallID.values.map { $0.target })
         jobWaitTargetByCallID.removeAll()

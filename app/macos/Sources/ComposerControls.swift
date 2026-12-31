@@ -944,88 +944,14 @@ struct EffortPopover: View {
     }
 }
 
-/// One control in the existing toolbar. Drop individual shortcuts before the menu
-/// on narrow panes. Only this control observes worker activity while reading Main.
-struct ComposerAgentsButton: View {
-    @ObservedObject var pane: SessionPane
-    @ObservedObject var session: ComposerSession
-    @ObservedObject var agentsStore: InspectorAgentsStore
-    let interactive: Bool
-    let canSwitchAgents: Bool
-    let accent: NSColor
-    let isDark: Bool
-    let workspace: Workspace?
-
-    var compact = false
-    @Environment(\.pcodeStripDensity) private var density
-
-    private func shortcuts(_ model: ActiveAgents) -> some View {
-        TimelineView(.periodic(from: .now, by: 5)) { context in
-            HStack(spacing: 1) {
-                ForEach(model.entries.dropFirst().prefix(3)) { entry in
-                    let palette = entry.model.flatMap { AgentModelPresentation.parse($0)?.palette }
-                    let color = palette?.tint(isDark: isDark) ?? Color(nsColor: accent)
-                    Button { pane.showActiveAgent(entry.id) } label: {
-                        Image(systemName: entry.symbol)
-                            .font(.system(size: 14))
-                            .foregroundStyle(entry.state == .waiting ? Color.orange : color)
-                            .frame(width: 19, height: 20).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(entry.tooltip(now: context.date))
-                    .accessibilityLabel(entry.tooltip(now: context.date))
-                }
-            }
-        }
-    }
-
-    var body: some View {
-        let clickable = interactive && canSwitchAgents
-        let model = ActiveAgents.build(
-            agents: agentsStore.agents, currentTurnIndex: agentsStore.currentTurnIndex,
-            mainBusy: session.composerStatus.busy, finishedExpanded: true)
-        let activeCount = max(session.activeAgentCount, agentsStore.activeCount)
-        let display = SessionAgentsPillDisplay.make(
-            activeCount: activeCount, waitingCount: model.questionCount, interactive: clickable)
-        if clickable && model.isVisible {
-            if !compact, density.showsLabels, let display {
-                HStack(spacing: 2) {
-                    shortcuts(model)
-                    Button { pane.showAgentOverview(in: workspace) } label: {
-                        SessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
-                    }
-                    .modifier(ComposerControl())
-                    .help(display.tooltip).accessibilityLabel(display.accessibilityLabel)
-                    AgentSwitcher(pane: pane, model: model, recipient: "").fixedSize()
-                }.fixedSize()
-            } else {
-                AgentSwitcher(pane: pane, model: model).fixedSize()
-            }
-        } else if let display {
-            let pill = SessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
-            if clickable {
-                Button { pane.showAgentOverview(in: workspace) } label: { pill }
-                    .modifier(ComposerControl())
-                    .help(display.tooltip)
-                    .accessibilityLabel(display.accessibilityLabel)
-            } else {
-                pill
-                    .help(display.tooltip)
-                    .accessibilityLabel(display.accessibilityLabel)
-            }
-        }
-    }
-}
-
-/// Only the toolbar needs to reflow when the workers change or the agent count
-/// grows. Use the same effective worker to measure and render the model pill.
+/// Only the toolbar needs to reflow when the workers change. Use the same effective worker
+/// to measure and render the model pill.
 struct ComposerToolbarWorkers<Content: View>: View {
     @ObservedObject var pane: SessionPane
     @ObservedObject var session: ComposerSession
     let model: String
     let team: ModelTeamInfo?
-    let content: (EffectiveWorker?, Int) -> Content
-    @State private var storeCount = 0
+    let content: (EffectiveWorker?) -> Content
 
     /// Redraws the pill when quota spill moves (`workerSpillRoute`).
     @ObservedObject private var routing = ImplementationRouting.shared
@@ -1052,13 +978,7 @@ struct ComposerToolbarWorkers<Content: View>: View {
     }
 
     var body: some View {
-        let count = session.isConductor ? 0 : max(session.activeAgentCount, storeCount)
-        content(worker, count)
-            .onReceive(pane.agentsStore.$agents.map { agents in
-                agents.reduce(0) { $0 + ($1.isActive ? 1 : 0) }
-            }.removeDuplicates()) { count in
-                if count != storeCount { storeCount = count }
-            }
+        content(worker)
             .onAppear { refreshPolicy() }
             .onChange(of: savedSessionDirectory) { _, _ in refreshPolicy() }
             .onChange(of: session.agentsPolicyRefreshToken) { _, _ in refreshPolicy() }

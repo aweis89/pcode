@@ -32,7 +32,7 @@ struct ModelEffortHost<Content: View>: View {
     }
 
     var body: some View {
-        ComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker, _ in
+        ComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker in
             content(ModelEffortRow(
                 session: session, heading: pane.headingSight, model: activeModel, team: activeTeam,
                 effort: activeEffort, worker: worker,

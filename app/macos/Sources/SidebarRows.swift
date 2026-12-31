@@ -210,7 +210,7 @@ struct SidebarReviewButton: View {
         Button(action: action) {
             Image(symbol: hovered && badge.isWarning ? "xmark.circle.fill" : badge.symbol)
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
-                .foregroundStyle(badge.status.tint)
+                .foregroundStyle(badge.showsUnmerged ? Color.pcodeAttention : badge.status.tint)
                 .frame(width: compact ? 13 : SidebarRowLayout.reviewButtonWidth, height: compact ? 14 : 16)
                 // A wider hit area than the glyph, without widening the row layout.
                 .padding(.horizontal, 4)

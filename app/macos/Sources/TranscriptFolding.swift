@@ -674,7 +674,18 @@ final class TranscriptFolding {
         var opened = false
         for projectedItem in projection.items {
             guard let payload = newClosedGroup(projectedItem, in: context) else { continue }
-            if payload.isWorkGroup {
+            if payload.isAgentReceipt {
+                // A second sub-agent joined one the reader has open.
+                let isOver = payload.entries.contains { entry in
+                    guard let index = context.indexByID[entry.id], items.indices.contains(index),
+                          case .tool(_, true) = items[index].payload else { return false }
+                    return true
+                }
+                if isOver {
+                    expandedGroupIDs.insert(projectedItem.id)
+                    opened = true
+                }
+            } else if payload.isWorkGroup {
                 if hasOpenChild(payload, in: context) {
                     expandedGroupIDs.insert(projectedItem.id)
                     opened = true
