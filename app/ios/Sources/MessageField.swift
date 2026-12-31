@@ -36,6 +36,7 @@ struct MessageField: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.delegate = context.coordinator
+        context.coordinator.watch(view)
         view.addSubview(context.coordinator.hint)
         return view
     }
@@ -52,7 +53,7 @@ struct MessageField: UIViewRepresentable {
         let isEnabled = context.environment.isEnabled
         context.coordinator.isEnabled = isEnabled
         view.pasteImage = isEnabled && attachments?.canAdd == true ? attachments?.paste(from:) : nil
-        if view.text != text { view.text = text }
+        context.coordinator.render(text, in: view)
         context.coordinator.settle(view)
     }
 
@@ -70,6 +71,60 @@ struct MessageField: UIViewRepresentable {
         private var isSettling = false
 
         init(_ field: MessageField) { self.field = field }
+
+        private weak var editor: MessageTextView?
+        private var lastText: String?
+        private var interrupted = false
+        private var awake: KeepAwake?
+        private var timeout: Task<Void, Never>?
+
+        func watch(_ view: MessageTextView) {
+            editor = view
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil)
+            center.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        // Keyboard dictation can change the visible composition before reporting an edit.
+        // Don't replace it on an unrelated SwiftUI refresh, but honor an external edit or send.
+        func render(_ text: String, in view: MessageTextView) {
+            if text == lastText, view.isFirstResponder, !interrupted { return }
+            lastText = text
+            if view.text != text { view.text = text }
+        }
+
+        @objc private func pause() {
+            guard let editor, editor.isFirstResponder, isEnabled else { return }
+            interrupted = true
+            releaseDisplay()
+            if field.text == lastText, editor.text != lastText, !editor.text.isEmpty {
+                lastText = editor.text
+                field.text = editor.text
+            }
+        }
+
+        @objc private func resume() {
+            guard interrupted else { return }
+            interrupted = false
+            if let editor, editor.text != field.text { editor.text = field.text }
+        }
+
+        // UIKit has no keyboard dictation start callback. Renew a bounded grace period
+        // as words arrive rather than keeping an unattended keyboard awake forever.
+        private func editing() {
+            if awake == nil { awake = KeepAwake() }
+            timeout?.cancel()
+            timeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                self?.releaseDisplay()
+            }
+        }
+
+        private func releaseDisplay() {
+            timeout?.cancel()
+            timeout = nil
+            awake = nil
+        }
 
         /// Turn `view` on or off and give it the keyboard or take that away. What moves the
         /// keyboard waits for SwiftUI's update to end. UIKit looks for the next responder on the
@@ -101,10 +156,21 @@ struct MessageField: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            // Losing the keyboard can retract provisional text while the phone locks.
+            guard !interrupted else { return }
+            if textView.isFirstResponder { editing() }
+            lastText = textView.text
             field.text = textView.text
         }
 
-        func textViewDidBeginEditing(_ textView: UITextView) { field.focus?.wrappedValue = true }
-        func textViewDidEndEditing(_ textView: UITextView) { field.focus?.wrappedValue = false }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !interrupted { editing() }
+            field.focus?.wrappedValue = true
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            releaseDisplay()
+            field.focus?.wrappedValue = false
+        }
     }
 }
