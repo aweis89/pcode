@@ -1,118 +1,94 @@
-"""pcode's own OpenAI Codex sign-in: `/login openai-codex` and `/logout openai-codex`.
-
-The flow itself is Pydantic AI's `OpenAICodexOAuthFlow` (PKCE authorization
-code against the public Codex client, callback pinned by OpenAI's registration
-to `http://localhost:1455/auth/callback`). pcode owns the browser and the
-credential file, an owner-only JSON file in `config_dir()`, and hands that
-file to the provider as an `OpenAICodexCredentialSource`, so refreshed tokens
-are written back and a login survives restarts.
-
-The Codex CLI's `$CODEX_HOME/auth.json` remains a read-only fallback when pcode
-has no login of its own (see `credential_source`). pcode never writes that
-file: the CLI requires an `id_token` there that this flow does not keep, so a
-pcode-written `auth.json` would be unreadable by the CLI.
-"""
+"""Pcode's ChatGPT plan sessions, independent of the Codex CLI and API keys."""
 
 from __future__ import annotations
 
 import asyncio
-import errno
 import json
+import math
 import os
-import socket
 import tempfile
 import time
-import webbrowser
+import uuid
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
-from urllib.parse import urlparse
 
-from pydantic_ai.exceptions import UserError
+from filelock import FileLock
 
 from pcode.auth import LoginError
 from pcode.preferences import config_dir
 
-if TYPE_CHECKING:
-    # Imported where used: the provider loads the OpenAI SDK (~50 MB), and every
-    # session's model picker and sandbox only need `credentials_path`.
-    from pydantic_ai.providers.openai_codex import (
-        OpenAICodexCredentials,
-        OpenAICodexCredentialSource,
-        OpenAICodexOAuthFlow,
-    )
-
 LOGIN_TIMEOUT_SECONDS = 300.0
 _MAX_FILE_BYTES = 1024 * 1024
+_NO_LOGIN = "No usable ChatGPT login. Run /login openai-codex to sign in."
+_NO_PLAN = (
+    "Signed in, but ChatGPT plan usage is disabled. Run /login openai-codex again to "
+    "enable it, or choose an openai: model with your own API key."
+)
+
+
+@dataclass(frozen=True, repr=False)
+class Credentials:
+    client_id: str
+    subject: str
+    access_token: str
+    refresh_token: str
+    id_token: str
+    scopes: list[str]
+    expires_at: float
+    email: str = ""
+    ext_agent_host_id: str = ""
+
+    def __post_init__(self) -> None:
+        if (
+            not all(
+                isinstance(s, str) and s and s.isascii() and s.isprintable() and " " not in s
+                for s in (self.client_id, self.subject, self.access_token, self.id_token)
+            )
+            or self.client_id == "dynamic_agent_client"
+            or not isinstance(self.refresh_token, str)
+            or not isinstance(self.scopes, list)
+            or not all(isinstance(scope, str) for scope in self.scopes)
+            or not math.isfinite(self.expires_at)
+        ):
+            raise ValueError("Invalid ChatGPT credential")
 
 
 def credentials_path() -> Path:
     override = os.environ.get("PCODE_CODEX_CREDENTIALS_FILE", "").strip()
-    if override:
-        return Path(override).expanduser()
-    return config_dir() / "codex-credentials.json"
+    return Path(override).expanduser() if override else config_dir() / "chatgpt-credentials.json"
 
 
 def have_credentials(path: Path | None = None) -> bool:
     """Existence check only; the picker must never read a stored token."""
     try:
-        return (path if path is not None else credentials_path()).is_file()
+        return (path or credentials_path()).is_file()
     except OSError:
         return False
 
 
-def _token(value: object) -> str | None:
-    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
-        return None
-    return value
+def _read(path: Path) -> dict:
+    with path.open("rb") as source:
+        raw = source.read(_MAX_FILE_BYTES + 1)
+    if len(raw) > _MAX_FILE_BYTES:
+        raise ValueError
+    return json.loads(raw)
 
 
-def read_credentials(path: Path) -> OpenAICodexCredentials:
-    """Load pcode's own stored Codex credential, never the CLI's auth file."""
-    from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
-
+def read_credentials(path: Path) -> Credentials:
     try:
-        with path.open("r", encoding="utf-8-sig") as source:
-            contents = source.read(_MAX_FILE_BYTES + 1)
-        if len(contents) > _MAX_FILE_BYTES:
-            raise ValueError
-        data = json.loads(contents)
-        entry = data.get("openai-codex") if isinstance(data, dict) else None
-        if not isinstance(entry, dict) or entry.get("type") != "oauth":
-            raise ValueError
-        access = _token(entry.get("access"))
-        refresh = _token(entry.get("refresh"))
-        account = _token(entry.get("account_id"))
-        if access is None or refresh is None or account is None:
-            raise ValueError
-        return OpenAICodexCredentials(
-            access_token=access, refresh_token=refresh, account_id=account
-        )
+        return Credentials(**_read(path))
     except Exception:
-        raise LoginError(
-            "No usable pcode OpenAI Codex login. Run /login openai-codex to sign in "
-            "with your ChatGPT account. Remove pcode's login with /logout openai-codex "
-            "to fall back to the CLI's credential."
-        ) from None
+        raise LoginError(_NO_LOGIN) from None
 
 
-def write_credentials(path: Path, credentials: OpenAICodexCredentials) -> None:
-    """Replace the credential file atomically, owner-readable only."""
+def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    payload = {
-        "openai-codex": {
-            "type": "oauth",
-            "access": credentials.access_token,
-            "refresh": credentials.refresh_token,
-            "account_id": credentials.account_id,
-        }
-    }
     name = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
             name = file.name
-            # Restrict before any token bytes reach the filesystem.
             os.chmod(file.fileno(), 0o600)
-            json.dump(payload, file, indent=2)
+            json.dump(data, file, indent=2)
             file.write("\n")
         os.replace(name, path)
         name = None
@@ -121,72 +97,162 @@ def write_credentials(path: Path, credentials: OpenAICodexCredentials) -> None:
             Path(name).unlink(missing_ok=True)
 
 
-def delete_credentials(path: Path) -> bool:
-    try:
-        path.unlink()
-        return True
-    except FileNotFoundError:
+def write_credentials(path: Path, credentials: Credentials) -> None:
+    _write(path, asdict(credentials))
+
+
+def _lock(path: Path) -> FileLock:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return FileLock(str(path) + ".lock", timeout=35)
+
+
+def _host_id() -> str:
+    path = config_dir() / "chatgpt-host.json"
+    with _lock(path):
+        if not path.exists():
+            _write(path, {"ext_agent_host_id": uuid.uuid4().urn})
+        host = _read(path)["ext_agent_host_id"]
+        parsed = uuid.UUID(host)
+        if parsed.version != 4 or parsed.urn != host:
+            raise LoginError("Invalid ChatGPT host registration.")
+        return host
+
+
+def _clear(path: Path, current: Credentials) -> None:
+    # Keep the workspace-bound registration, but not even an expired ID-token hint.
+    _write(
+        path.with_suffix(".registration.json"),
+        {"client_id": current.client_id, "subject": current.subject},
+    )
+    path.unlink()
+
+
+def delete_credentials(path: Path, *, warn=None) -> bool:
+    from pcode.chatgpt_oauth import revoke
+
+    if not path.exists():
         return False
-    except OSError:
-        raise LoginError(f"Could not remove the stored OpenAI Codex login: {path}") from None
-
-
-class CredentialStore:
-    """pcode's credential file as the provider's storage, so refreshes persist.
-
-    An `OpenAICodexCredentialSource`, a protocol, so it need not subclass it.
-    """
-
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = path if path is not None else credentials_path()
-
-    async def load(self) -> OpenAICodexCredentials:
-        return await asyncio.to_thread(read_credentials, self.path)
-
-    async def save(self, credentials: OpenAICodexCredentials) -> None:
-        await asyncio.to_thread(write_credentials, self.path, credentials)
-
-
-if TYPE_CHECKING:
-    _conforms: OpenAICodexCredentialSource = CredentialStore()
-
-
-def credential_source(path: Path | None = None) -> CredentialStore | None:
-    """pcode's own store when a login exists, else `None` for the CLI's `auth.json`."""
-    path = path if path is not None else credentials_path()
-    return CredentialStore(path) if have_credentials(path) else None
-
-
-def _open_browser(url: str) -> None:
     try:
-        webbrowser.open(url)
-    except Exception:
-        # A headless machine is expected; the URL was already displayed.
-        pass
-
-
-def _port_is_bindable(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind((host, port))
-        except OSError as error:
-            if error.errno == errno.EADDRINUSE:
+        with _lock(path):
+            if not path.exists():
                 return False
-            return True
+            confirmed = False
+            try:
+                current = read_credentials(path)
+            except LoginError:
+                path.unlink()  # Still allow removing damaged or legacy credentials.
+            else:
+                try:
+                    confirmed = not current.refresh_token or revoke(
+                        current.client_id, current.refresh_token
+                    )
+                except Exception:
+                    pass  # Local logout must work offline.
+                _clear(path, current)
+    except OSError:
+        raise LoginError(f"Could not remove the stored ChatGPT login: {path}") from None
+    if not confirmed:
+        warning = (
+            "Signed out locally. Remote revocation was not confirmed. "
+            "Disconnect Pcode in ChatGPT Settings."
+        )
+        if warn is None:
+            raise LoginError(warning)
+        warn(warning)
     return True
 
 
-async def _wait_for_callback_port(redirect_uri: str, retry_seconds: float) -> None:
-    """Wait briefly for a just-cancelled callback server to release its localhost port."""
-    parsed = urlparse(redirect_uri)
-    host = parsed.hostname or ""
-    port = parsed.port
-    if host not in ("localhost", "127.0.0.1") or port is None:
-        return
-    deadline = time.monotonic() + retry_seconds
-    while not _port_is_bindable(host, port) and time.monotonic() < deadline:
-        await asyncio.sleep(0.1)
+def _credentials(
+    data: dict,
+    client_id: str,
+    host_id: str,
+    *,
+    subject: str,
+    nonce: str | None = None,
+    previous: Credentials | None = None,
+) -> Credentials:
+    from pcode.chatgpt_oauth import identity
+
+    if data["token_type"].lower() != "bearer" or data["expires_in"] <= 0:
+        raise LoginError("Invalid ChatGPT token response.")
+    if previous and "id_token" not in data:
+        token, email = previous.id_token, previous.email
+    else:
+        token = data["id_token"]
+        claims = identity(token, client_id, nonce)
+        if subject and claims["sub"] != subject:
+            raise LoginError("ChatGPT sign-in returned a different account. Use a new profile.")
+        subject, email = claims["sub"], claims.get("email", "")
+    scopes = previous.scopes if previous and "scope" not in data else data["scope"].split()
+    refresh = data.get("refresh_token", "")
+    if not refresh and (previous or "offline_access" in scopes):
+        raise LoginError("Missing ChatGPT refresh token. Sign in again.")
+    return Credentials(
+        client_id=client_id,
+        subject=subject,
+        email=email,
+        ext_agent_host_id=host_id,
+        access_token=data["access_token"],
+        refresh_token=refresh,
+        id_token=token,
+        scopes=scopes,
+        expires_at=time.time() + data["expires_in"],
+    )
+
+
+def _access_token(path: Path, rejected: str | None) -> str:
+    from pcode.chatgpt_oauth import PLAN, InvalidGrant, exchange
+
+    try:
+        # Hold the cross-process lock through the rotating grant and atomic save.
+        # A cancelled caller mustn't abandon a successful rotation halfway through.
+        with _lock(path):
+            current = read_credentials(path)
+            if PLAN not in current.scopes:
+                raise LoginError(_NO_PLAN)
+            if current.access_token != rejected and current.expires_at > time.time() + 60:
+                return current.access_token
+            if not current.refresh_token:
+                raise LoginError(_NO_LOGIN)
+            try:
+                data = exchange(
+                    dict(
+                        grant_type="refresh_token",
+                        client_id=current.client_id,
+                        refresh_token=current.refresh_token,
+                    )
+                )
+            except InvalidGrant:
+                _clear(path, current)
+                raise
+            updated = _credentials(
+                data,
+                current.client_id,
+                current.ext_agent_host_id,
+                subject=current.subject,
+                previous=current,
+            )
+            write_credentials(path, updated)
+            if PLAN not in updated.scopes:
+                raise LoginError(_NO_PLAN)
+            return updated.access_token
+    except LoginError:
+        raise
+    except Exception:
+        raise LoginError("Could not refresh ChatGPT access. Try again later.") from None
+
+
+async def access_token(path: Path | None = None, *, rejected: str | None = None) -> str:
+    """Use the newest token, renewing on expiry or a 401 for that same token."""
+    return await asyncio.to_thread(_access_token, path or credentials_path(), rejected)
+
+
+def _save_login(path: Path, credentials: Credentials, previous: Credentials | None) -> None:
+    with _lock(path):
+        current = read_credentials(path) if path.exists() else None
+        if current != previous:
+            raise LoginError("ChatGPT login changed during sign-in. Please try again.")
+        write_credentials(path, credentials)
 
 
 async def login(
@@ -195,54 +261,47 @@ async def login(
     notify=None,
     open_browser: bool = True,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
-    flow: OpenAICodexOAuthFlow | None = None,
-    bind_retry_seconds: float = 1.5,
-) -> OpenAICodexCredentials:
-    """Run the browser sign-in and store the resulting credential."""
-    from pydantic_ai.providers.openai_codex import OpenAICodexOAuthFlow
+) -> Credentials:
+    from pcode.chatgpt_oauth import DYNAMIC, PLAN, InvalidGrant, authorize, exchange
 
-    path = path if path is not None else credentials_path()
-    flow = flow if flow is not None else OpenAICodexOAuthFlow()
-    url = flow.authorization_url()
-    if open_browser:
-        redirect_uri = getattr(flow, "redirect_uri", "")
-        if isinstance(redirect_uri, str) and redirect_uri:
-            await _wait_for_callback_port(redirect_uri, bind_retry_seconds)
-    if notify is not None:
-        notify(url)
-    if open_browser:
-        # Opening a browser can block on some desktops; never stall the terminal.
-        await asyncio.to_thread(_open_browser, url)
+    path = path or credentials_path()
     try:
+        host_id = await asyncio.to_thread(_host_id)
+        previous = read_credentials(path) if path.exists() else None
+        client_id, subject = DYNAMIC, ""
+        registration = path.with_suffix(".registration.json")
+        if previous:
+            client_id, subject = previous.client_id, previous.subject
+        elif registration.exists():
+            saved = _read(registration)
+            client_id, subject = saved["client_id"], saved["subject"]
         async with asyncio.timeout(timeout):
-            # A just-cancelled Codex login releases port 1455 within OAuthFlow's 0.5s
-            # server timeout; retry EADDRINUSE briefly so switching Codex accounts works.
-            bind_deadline = time.monotonic() + bind_retry_seconds
-            while True:
+            for attempt in range(2):
+                form, nonce = await authorize(
+                    host_id=host_id,
+                    client_id=client_id,
+                    hint=previous.id_token if previous else "",
+                    reconsent=previous is not None and PLAN not in previous.scopes,
+                    notify=notify,
+                    open_browser=open_browser,
+                )
+                client_id = form["client_id"]
                 try:
-                    credentials = await flow.exchange_code_from_callback()
+                    data = await asyncio.to_thread(exchange, form)
                     break
-                except OSError as error:
-                    if error.errno != errno.EADDRINUSE or time.monotonic() >= bind_deadline:
+                except InvalidGrant:
+                    if attempt:
                         raise
-                    await asyncio.sleep(0.1)
+            credentials = await asyncio.to_thread(
+                _credentials, data, client_id, host_id, subject=subject, nonce=nonce
+            )
+        await asyncio.to_thread(_save_login, path, credentials, previous)
+        if PLAN not in credentials.scopes:
+            raise LoginError(_NO_PLAN)
+        return credentials
+    except LoginError:
+        raise
     except TimeoutError:
-        raise LoginError(
-            "OpenAI Codex sign-in timed out. Run /login openai-codex to try again."
-        ) from None
-    except OSError:
-        # The callback port is pinned by OpenAI's client registration.
-        raise LoginError(
-            "Port 1455 is already in use, so the sign-in callback cannot start. "
-            "Close the other login (for example a running `codex login`) and try again."
-        ) from None
-    except UserError:
-        raise LoginError(
-            "OpenAI Codex authorization failed. Try /login openai-codex again."
-        ) from None
+        raise LoginError("ChatGPT sign-in timed out. Run /login openai-codex again.") from None
     except Exception:
-        raise LoginError(
-            "OpenAI Codex sign-in failed. No credential details were logged."
-        ) from None
-    await asyncio.to_thread(write_credentials, path, credentials)
-    return credentials
+        raise LoginError("ChatGPT sign-in failed. Run /login openai-codex again.") from None
