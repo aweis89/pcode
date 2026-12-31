@@ -12,38 +12,31 @@ struct InspectorPlanSection: View {
     /// The Activity tab's height, which the list's cap is a share of.
     let tabHeight: CGFloat
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var headerHovered = false
     /// Lit briefly when the plan shortcut points here instead of floating a second copy.
     @State private var highlighted = false
-
-    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         let items = session.state.plan
         if PlanProgress.isVisible(items) {
             VStack(spacing: 0) {
                 header(items)
-                PlanProgressBar(
-                    fraction: PlanProgress.fraction(items) ?? 0,
-                    tint: PlanProgress.isComplete(items) ? Color.pcodeSuccess.opacity(0.9) : .accentColor)
-                    .frame(height: 2)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, state.isPlanExpanded ? 4 : 8)
-                    .accessibilityHidden(true)
-                if state.isPlanExpanded {
-                    PlanStepList(
-                        items: items,
-                        maxHeight: PlanProgress.listCap(besideHeight: tabHeight))
-                        .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 6)
-                        .transition(.opacity)
+                Group {
+                    if state.isPlanExpanded {
+                        PlanStepList(
+                            items: items,
+                            maxHeight: PlanProgress.listCap(besideHeight: tabHeight))
+                    } else if let current = items.first(where: { $0.status == "in_progress" }) {
+                        PlanStepRows(items: [current])
+                    }
                 }
+                .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+                .transition(.opacity)
                 Divider().opacity(0.6)
             }
-            .background(Color.primary.opacity(isDark ? 0.03 : 0.025))
             .overlay(PlanRevealHighlight(isOn: highlighted))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Plan")
@@ -58,7 +51,6 @@ struct InspectorPlanSection: View {
     // MARK: - Header
 
     private func header(_ items: [PlanItem]) -> some View {
-        let complete = PlanProgress.isComplete(items)
         return Button {
             withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) { state.isPlanExpanded.toggle() }
         } label: {
@@ -75,12 +67,11 @@ struct InspectorPlanSection: View {
 
                 Spacer(minLength: 6)
 
-                if complete {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.pcodeSuccess.opacity(0.9))
-                        .accessibilityHidden(true)
-                }
+                PlanProgressBar(
+                    fraction: PlanProgress.fraction(items) ?? 0,
+                    tint: PlanProgress.isComplete(items) ? .secondary : .pcodeRunning)
+                    .frame(width: 76, height: 3)
+                    .accessibilityHidden(true)
                 Text(PlanProgress.countLabel(items))
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)

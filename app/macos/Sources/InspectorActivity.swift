@@ -346,13 +346,20 @@ struct AgentOutline {
         return rows
     }
 
-    /// `id` or anything under it is still running or waiting on an answer.
     func isSubtreeActive(_ id: String) -> Bool {
+        subtreeContains(id) { $0.isActive }
+    }
+
+    func isSubtreeCompleted(_ id: String) -> Bool {
+        nodesByID[id] != nil && !subtreeContains(id) { $0.status != .completed }
+    }
+
+    private func subtreeContains(_ id: String, matching matches: (Node) -> Bool) -> Bool {
         var stack = [id]
         var seen: Set<String> = []
         while let next = stack.popLast() {
             guard seen.insert(next).inserted, let node = nodesByID[next] else { continue }
-            if node.isActive { return true }
+            if matches(node) { return true }
             stack += (childrenByParent[next] ?? []).map(\.id)
         }
         return false
@@ -368,7 +375,7 @@ struct ActivityRails: Equatable, Sendable {
     /// they line up under their ancestor at this depth, on its parent's rail.
     static let maxIndentLevels = 4
     /// From a row's leading edge to the middle of its status mark.
-    static let statusCenter: CGFloat = 17
+    static let statusCenter: CGFloat = 12
 
     /// One per gutter column before the elbow's: whether a rail runs through it.
     let passThrough: [Bool]
@@ -540,25 +547,6 @@ extension SessionPane {
 
 // MARK: - Shared row
 
-/// Where a row sits in its run of rows: runs share one rounded surface, so only the first
-/// row rounds its top corners, only the last its bottom ones, and rows after the first draw
-/// a hairline above themselves.
-struct ActivityRowPosition: Equatable, Sendable {
-    let isFirst: Bool
-    let isLast: Bool
-
-    static let only = ActivityRowPosition(isFirst: true, isLast: true)
-
-    init(isFirst: Bool, isLast: Bool) {
-        self.isFirst = isFirst
-        self.isLast = isLast
-    }
-
-    init(index: Int, count: Int) {
-        self.init(isFirst: index == 0, isLast: index == count - 1)
-    }
-}
-
 /// How loudly a row asks for attention. Settled fast successes recede so that running,
 /// failing and slow work stands out in a long list.
 enum ActivityRowProminence: Equatable, Sendable {
@@ -631,12 +619,11 @@ struct ActivityDurationText: View {
     }
 }
 
-/// The frame every Activity entry sits in: a plain row on its run's shared surface, and its
-/// detail when expanded.
+/// An Activity row, its inset separator and optional expanded detail.
 struct ActivityCard<Header: View, Detail: View>: View {
     let isSelected: Bool
     let isExpanded: Bool
-    var position: ActivityRowPosition = .only
+    let isFirst: Bool
     var tint: Color?
     /// An outline row's tree lines; the header and detail sit to the right of them.
     var rails: ActivityRails?
@@ -647,30 +634,22 @@ struct ActivityCard<Header: View, Detail: View>: View {
     /// The header as laid out: an open row's title can wrap, which moves its status mark.
     @State private var headerHeight: CGFloat?
 
-    private static var radius: CGFloat { 8 }
-
     /// The rails with their elbow at the header's measured middle.
     private var placedRails: ActivityRails? {
         guard var rails, let headerHeight else { return rails }
-        rails.elbowY = (position.isFirst ? 0 : 0.5) + headerHeight / 2
+        rails.elbowY = (isFirst ? 0 : 0.5) + headerHeight / 2
         return rails
     }
 
     var body: some View {
         let isDark = colorScheme == .dark
         let indent = rails?.width ?? 0
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: position.isFirst ? Self.radius : 0,
-            bottomLeadingRadius: position.isLast ? Self.radius : 0,
-            bottomTrailingRadius: position.isLast ? Self.radius : 0,
-            topTrailingRadius: position.isFirst ? Self.radius : 0,
-            style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            if !position.isFirst {
+            if !isFirst {
                 Rectangle()
                     .fill(Color.primary.opacity(isDark ? 0.09 : 0.07))
                     .frame(height: 0.5)
-                    .padding(.leading, 10 + indent)
+                    .padding(.leading, 28 + indent)
             }
             header()
                 .background(GeometryReader { geometry in
@@ -687,7 +666,6 @@ struct ActivityCard<Header: View, Detail: View>: View {
                     .padding(.leading, indent)
             }
         }
-        .background(shape.fill(Color.primary.opacity(isDark ? 0.045 : 0.03)))
         .overlay {
             if let rails = placedRails {
                 ActivityRailsShape(rails: rails)
@@ -705,7 +683,6 @@ struct ActivityCard<Header: View, Detail: View>: View {
                     .frame(width: 2)
             }
         }
-        .clipShape(shape)
     }
 }
 
@@ -716,6 +693,7 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
     let subtitle: String?
     /// A command line is set in the code font; an agent's role in the text font.
     let titleIsCode: Bool
+    let subtitleIsCode: Bool
     let kindSystemImage: String
     let kindLabel: String
     let statusLabel: String
@@ -734,6 +712,7 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
         title: String,
         subtitle: String?,
         titleIsCode: Bool,
+        subtitleIsCode: Bool = false,
         kindSystemImage: String,
         kindLabel: String,
         statusLabel: String,
@@ -747,6 +726,7 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
         self.title = title
         self.subtitle = subtitle
         self.titleIsCode = titleIsCode
+        self.subtitleIsCode = subtitleIsCode
         self.kindSystemImage = kindSystemImage
         self.kindLabel = kindLabel
         self.statusLabel = statusLabel
@@ -762,11 +742,10 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
         Button(action: action) {
             HStack(alignment: .center, spacing: Self.spacing) {
                 status()
-                    .frame(width: 14, height: 14)
 
                 Image(systemName: kindSystemImage)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
@@ -775,12 +754,12 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
                         .font(titleIsCode
                             ? .system(size: 11.5, design: .monospaced)
                             : .system(size: 12, weight: .medium))
-                        .foregroundStyle(prominence.isQuiet && !isExpanded ? .secondary : .primary)
+                        .foregroundStyle(prominence.isQuiet && !isExpanded && subtitle == nil ? .secondary : .primary)
                         .lineLimit(isExpanded && !titleIsCode ? 3 : 1)
                         .truncationMode(.tail)
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 11))
+                            .font(.system(size: 11, design: subtitleIsCode ? .monospaced : .default))
                             .foregroundStyle(.secondary)
                             .lineLimit(isExpanded ? 3 : 1)
                             .truncationMode(.tail)
@@ -805,7 +784,7 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .frame(width: Self.chevronWidth)
             }
-            .padding(.leading, 10)
+            .padding(.leading, 4)
             .padding(.trailing, Self.trailingPadding)
             .padding(.vertical, 5)
             .frame(minHeight: 28)
@@ -969,8 +948,7 @@ struct InspectorActivityView: View {
     }
 
     /// `entries` with each root agent followed by its unfolded sub-agents. Only entries the
-    /// stores can still draw count, so a missing one can't leave its neighbour with square
-    /// corners.
+    /// stores can still draw count, so the first visible row never gets a separator.
     private func displayRows(_ entries: [ActivityEntry], outline: AgentOutline) -> [DisplayRow] {
         entries.flatMap { entry -> [DisplayRow] in
             switch entry.kind {
@@ -1295,6 +1273,15 @@ struct InspectorActivityView: View {
 
     // MARK: - List
 
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
+            .padding(.bottom, 4)
+    }
+
     @ViewBuilder
     private func content(entries: [ActivityEntry], outline: AgentOutline) -> some View {
         if entries.isEmpty {
@@ -1307,20 +1294,25 @@ struct InspectorActivityView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    // Spacing 0: each run of rows shares one surface, split by hairlines.
+                    // Each run is split by inset hairlines.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if !activeEntries.isEmpty {
                             if !settledEntries.isEmpty {
-                                Text("Active")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 2)
-                                    .padding(.top, 2)
-                                    .padding(.bottom, 4)
+                                sectionHeading("Active")
                             }
                             rows(activeEntries, outline: outline)
                         }
 
+                        if !showTurnHeaders && !settledEntries.isEmpty {
+                            let completed = settledEntries.allSatisfy { entry in
+                                switch entry.kind {
+                                case .agent: return outline.isSubtreeCompleted(entry.itemID)
+                                case .command: return commandsStore.command(for: entry.itemID)?.status == .succeeded
+                                }
+                            }
+                            sectionHeading(completed ? "Completed" : "History")
+                                .padding(.top, activeEntries.isEmpty ? 0 : 10)
+                        }
                         ForEach(turnGroups) { group in
                             let hasHeader = showTurnHeaders && group.turnIndex != nil
                             let isFirstRun = activeEntries.isEmpty && group.id == turnGroups.first?.id
@@ -1333,7 +1325,7 @@ struct InspectorActivityView: View {
                                     topPadding: isFirstRun ? 6 : 10
                                 )
                             }
-                            rows(group.entries, outline: outline, gapBefore: hasHeader || isFirstRun ? 0 : 10)
+                            rows(group.entries, outline: outline, gapBefore: !showTurnHeaders || hasHeader || isFirstRun ? 0 : 10)
                         }
                     }
                     .padding(8)
@@ -1420,27 +1412,27 @@ struct InspectorActivityView: View {
     ) -> some View {
         let rows = displayRows(entries, outline: outline)
         return ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-            self.row(for: row, position: ActivityRowPosition(index: index, count: rows.count))
+            self.row(for: row, isFirst: index == 0)
                 .padding(.top, index == 0 ? gapBefore : 0)
                 .id(row.id)
         }
     }
 
     @ViewBuilder
-    private func row(for row: DisplayRow, position: ActivityRowPosition) -> some View {
+    private func row(for row: DisplayRow, isFirst: Bool) -> some View {
         switch row {
         case .agent(let outlineRow):
             if let agent = agentsStore.agent(for: outlineRow.agentID) {
-                agentCard(agent, row: outlineRow, position: position)
+                agentCard(agent, row: outlineRow, isFirst: isFirst)
             }
         case .command(let id):
             if let command = commandsStore.command(for: id) {
-                commandCard(command, position: position)
+                commandCard(command, isFirst: isFirst)
             }
         }
     }
 
-    private func commandCard(_ item: InspectorCommandItem, position: ActivityRowPosition) -> some View {
+    private func commandCard(_ item: InspectorCommandItem, isFirst: Bool) -> some View {
         let isExpanded = expandedCommandIDs.contains(item.id)
         let parentWorkerID: String? = item.parentCallID.isEmpty
             ? nil
@@ -1459,13 +1451,14 @@ struct InspectorActivityView: View {
         return ActivityCard(
             isSelected: selectedEntryID == ActivityEntry.id(command: item.id),
             isExpanded: isExpanded,
-            position: position,
+            isFirst: isFirst,
             tint: prominence.tint
         ) {
             ActivityRowHeader(
                 title: item.displayTitle,
                 subtitle: item.displaySubtitle,
                 titleIsCode: item.titleIsCode,
+                subtitleIsCode: item.isShell,
                 kindSystemImage: item.kindSystemImage,
                 kindLabel: item.kindAccessibilityLabel,
                 statusLabel: Self.statusLabel(for: item),

@@ -1534,7 +1534,7 @@ extension InspectorActivityView {
     func agentCard(
         _ agent: InspectorAgentItem,
         row: AgentOutline.Row,
-        position: ActivityRowPosition = .only
+        isFirst: Bool
     ) -> AnyView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
         // The header's middle until the card has measured it: a one-line row is at its
@@ -1542,7 +1542,7 @@ extension InspectorActivityView {
         let headerMiddle: CGFloat = agent.isActive ? 20.5 : 14
         let rails = ActivityRails(
             row: row,
-            elbowY: headerMiddle + (position.isFirst ? 0 : 0.5),
+            elbowY: headerMiddle + (isFirst ? 0 : 0.5),
             // An open detail fills the space under the status mark.
             hasChildStub: row.descendantCount > 0 && !row.isFolded && !isExpanded)
 
@@ -1550,7 +1550,7 @@ extension InspectorActivityView {
             ActivityCard(
                 isSelected: selectedEntryID == ActivityEntry.id(agent: agent.id),
                 isExpanded: isExpanded,
-                position: position,
+                isFirst: isFirst,
                 tint: ActivityRowProminence.forAgent(status: agent.status).tint,
                 rails: rails
             ) {
@@ -1966,10 +1966,7 @@ extension InspectorActivityView {
                 .foregroundStyle(.pcodeAttention)
                 .frame(width: 14, height: 14)
         case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.pcodeSuccess)
-                .frame(width: 14, height: 14)
+            EmptyView()
         case .failed:
             Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 12.5))

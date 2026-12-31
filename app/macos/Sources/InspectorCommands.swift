@@ -73,6 +73,7 @@ final class InspectorCommandsStore: ObservableObject {
         var mcpServer: String
         var mcpTool: String
         var command: String
+        var purpose: String
         var detail: String
         var arguments: String
         var output: String
@@ -99,6 +100,7 @@ final class InspectorCommandsStore: ObservableObject {
                 mcpServer: mcpServer,
                 mcpTool: mcpTool,
                 command: command,
+                purpose: purpose,
                 detail: detail,
                 arguments: arguments,
                 output: output,
@@ -209,7 +211,7 @@ final class InspectorCommandsStore: ObservableObject {
             let name,
             let detail,
             let command,
-            _,
+            let purpose,
             let arguments,
             _,
             _,
@@ -278,6 +280,7 @@ final class InspectorCommandsStore: ObservableObject {
                 mcpServer: mcpIdentity.server,
                 mcpTool: mcpIdentity.tool,
                 command: resolvedCommand,
+                purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose,
                 detail: resolvedDetail,
                 arguments: resolvedArguments,
                 output: existing?.output ?? "",
@@ -327,6 +330,7 @@ final class InspectorCommandsStore: ObservableObject {
                 mcpServer: "",
                 mcpTool: "",
                 command: resolvedCommand,
+                purpose: existing?.purpose ?? "",
                 detail: resolvedDetail,
                 arguments: "",
                 output: output,
@@ -365,7 +369,7 @@ final class InspectorCommandsStore: ObservableObject {
             let rawMCPServer,
             let rawMCPTool,
             _,
-            _,
+            let purpose,
             _
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil
@@ -484,6 +488,7 @@ final class InspectorCommandsStore: ObservableObject {
                 mcpServer: mcpIdentity.server,
                 mcpTool: mcpIdentity.tool,
                 command: resolvedCommand,
+                purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose,
                 detail: resolvedDetail,
                 arguments: resolvedArguments,
                 output: resolvedOutput,
@@ -544,6 +549,7 @@ final class InspectorCommandsStore: ObservableObject {
                 mcpServer: "",
                 mcpTool: "",
                 command: resolvedCommand,
+                purpose: existing?.purpose ?? "",
                 detail: resolvedCommand.isEmpty ? (existing?.detail ?? "") : resolvedCommand,
                 arguments: "",
                 output: resolvedOutput,
@@ -1186,12 +1192,10 @@ extension InspectorActivityView {
         case .running:
             ProgressView()
                 .controlSize(.mini)
+                .tint(.pcodeRunning)
                 .frame(width: 13, height: 13)
         case .succeeded:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.pcodeSuccess)
-                .frame(width: 13, height: 13)
+            EmptyView()
         case .exitedNonZero:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 11.5))
