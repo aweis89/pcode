@@ -45,6 +45,10 @@ def test_format_is_independent_of_choice_and_message_boundaries(tmp_path):
     result = score(drawing + "### Why", chart)
     assert result["selection"] and result["format"] == "recovered"
     assert result["found"] == ["chart", "svg"] and result["recovered"] == 1
+    missing = tmp_path / "missing.png"
+    result = score(drawing + f"\n![x]({missing})", visual="optional")
+    assert result["found"] == ["image", "svg"] and not result["selection"]
+    assert result["broken"] == [str(missing)] and result["recovered"] == 1
     assert score(drawing + "```python\nfoo\n```")["broken"] == ["svg"]
     assert score("````markdown\n" + chart + "\n````")["format"] == "none"
     assert score("```mermaid\nsequenceDiagram")["broken"] == ["mermaid"]

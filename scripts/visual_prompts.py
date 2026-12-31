@@ -48,7 +48,11 @@ def assess(prompt: dict, messages: list[str]) -> dict:
         # A message before a question is visible too. Its fence cannot close in the reply.
         tokens = _PARSER.parse(message)
         lines = re.split(r"\r\n?|\n", message)
-        repair = svg_fence.missing_before(lines, tokens)
+        if (repair := svg_fence.missing_before(lines, tokens)) is not None:
+            recovered += 1
+            # Score what the reader sees after the drawing too, including missing media.
+            lines.insert(repair, "```")
+            tokens = _PARSER.parse("\n".join(lines))
         for token in tokens:
             if token.type == "inline":
                 for child in token.children or ():
@@ -65,9 +69,6 @@ def assess(prompt: dict, messages: list[str]) -> dict:
             if kind not in _BLOCKS:
                 continue
             found.add(kind)
-            if token is tokens[-1] and repair is not None:
-                recovered += 1
-                continue
             body = token.content
             # An opening line and the body alone leave no line for a closer.
             body_lines = body.count("\n") + int(bool(body) and not body.endswith("\n"))
@@ -247,7 +248,7 @@ def main() -> None:
     for model in models:
         mine = [row for row in rows if row["model"] == model and "error" not in row]
         matches = sum(row["selection"] for row in mine)
-        recovered = sum(row["format"] == "recovered" for row in mine)
+        recovered = sum(bool(row["recovered"]) for row in mine)
         broken = sum(row["format"] == "unreadable" for row in mine)
         print(
             f"{model}: selection {matches}/{len(mine)}, recovered {recovered}, "
