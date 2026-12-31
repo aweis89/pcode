@@ -369,9 +369,9 @@ class Logins:
         from pathlib import Path
 
         from pcode.auth import LoginError
-        from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
+        from pcode.claude_sdk import MISSING_SDK, cli_path
         from pcode.claude_sdk.login import claude_login
-        from pcode.models import claude_sdk_installed
+        from pcode.models import claude_cli_auth, claude_sdk_installed
         from pcode.profiles import active_profile_name, ensure_private_dir
 
         if not claude_sdk_installed():
@@ -387,14 +387,17 @@ class Logins:
                 f"Signing in to Claude Code{profile_tag} with `claude auth login`. "
                 f"Finish in the browser ({cancel})."
             )
-            # Scrubbed as the requests are, so an API key cannot pass for the login.
-            status = await claude_login(self.view.note, cli_path(), extra_env=LOGIN_ENV)
+            status = await claude_login(self.view.note, cli_path())
             plan = status.get("subscriptionType")
             self.view.note(
                 f"Signed in to Claude Code{profile_tag}"
                 + (f" ({plan} plan)" if plan else "")
-                + ". claude: models switch to it within about 30 seconds, mid-turn included; "
-                "pcode stores nothing."
+                + (
+                    ". Claude Code environment credentials may override this login."
+                    if claude_cli_auth()
+                    else ". claude: models switch to it within about 30 seconds, "
+                    "mid-turn included; pcode stores nothing."
+                )
             )
             return True
         except asyncio.CancelledError:

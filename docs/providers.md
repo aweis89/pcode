@@ -42,7 +42,7 @@ below exists (it never reads values or makes network calls when opening).
 | `anthropic` | `ANTHROPIC_API_KEY` | yes |
 | `openai-codex` | pcode login, then CLI credential file (`CODEX_HOME` honored) | yes (all OpenAI IDs) |
 | `openai`, `openai-chat`, `openai-responses` | `OPENAI_API_KEY` | yes |
-| `claude` | Claude Code config (`~/.claude`, `~/.claude.json`, or `CLAUDE_CONFIG_DIR`) or `claude` on `PATH` | yes (Anthropic IDs) |
+| `claude` | Claude Code config (`~/.claude`, `~/.claude.json`, or `CLAUDE_CONFIG_DIR`), `claude` on `PATH`, or `PCODE_CLAUDE_AUTH=cli` | yes (Anthropic IDs) |
 | `antigravity` | `agy` CLI on `PATH` (sign in with `/login antigravity`) | yes (models offered by your Google AI Pro/Ultra subscription) |
 | `grok` | `grok` CLI on `PATH` (sign in with `/login grok`) | yes (models your Grok Build account offers) |
 | `google` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | yes |
@@ -211,7 +211,7 @@ also ends persistent mode.
 
 ## Claude Code provider
 
-A `claude:` model uses your Claude subscription through Claude Code's own login,
+By default a `claude:` model uses your Claude subscription through Claude Code's own login,
 with no proxy to install or run:
 
 ```sh
@@ -234,10 +234,38 @@ immediately. pcode never reads or stores the credential. You can switch accounts
 mid-turn with `/login claude` (or `claude auth login` in another terminal);
 Claude Code rereads its login roughly every 30 seconds.
 
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, and Claude
-Code's cloud routing variables (`CLAUDE_CODE_USE_BEDROCK`,
-`CLAUDE_CODE_USE_VERTEX`, etc.) are stripped for `claude:` calls, so an API key
-can never bill or redirect a subscription request.
+By default (`PCODE_CLAUDE_AUTH=subscription`), `/login claude` requests a
+subscription login and pcode clears `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL` and Claude Code's cloud routing variables for `claude:`
+requests. Exporting an API key for `anthropic:` won't redirect those requests.
+
+### Using Claude Code's API or cloud credentials
+
+To let the bundled CLI use its normal credentials and routing environment,
+start pcode with `PCODE_CLAUDE_AUTH=cli`. **This can bill an API account or
+cloud project instead of your subscription.** For example, with your AWS
+credentials and region already configured:
+
+```sh
+PCODE_CLAUDE_AUTH=cli CLAUDE_CODE_USE_BEDROCK=1 pcode -m claude:sonnet
+```
+
+The same opt-in works with `ANTHROPIC_API_KEY`, a gateway or
+`CLAUDE_CODE_USE_VERTEX=1`. No browser login is needed for environment
+credentials. `/login claude` runs plain `claude auth login` in this mode;
+environment credentials may take precedence. For a Console login, use a
+separate Claude Code config directory so the saved login won't also be used
+for subscription sessions:
+
+```sh
+CLAUDE_CONFIG_DIR="$HOME/.claude-console" claude auth login --console
+CLAUDE_CONFIG_DIR="$HOME/.claude-console" PCODE_CLAUDE_AUTH=cli pcode -m claude:claude-sonnet-5
+```
+
+The first command requires `claude` on `PATH`. The opt-in changes authentication,
+not tools or instructions: pcode still runs its own tools and doesn't load
+Claude Code settings files. `/usage claude` checks subscription limits, not API
+or cloud spend.
 
 ### What carries over
 

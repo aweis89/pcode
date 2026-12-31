@@ -19,8 +19,7 @@ LOGIN_ENV = {
     "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
     "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
 }
-CLI_ENV = {
-    **LOGIN_ENV,
+_RUNTIME_ENV = {
     # pcode owns retries (visible in the UI), compaction and tool deferral. A
     # transcript the CLI compacted itself would no longer match pcode's history.
     "CLAUDE_CODE_MAX_RETRIES": "0",
@@ -44,6 +43,15 @@ CLI_ENV = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "DISABLE_AUTOUPDATER": "1",
 }
+
+
+def auth_env(cli_auth: bool) -> dict[str, str]:
+    """Overrides only. Let the CLI inherit secrets rather than copying them into options."""
+    return {} if cli_auth else LOGIN_ENV
+
+
+def cli_env(cli_auth: bool) -> dict[str, str]:
+    return {**auth_env(cli_auth), **_RUNTIME_ENV}
 
 
 def cli_path() -> str | None:

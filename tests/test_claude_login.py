@@ -18,6 +18,7 @@ def clean(monkeypatch):
     for name in cl.REMOTE_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("PCODE_CLAUDE_AUTH", raising=False)
 
 
 def script(path: Path, body: str) -> Path:
@@ -53,9 +54,9 @@ def fake_claude(tmp_path, login_body=None, status=None) -> str:
     )
 
 
-def test_login_uses_the_scrubbed_environment(monkeypatch, tmp_path):
-    from pcode.claude_sdk import LOGIN_ENV
-
+@pytest.mark.parametrize("mode", ["subscription", "typo", "cli"])
+def test_login_and_status_use_the_request_auth_mode(monkeypatch, tmp_path, mode):
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", mode)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     claude = script(
@@ -63,13 +64,13 @@ def test_login_uses_the_scrubbed_environment(monkeypatch, tmp_path):
         'echo "[$ANTHROPIC_API_KEY][$CLAUDE_CODE_USE_BEDROCK]|$*" >> "$(dirname "$0")/calls"\n'
         'if [ "$2" = status ]; then echo \'{"loggedIn": true}\'; fi\n',
     )
-    status = asyncio.run(cl.claude_login(lambda _: None, str(claude), extra_env=LOGIN_ENV))
+    status = asyncio.run(cl.claude_login(lambda _: None, str(claude)))
     assert status == {"loggedIn": True}
-    # An API key must not pass for the subscription login, at login or status.
-    assert (tmp_path / "calls").read_text().splitlines() == [
-        "[][]|auth login --claudeai",
-        "[][]|auth status --json",
-    ]
+    calls = (tmp_path / "calls").read_text().splitlines()
+    if mode == "cli":
+        assert calls == ["[synthetic-key][1]|auth login", "[synthetic-key][1]|auth status --json"]
+    else:
+        assert calls == ["[][]|auth login --claudeai", "[][]|auth status --json"]
 
 
 def test_login_runs_claude_and_reports_only_non_identifying_status(monkeypatch, tmp_path):

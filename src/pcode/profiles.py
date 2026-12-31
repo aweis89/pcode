@@ -596,7 +596,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
 
     try:
         if provider == "claude":
-            from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
+            from pcode.claude_sdk import MISSING_SDK, cli_path
             from pcode.claude_sdk.login import claude_login
             from pcode.models import claude_sdk_installed
 
@@ -607,7 +607,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
                 cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
                 if cfg_dir:
                     ensure_private_dir(Path(cfg_dir))
-            status = await claude_login(notify, cli_path(), extra_env=LOGIN_ENV)
+            status = await claude_login(notify, cli_path())
             plan = status.get("subscriptionType")
             message = (
                 f"Signed in to Claude Code ({plan} plan)." if plan else "Signed in to Claude Code."
