@@ -1,4 +1,5 @@
-"""A fenced `compare` block in the terminal: what each picture shows, and where it is.
+"""A fenced `compare` block in the terminal: what each picture, clip or page shows, and where
+it is.
 
 The apps show the pictures themselves; `ComparisonSpec.swift` in `app/shared/Figures` holds the
 full rules. Anything not in the format stays a code block.
@@ -17,6 +18,7 @@ PICTURES = {
     ".svg",
 }  # fmt: skip
 CLIPS = {".mp4", ".m4v", ".mov"}
+PAGES = {".html", ".htm"}
 MAX_LABEL = 40
 
 
@@ -29,7 +31,8 @@ class Side:
 
 def _kind(path: str) -> str:
     suffix = os.path.splitext(path)[1].lower()
-    return "clip" if suffix in CLIPS else "picture" if suffix in PICTURES else ""
+    kinds = {"clip": CLIPS, "picture": PICTURES, "page": PAGES}
+    return next((kind for kind, suffixes in kinds.items() if suffix in suffixes), "")
 
 
 def _path(text: str) -> str:

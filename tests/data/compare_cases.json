@@ -87,6 +87,27 @@
       ]
     },
     {
+      "name": "two pages",
+      "code": "Option A: /tmp/a.html | Dense table\nOption B: ~/b.HTM | Split inspector",
+      "sides": [
+        [
+          "Option A",
+          "/tmp/a.html",
+          "Dense table"
+        ],
+        [
+          "Option B",
+          "~/b.HTM",
+          "Split inspector"
+        ]
+      ]
+    },
+    {
+      "name": "a page beside a picture",
+      "code": "Before: /a.png\nAfter: /b.html",
+      "sides": null
+    },
+    {
       "name": "a clip beside a picture",
       "code": "Before: /a.mp4\nAfter: /b.png",
       "sides": null

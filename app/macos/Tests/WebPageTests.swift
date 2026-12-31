@@ -191,6 +191,26 @@ import WebKit
         #expect(!WebPage.isTracked(made))
     }
 
+    @Test func comparedPagesOpenWorkingOneAtATime() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = [try write("a.html", "<script>window.ready = 'a'</script>"), try write("b.html", "<script>window.ready = 'b'</script>")]
+        let spec = try #require(ComparisonSpec(lines: ["Option A: \(files[0].path) | Dense", "Option B: \(files[1].path)"]))
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        let view = ComparisonView(spec)
+        try #require(window.contentView).addSubview(view)
+        view.selectSlide(1)
+        view.openLarge()
+        let viewer = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
+        #expect(viewer.shown.file.path == files[1].path)
+        #expect(viewer.filmstrip != nil)
+        for _ in 0..<100 where !(viewer.shown.view is WebPageView) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await answer("window.ready", from: try #require(viewer.shown.view as? WebPageView)) == "b")
+        viewer.jump(to: 0)
+        #expect(viewer.accessibilityLabel() == "Option A: Dense")
+        viewer.onDismiss()
+    }
+
     @Test func theLargeViewRunsThePageAndLeadsToItsSource() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try write("a.html", "<input autofocus><script>window.ready = 'yes'</script>")

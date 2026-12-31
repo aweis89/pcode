@@ -137,6 +137,23 @@ import Testing
         return spec
     }
 
+    @Test func pagesAreComparedNextToEachOther() throws {
+        let pages = "Option A: /a.html | Dense\nOption B: /b.html"
+        let spec = try #require(comparison(pages))
+        #expect(spec.hasPages && !spec.hasClips)
+        #expect(comparison("Before: /a.png\nAfter: /b.html") == nil)
+        #expect(comparison("Before: /a.mp4\nAfter: /b.html") == nil)
+        let size = CGSize(width: 1000, height: 625)
+        func layout(_ spec: ComparisonSpec, width: CGFloat, count: Int = 2) -> ComparisonLayout {
+            ComparisonView.layout(for: spec, sizes: Array(repeating: size, count: count), width: width, chosen: nil)
+        }
+        // Two designs don't line up under a divider, as two states of one would.
+        #expect(layout(spec, width: 700) == .sideBySide)
+        #expect(layout(spec, width: 400) == .stacked)
+        #expect(layout(try #require(comparison("view: slider\n" + pages)), width: 700) == .slider)
+        #expect(layout(try #require(comparison(pages + "\nOption C: /c.html")), width: 400, count: 3) == .slideshow)
+    }
+
     @Test func aComparisonMayNameItsView() throws {
         let sides = "Before: /a.png\nAfter: /b.png"
         #expect(try #require(comparison(sides)).layout == nil)

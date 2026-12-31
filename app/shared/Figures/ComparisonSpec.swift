@@ -31,7 +31,7 @@ enum ComparisonLayout: String, CaseIterable {
 /// additional options/states, each with `| what to notice` after its path when the writer says
 /// what the reader is looking at, and `view: side-by-side`, `view: stacked`, `view: slider` (pairs),
 /// or `view: slideshow` (3+) above them when the writer knows which shows it best. Or two or more
-/// clips, which play side by side as one.
+/// clips, which play side by side as one, or two or more HTML pages.
 struct ComparisonSpec: Equatable {
     struct Side: Equatable {
         let label: String
@@ -66,8 +66,11 @@ struct ComparisonSpec: Equatable {
         guard sideLines.count >= 2, views.count <= 1 else { return nil }
         let parsed = sideLines.compactMap(Self.side)
         guard parsed.count == sideLines.count else { return nil }
-        let firstIsClip = Self.isClip(parsed[0])
-        guard parsed.allSatisfy({ Self.isClip($0) == firstIsClip }) else { return nil }
+        // A clip, a page and a picture are each looked at in their own way.
+        let kinds = parsed.map(Self.kind)
+        for kind in [MediaKind.video, .page] where kinds.contains(kind) {
+            guard kinds.allSatisfy({ $0 == kind }) else { return nil }
+        }
         self.sides = parsed
         // A view this version doesn't know must not cost the reader the pictures.
         layout = views.first.flatMap { ComparisonLayout(written: String($0.dropFirst("view:".count))) }
@@ -85,9 +88,12 @@ struct ComparisonSpec: Equatable {
     }
 
     /// Whether the sides are clips, not pictures.
-    var hasClips: Bool { Self.isClip(sides[0]) }
+    var hasClips: Bool { Self.kind(sides[0]) == .video }
 
-    private static func isClip(_ side: Side) -> Bool { MediaKind(URL(fileURLWithPath: side.path)) == .video }
+    /// Whether the sides are HTML pages, each to be tried on its own.
+    var hasPages: Bool { Self.kind(sides[0]) == .page }
+
+    private static func kind(_ side: Side) -> MediaKind { MediaKind(URL(fileURLWithPath: side.path)) }
 
     static func side(_ line: String) -> Side? {
         guard let colon = line.firstIndex(of: ":") else { return nil }
@@ -107,7 +113,7 @@ struct ComparisonSpec: Equatable {
     private static func path(_ text: Substring) -> String? {
         let path = text.trimmingCharacters(in: .whitespaces.union(.init(charactersIn: "<>\"")))
         guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.contains("\0"),
-              [.image, .vector, .video].contains(MediaKind(URL(fileURLWithPath: path))) else { return nil }
+              [.image, .vector, .video, .page].contains(MediaKind(URL(fileURLWithPath: path))) else { return nil }
         return path
     }
 }

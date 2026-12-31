@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from pcode import compare_block, mac_privacy
-from pcode.compare_block import CLIPS, PICTURES
+from pcode.compare_block import CLIPS, PAGES, PICTURES
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,6 @@ MAX_FILE_BYTES = 100_000_000
 PIECE_BYTES = 192 * 1024
 # As `MediaKind.swift` has them, without the ones only Quick Look on a Mac can show.
 SOUNDS = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".caf"}
-PAGES = {".html", ".htm"}
 KINDS = PICTURES | CLIPS | SOUNDS | PAGES | {".pdf"}
 # The longer side of a clip's poster, in pixels: a phone's width.
 POSTER_SIDE = 1080

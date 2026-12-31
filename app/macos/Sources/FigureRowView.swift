@@ -589,6 +589,10 @@ final class ComparisonView: NSView, FigureContent {
                 return isNearlyAsBig || whole.width * beside >= leastPaneWidth ? .sideBySide : fallback
             }
         }
+        // Designs to choose from, whose parts don't line up under a divider.
+        if spec.hasPages {
+            return whole.width * beside >= leastPaneWidth ? .sideBySide : spec.isPair ? .stacked : .slideshow
+        }
         if spec.isPair {
             return isNearlyAsBig ? .sideBySide : fallback
         }
@@ -877,6 +881,11 @@ final class ComparisonView: NSView, FigureContent {
     func openLarge() { open(initialIndex: currentIndex) }
 
     @discardableResult private func open(initialIndex: Int = 0) -> Bool {
+        if spec.hasPages {
+            // One at a time, since each runs and takes the clicks.
+            let titles = spec.sides.map { [$0.label, $0.description].compactMap { $0 }.joined(separator: ": ") }
+            return WorkspacePreview.showMedia(spec.files, at: initialIndex, titles: titles, ask: ask, from: self)
+        }
         let fallback: ComparisonLayout = spec.isPair ? .slider : .slideshow
         let layout = Self.canChoose(sizes) ? largeLayout : fallback
         return WorkspacePreview.showComparison(
@@ -1159,11 +1168,11 @@ private struct UnavailableComparisonRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: spec.hasClips ? "film" : "photo.on.rectangle")
+            Image(systemName: spec.hasClips ? "film" : spec.hasPages ? "macwindow" : "photo.on.rectangle")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            Text("\(spec.sides.map(\.label).joined(separator: " / ")) — \(spec.hasClips ? "videos" : "images") unavailable")
+            Text("\(spec.sides.map(\.label).joined(separator: " / ")) — \(spec.hasClips ? "videos" : spec.hasPages ? "pages" : "images") unavailable")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
