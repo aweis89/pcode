@@ -376,6 +376,7 @@ def expand_profile_fallbacks(
     entries: Sequence[str],
     *,
     exclude_specs: Sequence[str] = (),
+    current_spec: str = "",
     chains: dict[str, list[str]] | None = None,
     start_group: int = 1,
 ) -> list[FailoverCandidate]:
@@ -384,24 +385,27 @@ def expand_profile_fallbacks(
     Deduplicates against `exclude_specs` (such as the model that just hit a
     rate limit) and across backup entries, preserving order. Missing/cyclic
     nested chains or empty wildcard providers are skipped rather than raising,
-    so one stale entry never prevents falling back to later entries.
+    so one stale entry never prevents falling back to later entries. Lookahead
+    passes `current_spec` to pin its account without losing its list position.
     """
     if not entries:
         return []
     loaded_chains = load_chains() if chains is None else chains
     candidates: list[FailoverCandidate] = []
+
     # A one-candidate chain can be bound as a plain model with just the
     # chain name on the turn. Recover its account before adding backups.
-    previous = []
-    for spec in exclude_specs:
-        if is_chain_spec(spec):
-            try:
-                previous.extend(c.spec for c in expand_failover_plan(spec, chains=loaded_chains))
-            except ValueError:
-                continue
-        elif spec:
-            previous.append(spec)
+    def concrete_specs(spec: str) -> list[str]:
+        if not is_chain_spec(spec):
+            return [spec] if spec else []
+        try:
+            return [c.spec for c in expand_failover_plan(spec, chains=loaded_chains)]
+        except ValueError:
+            return []
+
+    previous = [entry for spec in exclude_specs for entry in concrete_specs(spec)]
     seen_specs: set[str] = {_dedup_spec_key(spec) for spec in previous}
+    previous.extend(concrete_specs(current_spec))
     next_group = start_group
 
     def add_leaf(entry: str) -> None:

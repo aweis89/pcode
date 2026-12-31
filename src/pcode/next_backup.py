@@ -127,7 +127,9 @@ def _upcoming(model, spec: str, answering) -> tuple[str, list[FailoverCandidate]
         if index is not None:
             spec = known[index]
             rest = list(failover.candidates[index + 1 :])
-    backups = expand_profile_fallbacks(active_profile_fallback_models(), exclude_specs=known)
+    backups = expand_profile_fallbacks(
+        active_profile_fallback_models(), exclude_specs=known, current_spec=spec
+    )
     # On a profile backup already, only those after it are left.
     at = next((i for i, backup in enumerate(backups) if backup.spec == spec), -1)
     return resolve_latest(spec), rest + backups[at + 1 :]

@@ -34,7 +34,7 @@ from pcode.accounts import (
     should_rotate_account,
     strip_profile,
 )
-from pcode.agent import resolve_model
+from pcode.agent import codex_model, resolve_model
 from pcode.app import PreviewApp
 from pcode.aside import SideTarget, prompt_target
 from pcode.auth import LoginError
@@ -179,6 +179,11 @@ def test_codex_named_profile_coexists_with_default_login(tmp_path, monkeypatch):
 
     assert work_path == tmp_path / "accounts/openai-codex/work/chatgpt-credentials.json"
     assert configured_profiles("openai-codex") == ["default", "work"]
+
+    default_model = codex_model("openai-codex:gpt-5.6-luna")
+    work_model = codex_model("openai-codex@work:gpt-5.6-luna")
+    assert default_model.provider._auth.path == default_path
+    assert work_model.provider._auth.path == work_path
 
     with pytest.raises(ValueError, match="ChatGPT"):
         resolve_model("openai-codex@*:gpt-5.6-luna")
