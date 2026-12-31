@@ -77,8 +77,11 @@ extension ToolGrouper.Projection {
             var end = start + 1
             while end < items.count, !Self.startsSegment(items[end]) { end += 1 }
             defer { start = end }
+            var foldsWithTurn: [Range<Int>] = []
             if foldsTurns, !itemized.contains(items[start].id),
-               Self.foldableAnswerStart(in: items, turn: start..<end) != nil { continue }
+               let answer = Self.foldableAnswerStart(in: items, turn: start..<end) {
+                foldsWithTurn = Self.foldableRuns(in: items, start + 1..<answer)
+            }
 
             var index = start
             while index < end {
@@ -88,6 +91,8 @@ extension ToolGrouper.Projection {
                 }
                 let runStart = index
                 while index < end, EarlierSteps.belongsToRun(items[index]) { index += 1 }
+                // Only those: work without calls has no "Worked for", and stays as it was.
+                if foldsWithTurn.contains(where: { $0.contains(runStart) }) { continue }
                 let thoughts = Self.stepStarts(in: items, runStart..<index)
                 guard thoughts.count > 1, let first = thoughts.first, let latest = thoughts.last else { continue }
 

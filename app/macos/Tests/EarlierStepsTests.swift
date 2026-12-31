@@ -133,7 +133,31 @@ import Testing
         #expect(shown.items.contains { $0.id == "a" } && shown.items.contains { $0.id == "b" })
     }
 
+    /// Without a call there is no "Worked for", so the end of the turn leaves the steps folded.
+    @Test func aTurnWithoutCallsKeepsItsStepsFolded() {
+        let rows = [prompt, thought("a"), thought("b"), prose("answer", answer: true)]
+        #expect(project(rows, foldFinishedWork: true).items.map(\.id) == ["p", "earlier-steps-a", "b", "answer-b0"])
+    }
+
     // MARK: Live
+
+    @Test func aTitleFoldsTheStepBeforeItWithItsFirstWord() throws {
+        think(ThoughtFoldTests.long)
+        start("t1")
+        let id = try #require(doc.items.first { $0.kind == .thinking }?.id)
+        reducer.apply(.thinkingDelta("**"), reveal: true)
+        #expect((doc.mountedRow(forItemID: id) as? ThinkingCardView)?.look == .live)
+        reducer.apply(.thinkingDelta("Checking"), reveal: true)
+        #expect(doc.item(withID: id) == nil)
+        #expect(doc.items.contains(where: EarlierSteps.isRow))
+    }
+
+    @Test func aThoughtOverRunningCallsIsOpenAfterAReload() throws {
+        doc.setItems([prompt, thought("a", ThoughtFoldTests.long), item("a1", running: true)], pinToBottom: true)
+        #expect((doc.mountedRow(forItemID: "a") as? ThinkingCardView)?.look == .live)
+        doc.setItems([prompt, thought("a", ThoughtFoldTests.long), item("a1")], pinToBottom: true)
+        #expect((doc.mountedRow(forItemID: "a") as? ThinkingCardView)?.look == .folded)
+    }
 
     @Test func theThoughtStaysOpenWhileItsCallsRun() throws {
         think(ThoughtFoldTests.long)
@@ -198,6 +222,20 @@ import Testing
         for _ in 0..<400 where doc.following.isGliding { doc.stepDisplayLinkForTesting(dt: 1.0 / 60) }
         #expect(card.concealedTail == 0)
         #expect(abs(spinnerY() - before) < 1)
+    }
+
+    /// Nothing scrolls on to a thought's last lines once the pane is left, so they show at once.
+    @Test func leavingThePaneShowsTheWholeThought() throws {
+        for paragraph in 0..<12 { reducer.apply(.message(markdown: "Paragraph \(paragraph)."), reveal: false) }
+        reducer.apply(.thinkingDelta(ThoughtFoldTests.long), reveal: true)
+        doc.following.stopGliding()
+        doc.settleAtTrueBottom()
+        reducer.apply(.thinkingDelta("\n\nAnother line."), reveal: true)
+        let thought = try #require(doc.items.last { $0.kind == .thinking })
+        let card = try #require(doc.mountedRow(forItemID: thought.id) as? ThinkingCardView)
+        #expect(card.concealedTail > 10)
+        doc.setPaneActive(false)
+        #expect(card.concealedTail == 0)
     }
 
     @Test func aStepTheReaderHasSelectedTextInStays() throws {

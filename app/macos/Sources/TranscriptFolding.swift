@@ -492,6 +492,7 @@ final class TranscriptFolding {
         var newIDs: Set<String>?
         for item in projection.items {
             guard case .toolGroup(let payload) = item.payload, payload.section != nil, !payload.isExpanded,
+                  !EarlierSteps.isRow(item),
                   context.indexByID[item.id] == nil,
                   let start = context.indexByID[String(item.id.dropFirst(WorkSection.idPrefix.count))]
             else { continue }

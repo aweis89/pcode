@@ -8,6 +8,19 @@ extension TranscriptDocumentView {
         return foldsThoughts != folding.toggledThoughtIDs.contains(item.id) ? .folded : .open
     }
 
+    /// The thought that led to the calls running at the end, in rows that just loaded.
+    func thoughtOverRunningCalls() -> String? {
+        var hasRunningCall = false
+        for item in rawItems.reversed() {
+            if case .thinking(let thought) = item.payload, item.depth == 0 {
+                return hasRunningCall && thought.caption == nil ? item.id : nil
+            }
+            guard item.depth > 0 || !Self.movesOnFromThought(item) else { return nil }
+            if ToolGrouper.isActive(item) { hasRunningCall = true }
+        }
+        return nil
+    }
+
     func toggleThought(id: String) {
         guard let index = itemIndexByID[id] else { return }
         let look = thoughtLook(of: items[index])

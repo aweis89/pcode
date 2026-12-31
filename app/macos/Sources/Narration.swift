@@ -95,7 +95,8 @@ enum Narration {
             if call.isJobFinished { return false }
             return true
         case .diff: return true
-        case .toolGroup(let group): return !group.isBareHeading
+        // Steps that were only thoughts called nothing (`EarlierSteps`).
+        case .toolGroup(let group): return !group.isBareHeading && !(group.section != nil && group.entries.isEmpty)
         default: return false
         }
     }

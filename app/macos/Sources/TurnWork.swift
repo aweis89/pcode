@@ -172,7 +172,7 @@ extension ToolGrouper.Projection {
     }
 
     /// Runs of rows worth folding: more than one row (or a section), with work among them.
-    private static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
+    static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
         let fuller = Narration.fullerReply(before: range.upperBound, in: items)?.messageID
         var runs: [Range<Int>] = []
         var runStart = range.lowerBound
