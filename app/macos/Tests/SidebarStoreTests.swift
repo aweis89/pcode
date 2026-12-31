@@ -198,9 +198,9 @@ struct SidebarStoreTests {
         }
         doc.doneSync.connect(pane: pane, workspace: workspace)
         try await shows(.markDone)
-        doc.onDone?(.markDone)
+        doc.doneSync.onDone?(.markDone)
         try await shows(.reopen)
-        doc.onDone?(.reopen)
+        doc.doneSync.onDone?(.reopen)
         try await shows(.markDone)
         list.setGroupMode(.project)
         try await shows(nil)

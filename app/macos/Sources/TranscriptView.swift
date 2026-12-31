@@ -133,7 +133,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastMountedState = nil
             knownMarks = nil
             answerRuleRow = (false, nil)
-            latestAnswerRow = (false, nil)
+            doneSync.rowsChanged()
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
             if sessionAssetsState.onChange != nil { scheduleSessionAssetsRefresh() }
         }
@@ -348,23 +348,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
-    /// What the done button under the latest answer does; nil shows none.
-    var doneAction: DoneAction? {
-        didSet {
-            guard doneAction != oldValue else { return }
-            mountViews(in: pcodeClipViewportRect)
-        }
-    }
-    var onDone: ((DoneAction) -> Void)?
     private(set) lazy var doneSync = TranscriptDoneSync(document: self)
-    /// `latestAnswerRowID` as of the current rows.
-    private var latestAnswerRow: (isKnown: Bool, id: String?) = (false, nil)
-    /// The row with the done button.
-    var doneRowID: String? {
-        guard doneAction != nil, !isTurnLive else { return nil }
-        if !latestAnswerRow.isKnown { latestAnswerRow = (true, Self.latestAnswerRowID(in: items)) }
-        return latestAnswerRow.id
-    }
     private(set) var rawItemIndexByID: [String: Int] = [:]
     var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.

@@ -138,7 +138,7 @@ extension TranscriptTests {
         #expect(one.done.button.isHidden && !two.done.button.isHidden)
 
         var pressed: [DoneAction] = []
-        doc.onDone = { pressed.append($0) }
+        doc.doneSync.onDone = { pressed.append($0) }
         let button = two.done.button
         let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: doc.superview)
         #expect(doc.hitTest(center) === button)

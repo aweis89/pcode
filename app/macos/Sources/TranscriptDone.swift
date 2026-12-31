@@ -56,6 +56,21 @@ final class AnswerDoneControl: NSObject {
 }
 
 extension TranscriptDocumentView {
+    /// What the done button under the latest answer does; nil shows none.
+    var doneAction: DoneAction? {
+        get { doneSync.action }
+        set {
+            guard doneSync.action != newValue else { return }
+            doneSync.action = newValue
+            mountViews(in: pcodeClipViewportRect)
+        }
+    }
+
+    /// The row with the done button.
+    var doneRowID: String? {
+        doneAction == nil || isTurnLive ? nil : doneSync.latestAnswerRowID(in: items)
+    }
+
     /// The row that ends the latest answer, once its turn is over: where reading ends.
     static func latestAnswerRowID(in items: [TranscriptItem]) -> String? {
         for item in items.reversed() {
@@ -73,13 +88,17 @@ extension TranscriptDocumentView {
 
     func answerDone(forRow id: String) -> AnswerDone? {
         guard let doneAction, id == doneRowID else { return nil }
-        return AnswerDone(action: doneAction) { [weak self] in self?.onDone?(doneAction) }
+        return AnswerDone(action: doneAction) { [weak self] in self?.doneSync.onDone?(doneAction) }
     }
 }
 
 /// Keeps the done button under a session's latest answer the same as the one on its sidebar row.
 @MainActor
 final class TranscriptDoneSync {
+    fileprivate(set) var action: DoneAction?
+    var onDone: ((DoneAction) -> Void)?
+    /// `latestAnswerRowID` as of the current rows.
+    private var latestRow: (isKnown: Bool, id: String?) = (false, nil)
     private weak var document: TranscriptDocumentView?
     private weak var pane: SessionPane?
     private weak var workspace: Workspace?
@@ -90,11 +109,18 @@ final class TranscriptDoneSync {
         self.document = document
     }
 
+    func rowsChanged() { latestRow = (false, nil) }
+
+    fileprivate func latestAnswerRowID(in items: [TranscriptItem]) -> String? {
+        if !latestRow.isKnown { latestRow = (true, TranscriptDocumentView.latestAnswerRowID(in: items)) }
+        return latestRow.id
+    }
+
     func connect(pane: SessionPane, workspace: Workspace) {
         guard self.pane !== pane || self.workspace !== workspace else { return }
         self.pane = pane
         self.workspace = workspace
-        document?.onDone = { [weak pane, weak workspace] action in
+        onDone = { [weak pane, weak workspace] action in
             guard let pane else { return }
             workspace?.setDone(action == .markDone, row: .pane(pane))
         }
@@ -109,7 +135,7 @@ final class TranscriptDoneSync {
         observation = nil
         pane = nil
         workspace = nil
-        document?.onDone = nil
+        onDone = nil
         document?.doneAction = nil
     }
 
