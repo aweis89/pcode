@@ -674,6 +674,7 @@ final class TableGridView: NSView {
         let storage: NSTextStorage
         let layoutManager = NSLayoutManager()
         let container: NSTextContainer
+        let alignment: MarkdownTable.Alignment
         let plainStart: Int
         let plainLength: Int
         private static let linkKey = NSAttributedString.Key("PCodeCellLink")
@@ -681,7 +682,11 @@ final class TableGridView: NSView {
         /// The paths, task IDs and hashes marked in the cell (`ReferenceLink`).
         var markers: Set<URL> { ReferenceLink.markers(in: storage, key: Self.linkKey) }
 
-        init(_ attributed: NSAttributedString, width: CGFloat, plainStart: Int, plainLength: Int) {
+        init(
+            _ attributed: NSAttributedString, alignment: MarkdownTable.Alignment = .left, width: CGFloat, plainStart: Int,
+            plainLength: Int
+        ) {
+            self.alignment = alignment
             storage = NSTextStorage(attributedString: attributed)
             container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
@@ -812,10 +817,15 @@ final class TableGridView: NSView {
     var headerRuleColor: NSColor = .separatorColor
     /// The hairlines between body rows.
     var rowRuleColor: NSColor = .separatorColor
+    var sortMarkColor: NSColor = .labelColor
     var selectedRange: NSRange?
     var markedTerms: SearchTerms? {
         didSet { if markedTerms != oldValue { needsDisplay = true } }
     }
+    /// The column the rows are sorted by, marked on its heading.
+    var sort: TableSort? { didSet { if sort != oldValue { needsDisplay = true } } }
+    /// The column whose heading the pointer is on.
+    var hoveredHeading: Int? { didSet { if hoveredHeading != oldValue { needsDisplay = true } } }
     /// Which reference markers in the cells name something real, and so get an underline.
     var confirmedReferences: Set<URL> = [] {
         didSet { if confirmedReferences != oldValue { needsDisplay = true } }
@@ -843,12 +853,12 @@ final class TableGridView: NSView {
     override var isFlipped: Bool { true }
 
     /// Text origin x of column `col`.
-    private func columnX(_ col: Int) -> CGFloat {
+    func columnX(_ col: Int) -> CGFloat {
         Self.leadingInset + columnWidths.prefix(col).reduce(0, +) + TableMetrics.columnGap * CGFloat(col)
     }
 
     /// Text origin y of row `row`.
-    private func rowTextY(_ row: Int) -> CGFloat {
+    func rowTextY(_ row: Int) -> CGFloat {
         rowHeights.prefix(row).reduce(0, +) + Self.rowPadding(row: row, count: rowHeights.count).top
     }
 
@@ -889,6 +899,7 @@ final class TableGridView: NSView {
             let rect = CGRect(x: columnX(col), y: y, width: max(1, columnWidths[col]), height: rowHeights[row])
             if rect.intersects(dirtyRect) { draw(cell, at: rect.origin, in: ctx) }
         }
+        if hasHeader, row == 0 { drawSortMarks(in: ctx) }
     }
 
     /// The header row and its rule, for the copy pinned over a scrolled table.
@@ -940,15 +951,18 @@ final class TableGridView: NSView {
     /// The cell under `point`, clamped to the nearest row and column, and its text origin.
     private func cell(near point: CGPoint) -> (cell: CellText, origin: CGPoint)? {
         guard !cells.isEmpty, !columnWidths.isEmpty, !rowHeights.isEmpty else { return nil }
-        // A column owns the half gap on either side of its text; a row owns its padding.
-        let halfGap = TableMetrics.columnGap / 2
-        let col = columnWidths.indices.first { point.x < columnX($0) + columnWidths[$0] + halfGap }
-            ?? columnWidths.count - 1
+        let col = column(near: point.x)
+        // A row owns its padding.
         var rowEnd: CGFloat = 0
         let row = rowHeights.indices.first { rowEnd += rowHeights[$0]; return point.y < rowEnd }
             ?? rowHeights.count - 1
         guard row < cells.count, col < cells[row].count else { return nil }
         return (cells[row][col], CGPoint(x: columnX(col), y: rowTextY(row)))
+    }
+
+    /// A column owns the half gap on either side of its text.
+    func column(near x: CGFloat) -> Int {
+        columnWidths.indices.first { x < columnX($0) + columnWidths[$0] + TableMetrics.columnGap / 2 } ?? columnWidths.count - 1
     }
 
     /// Caret offset in the table's `plainText` for `point` in this view's coordinates.
@@ -1110,10 +1124,22 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         pinnedHeader.isHidden = visibleTop >= gridView.frame.height
     }
 
+    /// The column whose heading is under `point`, to sort by.
+    func heading(at point: CGPoint) -> Int? {
+        // Past the scroll view, the grid goes on unseen.
+        scrollView.frame.contains(point) ? gridView.heading(at: gridPoint(point)) : nil
+    }
+
+    func setHoveredHeading(_ column: Int?) {
+        guard gridView.hoveredHeading != column else { return }
+        gridView.hoveredHeading = column
+        pinnedHeader.needsDisplay = true
+    }
+
     /// `point` (this view's coordinates) in the grid: over the pinned header, in the row it
-    /// shows. Only for links: a selection dragged across the header goes on to the rows behind
+    /// shows. Not for selecting: a selection dragged across the header goes on to the rows behind
     /// it, not up to the top of the table.
-    private func linkPoint(_ point: CGPoint) -> CGPoint {
+    private func gridPoint(_ point: CGPoint) -> CGPoint {
         var point = point
         if !pinnedHeader.isHidden, pinnedHeader.frame.contains(point) { point.y -= pinnedHeader.frame.minY }
         return gridView.convert(point, from: self)
@@ -1143,7 +1169,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
     }
 
     func linkURL(at point: CGPoint) -> URL? {
-        gridView.linkURL(at: linkPoint(point))
+        gridView.linkURL(at: gridPoint(point))
     }
 
     var referenceMarkers: Set<URL> {
@@ -1160,6 +1186,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         onToggleWidth = nil
         setHovered(false)
         setSelectedRange(nil)
+        setHoveredHeading(nil)
         setCurtainRevealProgress(nil)
         layer?.removeAllAnimations()
         scrollView.resetScrollOrigin()
@@ -1177,8 +1204,10 @@ final class TableBlockView: NSView, TranscriptRowHosting {
 
     /// `metrics` is `Self.metrics(table:typography:theme:)`, which the transcript caches
     /// per revision; it is measured here only when missing or for another column count.
+    /// The columns and the height are the same however it is sorted.
     func configure(
-        table: MarkdownTable,
+        table written: MarkdownTable,
+        sort: TableSort? = nil,
         width: CGFloat,
         metrics: TableMetrics?,
         typography: TypographySnapshot,
@@ -1193,6 +1222,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         lastTheme = theme
         self.onToggleWidth = onToggleWidth
         self.isWidthExpanded = isWidthExpanded
+        let table = written.sorted(by: sort)
         plainLength = (table.plainText as NSString).length
 
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
@@ -1233,15 +1263,17 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         gridView.rowHeights = rowHeights
         gridView.cells = Self.cellTexts(table, rows: allRows, columnWidths: colWidths)
         gridView.hasHeader = hasHeader
+        gridView.sort = table.isSortable ? sort : nil
         gridView.selectedRange = (selectedRange?.length ?? 0) > 0 ? selectedRange : nil
-        gridView.frame = CGRect(x: 0, y: 0, width: totalW, height: totalH)
+        let scrollW = max(1, width - metrics.trailingReserve - extraExpandReserve)
+        gridView.frame = CGRect(
+            x: 0, y: 0, width: colCount > 1 ? totalW : max(totalW, min(scrollW, totalW + TableGridView.sortMarkRoom)), height: totalH)
 
         applyLayerColors()
         gridView.needsDisplay = true
         pinnedHeader.needsDisplay = true
-        scrollView.frame = CGRect(
-            x: 0, y: 0, width: max(1, width - metrics.trailingReserve - extraExpandReserve), height: totalH)
-        chart = hasChart ? ChartSpec(table: table) : nil
+        scrollView.frame = CGRect(x: 0, y: 0, width: scrollW, height: totalH)
+        chart = hasChart ? ChartSpec(table: written) : nil
         chartButton.isHidden = chart == nil
         expandButton.isHidden = !showExpand
         expandButton.setWidthExpanded(isWidthExpanded)
@@ -1328,7 +1360,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
                 let cellStart = col < lengths.count ? start : lineStart + lineLength
                 if col < lengths.count { start += length + 1 }
                 return TableGridView.CellText(
-                    layout.attributed, width: width, plainStart: cellStart, plainLength: length)
+                    layout.attributed, alignment: layout.alignment, width: width, plainStart: cellStart, plainLength: length)
             }
             lineStart += lineLength + 1
             return texts
@@ -1354,6 +1386,7 @@ final class TableBlockView: NSView, TranscriptRowHosting {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             gridView.headerRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.30 : 0.32)
+            gridView.sortMarkColor = theme.foreground
             gridView.rowRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.13 : 0.14)
             layer?.backgroundColor = theme.background.cgColor
             pinnedHeader.layer?.backgroundColor = theme.background.cgColor

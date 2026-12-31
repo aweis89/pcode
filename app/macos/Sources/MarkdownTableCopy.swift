@@ -1,5 +1,28 @@
 import Foundation
 
+extension MarkdownTableCell {
+    /// Its text without the backticks around code, which the parser's plain text keeps.
+    var words: String { plainText.replacingOccurrences(of: "`", with: "") }
+}
+
+extension MarkdownTable {
+    /// Whether another order would show anything.
+    var isSortable: Bool { !headers.isEmpty && rows.count > 1 }
+
+    /// The table with its rows as the reader sorted them.
+    func sorted(by sort: TableSort?) -> MarkdownTable {
+        guard let sort, isSortable, headers.indices.contains(sort.column) else { return self }
+        let cells = rows.map { sort.column < $0.count ? $0[sort.column].words : "" }
+        return MarkdownTable(headers: headers, alignments: alignments, rows: sort.order(of: cells).map { rows[$0] })
+    }
+
+    /// A column's name, to say aloud.
+    func name(ofColumn column: Int) -> String {
+        let name = headers.indices.contains(column) ? headers[column].words : ""
+        return name.isEmpty ? "column \(column + 1)" : name
+    }
+}
+
 /// A table in the forms it can be copied as.
 extension MarkdownTable {
     /// The table as Markdown, for pasting into another document.
@@ -29,8 +52,7 @@ extension MarkdownTable {
     /// The table's text as comma-separated values (RFC 4180), for a spreadsheet.
     var csv: String {
         func field(_ cell: MarkdownTableCell) -> String {
-            // The parser's plain text keeps the backticks around code.
-            let text = cell.plainText.replacingOccurrences(of: "`", with: "")
+            let text = cell.words
             guard text.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return text }
             return "\"\(text.replacingOccurrences(of: "\"", with: "\"\""))\""
         }

@@ -152,6 +152,8 @@ They play without sound. **Open large view** is with the buttons over the pictur
 
 Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
+Click a column heading in a table to sort by it: smallest first, then largest first, then back to how the agent wrote it. Numbers sort as numbers, with their currency, percent signs and units (`800 KB` comes before `1.5 MB`), and empty cells stay at the end. Sorting only changes what you see: copying the answer or the table copies the written order, while copying selected text copies the rows as they are on screen.
+
 A table of numbers has a small chart button beside its header. Click it, or right-click the table and choose **View as Chart**, to see the same numbers drawn.
 
 Diagrams are drawn in the answer too, in your theme's colors: flows, states, decision trees, message sequences, database schemas, system pictures and mockups. Double-click one for a larger view. In the terminal, a flow or a tree appears as its words and what leads where.
@@ -207,6 +209,8 @@ For formatted copies, use the answer copy button (raw Markdown), **Copy** on blo
 Select text with the mouse and click **Add to Message**, or right-click the selection. The passage appears above the editor for you to answer, correct or ask about, and your next message takes it along with a note of where it came from ("your reply to …"). In the conversation it shows as a quote with what you wrote. Quote as many passages as you like, and click **×** to drop one. Quotes are part of your message, so the agent still knows which passage you meant after the conversation is compacted. Up to 4,000 characters of quotes go with a message; longer ones are shortened in the middle.
 
 When the agent asks you something in its answer, click the question to quote it. Questions look like the rest of the text until you point at one, which highlights it. With several in one answer, click each one you want to reply to. Dragging and double-clicking still select text.
+
+Click a box in a diagram to ask about it, such as a service in a flow, a participant in a sequence or an entity in a schema. Pointing at one outlines it. The quote names the box, what it says and what it is linked to, so “why does this need a queue?” is enough. Mockups and other drawings made of plain shapes have no boxes to click.
 
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 

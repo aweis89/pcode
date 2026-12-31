@@ -21,6 +21,8 @@ struct MermaidDrawing: Equatable, Sendable {
     let title: String?
     /// The diagram read out, for VoiceOver.
     let words: String
+    /// Its participants, or its entities.
+    let boxes: [DrawingBox]
     private let diagram: MermaidDiagram
     /// The title, where the writer gave one to be seen.
     private let heading: String?
@@ -44,10 +46,17 @@ struct MermaidDrawing: Equatable, Sendable {
             size.height += Self.headingHeight
             size.width = max(size.width, Self.measure(heading, 14).width + 32)
         }
-        guard !Self.overlaps(best), 20...Self.maxSize.width ~= size.width, 20...Self.maxSize.height ~= size.height else { return nil }
+        let placed = DiagramScene.lower(best, measure: Self.measure)
+        guard !Self.overlaps(placed), 20...Self.maxSize.width ~= size.width, 20...Self.maxSize.height ~= size.height else { return nil }
         self.source = source
         self.size = size
         diagram = best
+        let corner = Self.corner(heading: heading, size: size, scene: placed.size)
+        boxes = Self.boxes(best, placed.nodes).map {
+            var moved = $0
+            moved.frame = $0.frame.offsetBy(dx: corner.x, dy: corner.y)
+            return moved
+        }
         words = MermaidAltText.narrate(parsed, metadata: metadata)
     }
 
@@ -131,9 +140,42 @@ struct MermaidDrawing: Equatable, Sendable {
     }
 
     /// Whether boxes ended up on top of each other, or a line behind one it has nothing to do with.
-    private static func overlaps(_ diagram: MermaidDiagram) -> Bool {
-        DiagramLayoutLinter.lint(DiagramScene.lower(diagram, measure: measure))
+    private static func overlaps(_ scene: DiagramScene) -> Bool {
+        DiagramLayoutLinter.lint(scene)
             .contains { $0.severity == .error && ["nodes-overlap", "edge-occludes-node"].contains($0.kind) }
+    }
+
+    /// Where the diagram itself starts: under the title, in the middle.
+    private static func corner(heading: String?, size: CGSize, scene: CGSize) -> CGPoint {
+        heading == nil ? .zero : CGPoint(x: ((size.width - scene.width) / 2).rounded(), y: headingHeight)
+    }
+
+    /// `nodes` has the participants first, or the entities, in the order they are written.
+    private static func boxes(_ diagram: MermaidDiagram, _ nodes: [DiagramScene.Node]) -> [DrawingBox] {
+        func words(_ text: String) -> String { DiagramLayoutEngine.brLines(text).joined(separator: " ") }
+        switch diagram {
+        case .sequence(let sequence):
+            let names = Dictionary(sequence.participants.map { ($0.id, words($0.label)) }) { first, _ in first }
+            return zip(sequence.participants, nodes).map { participant, node in
+                DrawingBox(
+                    frame: node.frame, kind: "participant", name: words(participant.label),
+                    links: sequence.messages.filter { $0.from == participant.id || $0.to == participant.id }.map {
+                        "\(names[$0.from] ?? $0.from) → \(names[$0.to] ?? $0.to)" + ($0.text.isEmpty ? "" : ": \(words($0.text))")
+                    })
+            }
+        case .er(let diagram):
+            return zip(diagram.entities, nodes).map { entity, node in
+                DrawingBox(
+                    frame: node.frame, kind: "entity", name: entity.name,
+                    details: entity.attributes.map {
+                        [$0.type, $0.name, $0.keyBadge].filter { !$0.isEmpty }.joined(separator: " ")
+                    },
+                    links: diagram.relations.filter { $0.from == entity.name || $0.to == entity.name }.map {
+                        "\($0.from) – \($0.to)" + ($0.label.isEmpty ? "" : ": \($0.label)")
+                    })
+            }
+        default: return []
+        }
     }
 
     // MARK: Colour
@@ -169,7 +211,8 @@ struct MermaidDrawing: Equatable, Sendable {
         context.scaleBy(x: scale, y: -scale)
         if let heading {
             Painter.draw(heading: heading, at: CGPoint(x: size.width / 2, y: Self.headingHeight / 2 + 4), color: theme.ink, in: context)
-            context.translateBy(x: ((size.width - scene.size.width) / 2).rounded(), y: Self.headingHeight)
+            let corner = Self.corner(heading: heading, size: size, scene: scene.size)
+            context.translateBy(x: corner.x, y: corner.y)
         }
         Painter.draw(scene, in: context)
         return context.makeImage()

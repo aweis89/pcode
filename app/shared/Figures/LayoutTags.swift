@@ -48,6 +48,9 @@ struct LayoutTags {
             return false
         }
 
+        /// What to call it.
+        var said: String { name.isEmpty ? id ?? "" : name }
+
         /// It and everything in it, in reading order.
         var all: [Node] { [self] + children.flatMap(\.all) }
     }
@@ -58,6 +61,8 @@ struct LayoutTags {
         let tag: Int
         var label = ""
         let color: String?, isDashed: Bool, pointsBack: Bool
+
+        var words: String { "\(from.said) \(pointsBack ? "↔" : "→") \(to.said)" + (label.isEmpty ? "" : ": \(label)") }
     }
 
     let root: Node
@@ -116,10 +121,23 @@ struct LayoutTags {
 
     /// What it says, for VoiceOver: the boxes in reading order, then what leads where.
     var words: [String] {
-        func said(_ node: Node) -> String { node.name.isEmpty ? node.id ?? "" : node.name }
         let names = root.all.map { ([$0.name] + $0.details).filter { !$0.isEmpty }.joined(separator: ", ") }.filter { !$0.isEmpty }
-        return names + arrows.map {
-            "\(said($0.from)) \($0.pointsBack ? "↔" : "→") \(said($0.to))" + ($0.label.isEmpty ? "" : ": \($0.label)")
+        return names + arrows.map(\.words)
+    }
+
+    /// Each box with words, where `svg()` placed it.
+    var boxes: [DrawingBox] {
+        root.all.filter { $0.kind == .box && !$0.said.isEmpty }.map { node in
+            var group = node.parent
+            while let known = group, known.kind != .group || known.name.isEmpty { group = known.parent }
+            return DrawingBox(
+                frame: node.frame, kind: "box", name: node.said, details: node.details, group: group?.name,
+                links: arrows.filter { $0.from.contains(node) || $0.to.contains(node) }.map { arrow in
+                    // Of arrows written as one, only the first carries the label.
+                    var arrow = arrow
+                    arrow.label = arrows.first { $0.tag == arrow.tag }?.label ?? ""
+                    return arrow.words
+                })
         }
     }
 }

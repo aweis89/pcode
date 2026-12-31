@@ -14,9 +14,11 @@ extension TranscriptDocumentView {
         if wasDwelling {
             unpinFromBottom()
         }
-        let unit = TranscriptSelectionController.Unit(clickCount: event.clickCount)
+        let point = convert(event.locationInWindow, from: nil)
+        // Quick clicks on a heading each sort, rather than select its words.
+        let unit = tableHeading(at: point) == nil ? TranscriptSelectionController.Unit(clickCount: event.clickCount) : .character
         textSelection.press(
-            at: selectionPosition(at: convert(event.locationInWindow, from: nil), by: unit),
+            at: selectionPosition(at: point, by: unit),
             unit: unit,
             extending: event.modifierFlags.contains(.shift),
             text: plainTextForCopy(at:))
@@ -25,6 +27,8 @@ extension TranscriptDocumentView {
     override func mouseDragged(with event: NSEvent) {
         guard textSelection.dragMoved() else { return }
         hoverQuestion(nil)
+        hoverHeading(nil)
+        hoverBox(nil)
         if following.isPaused {
             unpinFromBottom()
         }
@@ -49,7 +53,16 @@ extension TranscriptDocumentView {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 textSelection.select(nil)
                 onReturnFocusToComposer?()
-                if pressMayAsk, let question = answerQuestion(at: point) { askAfterClick(about: question) }
+                if let heading = tableHeading(at: point), event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]) {
+                    sortTable(by: heading)
+                }
+                // The second click of two is a different press: a drawing takes its mouse down.
+                let mayAsk = pressMayAsk && event.clickCount == 1
+                if mayAsk, let question = answerQuestion(at: point) {
+                    askAfterClick { [weak self] in self?.ask(about: question) }
+                } else if mayAsk, let found = drawingBox(at: point) {
+                    askAfterClick { [weak self] in self?.ask(about: found) }
+                }
             }
         }
     }

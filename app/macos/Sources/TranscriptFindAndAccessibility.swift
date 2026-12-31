@@ -595,8 +595,9 @@ extension TranscriptDocumentView {
         case .codeBlock(let lang, _, _, _, _, _):
             let name = (lang?.isEmpty == false) ? "\(lang!) code block" : "Code block"
             return (.group, "Code block", name, false)
-        case .table:
-            return (.table, "Table", "Table", false)
+        case .table(let table):
+            let sort = tableSorts[item.id].map { ", sorted by \(table.name(ofColumn: $0.column)), \($0.direction)" }
+            return (.table, "Table", "Table" + (sort ?? ""), false)
         case .tool(let call, let isExpanded):
             // The row's status lives in its glyph, so say it.
             let status = ToolCardView.statusLabel(for: call).lowercased()

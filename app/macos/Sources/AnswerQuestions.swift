@@ -105,15 +105,15 @@ extension TranscriptDocumentView {
         onAskAbout(quote)
     }
 
-    /// Ask about `question` unless another press follows at once, or the keyboard goes
+    /// Ask about what was clicked unless another press follows at once, or the keyboard goes
     /// somewhere else, which quoting would take it back from.
-    func askAfterClick(about question: AnswerQuestion) {
+    func askAfterClick(_ ask: @escaping @MainActor () -> Void) {
         questionClick?.cancel()
         let responder = window?.firstResponder
         questionClick = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.questionClickDelay))
             guard !Task.isCancelled, let self, self.window?.firstResponder === responder else { return }
-            self.ask(about: question)
+            ask()
         }
     }
 }

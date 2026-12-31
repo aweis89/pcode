@@ -19,6 +19,8 @@ struct ThemedDrawing: Equatable, Sendable {
     let title: String?
     /// The words in it, for VoiceOver.
     let words: String
+    /// Those of `LayoutTags`. An SVG drawn by hand has shapes, but says nothing of what they are.
+    let boxes: [DrawingBox]
     /// `source` as WebKit will take it.
     private let svg: String
     /// It names no colours of ours. Made for no background in particular, so it gets white.
@@ -34,10 +36,12 @@ struct ThemedDrawing: Equatable, Sendable {
         }
         // Half of it could pass for an SVG, without the boxes.
         guard let tags = LayoutTags(source), let svg = tags.svg() else { return nil }
-        self.init(svg: svg, writtenAs: source, title: tags.title, words: tags.words)
+        self.init(svg: svg, writtenAs: source, title: tags.title, words: tags.words, boxes: tags.boxes)
     }
 
-    private init?(svg source: String, writtenAs written: String, title: String? = nil, words: [String]? = nil) {
+    private init?(
+        svg source: String, writtenAs written: String, title: String? = nil, words: [String]? = nil, boxes: [DrawingBox] = []
+    ) {
         // "--" in a comment is an error in XML, and an easy one to make: `<!-- a --> b -->`.
         guard var svg = Self.withoutComments(source), !svg.contains("<!DOCTYPE"), !svg.contains("<!ENTITY"),
               // Left in, a brace that names nothing would reach WebKit.
@@ -60,6 +64,11 @@ struct ThemedDrawing: Equatable, Sendable {
         self.svg = svg
         hasOwnColors = names.isEmpty
         self.box = box
+        self.boxes = boxes.map {
+            var moved = $0
+            moved.frame = $0.frame.offsetBy(dx: -box.minX, dy: -box.minY)
+            return moved
+        }
         self.title = title ?? reader.title
         self.words = (words ?? reader.words).joined(separator: ". ")
     }

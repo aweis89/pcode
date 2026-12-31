@@ -32,6 +32,16 @@ final class DrawingView: NSView, FigureContent {
     private(set) var image: CGImage?
     private(set) var isMissing = false
     private var ink = NSColor.secondaryLabelColor
+    private var accent = NSColor.controlAccentColor
+    /// The box under the pointer, which a click would ask about.
+    var hoveredBox: DrawingBox? {
+        didSet {
+            guard hoveredBox != oldValue else { return }
+            toolTip = hoveredBox.map { "Click to ask about \($0.name)\n\(Self.enlargeTip)" } ?? Self.enlargeTip
+            needsDisplay = true
+        }
+    }
+    private static let enlargeTip = "Double-click to enlarge"
     /// Names the drawing in its colours in `cache`.
     private var key = ""
 
@@ -49,7 +59,9 @@ final class DrawingView: NSView, FigureContent {
         self.drawing = drawing
         colors = ThemedDrawing.colors(theme)
         ink = theme.secondaryForeground
-        toolTip = "Double-click to enlarge"
+        accent = theme.accent
+        if !isSame { hoveredBox = nil }
+        toolTip = toolTip ?? Self.enlargeTip
         let key = drawing.source + colors.sorted { $0.key < $1.key }.map(\.value).joined()
         guard key != self.key else { return }
         self.key = key
@@ -88,17 +100,58 @@ final class DrawingView: NSView, FigureContent {
             return words.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
         }
         guard let drawing, let image, let context = NSGraphicsContext.current?.cgContext else { return }
-        let size = drawing.fitted(bounds.width)
+        let frame = pictureFrame(of: drawing)
         context.saveGState()
         context.interpolationQuality = .high
-        context.translateBy(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height + size.height) / 2).rounded())
+        context.translateBy(x: frame.minX, y: frame.maxY)
         context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: size))
+        context.draw(image, in: CGRect(origin: .zero, size: frame.size))
         context.restoreGState()
+        if let hoveredBox {
+            let mark = NSBezierPath(
+                roundedRect: self.frame(of: hoveredBox, in: drawing).insetBy(dx: -2, dy: -2), xRadius: 9, yRadius: 9)
+            mark.lineWidth = 2
+            accent.withAlphaComponent(0.12).setFill()
+            mark.fill()
+            accent.setStroke()
+            mark.stroke()
+        }
     }
 
+    private func pictureFrame(of drawing: Drawing) -> CGRect {
+        let size = drawing.fitted(bounds.width)
+        return CGRect(
+            x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height + size.height) / 2).rounded() - size.height,
+            width: size.width, height: size.height)
+    }
+
+    private func frame(of box: DrawingBox, in drawing: Drawing) -> CGRect {
+        let picture = pictureFrame(of: drawing), scale = picture.width / drawing.size.width
+        return CGRect(
+            x: picture.minX + box.frame.minX * scale, y: picture.minY + box.frame.minY * scale,
+            width: box.frame.width * scale, height: box.frame.height * scale)
+    }
+
+    // MARK: Asking about a box
+
+    /// None before they can be seen, or where no composer takes a question.
+    var boxes: [DrawingBox] { ask == nil || image == nil ? [] : drawing?.boxes ?? [] }
+
+    func frame(of box: DrawingBox) -> CGRect? { drawing.map { frame(of: box, in: $0) } }
+
+    func box(at point: CGPoint) -> DrawingBox? {
+        boxes.first { frame(of: $0)?.contains(point) == true }
+    }
+
+    func quote(_ box: DrawingBox, turnPrompt: String) -> ComposerQuote? {
+        guard let drawing else { return nil }
+        return ComposerQuote(text: box.quote(title: drawing.title, among: drawing.boxes), origin: .reply, turnPrompt: turnPrompt)
+    }
+
+    /// The transcript handles a single click (`TranscriptDocumentView.drawingBox(at:)`).
     override func mouseDown(with event: NSEvent) {
         guard event.clickCount == 2 else { return super.mouseDown(with: event) }
+        (enclosingScrollView?.documentView as? TranscriptDocumentView)?.questionClick?.cancel()
         openLarge()
     }
 
