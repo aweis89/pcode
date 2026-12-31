@@ -166,8 +166,8 @@ _FORMAT_INSTRUCTIONS = (
     "For values best found by trying them (spacing, density, motion), give the page sliders or "
     "switches and define `window.pcodeState = () => ({radius: 12})`: the reader can send that "
     "back. Its colors can follow the app's: `var(--pcode-text, #222)`, `--pcode-background`, and "
-    "`--pcode-` with any SVG color name above. Offer 2 or 3 designs as pages in one `compare` block. Mockups follow the "
-    "project's `DESIGN.md`, if it has one. "
+    "`--pcode-` with any SVG color name above. Offer 2 or 3 designs as pages in one `compare` "
+    "block. Mockups follow the project's `DESIGN.md`, if it has one. "
     "Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
