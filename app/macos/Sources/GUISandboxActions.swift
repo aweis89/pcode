@@ -85,6 +85,12 @@ enum GUIGuards {
         named.isFocused || focused.map { $0.takesText && !isElsewhere($0, named: named) } == true
     }
 
+    /// Whether pressing `element` selected it beside `old`, instead of in its place.
+    static func added(_ element: AXElement, to old: AXElement, in selected: [AXElement]) -> Bool {
+        let has = { (one: AXElement) in selected.contains { CFEqual($0.element, one.element) } }
+        return has(element) && has(old)
+    }
+
     /// Whether a field that reads `value` holds the `typed` text. Fields tidy up what is typed:
     /// curly quotes, a capital, a dash.
     static func holds(_ value: String, typed: String) -> Bool {
@@ -316,6 +322,29 @@ struct GUIActionTarget {
         return ["ok": true, "message": "Right-clicked \(what), but no menu window opened. Look with gui_screenshot, since the app may draw its own. If gui_tree lists actions for the element, use gui_click with its ref and action."]
     }
 
+    /// Press an element as a click would, and leave only it selected. In a Catalyst list where
+    /// several rows can be selected (Messages' conversations) a press adds the row to those that
+    /// are, so nothing opens, and a Delete would take them all.
+    /// Returns what else to tell the agent, or nil when the press failed.
+    private func press(_ element: AXElement) async -> String? {
+        let list = element.isCatalyst ? element.parent : nil
+        let before = list?.selectedChildren ?? []
+        guard element.perform(kAXPressAction as String) else { return nil }
+        // More than one is somebody selecting several.
+        guard let list, before.count == 1, let old = before.first, !CFEqual(old.element, element.element) else { return "" }
+        for _ in 0..<6 {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard isOurs(element.pid) else { return " Then the user began to use the app. Look again before you act." }
+            let now = list.selectedChildren
+            if now.count == 1, CFEqual(now[0].element, element.element) { return "" }
+            guard GUIGuards.added(element, to: old, in: now) else { continue }
+            return old.perform(kAXPressAction as String)
+                ? " That selected it beside the row that was selected, so that one was deselected."
+                : " It is now selected beside the row that was: check before you act on the selection."
+        }
+        return " Check with gui_screenshot that it did what you meant: the selection beside it didn't change as expected."
+    }
+
     func click(_ params: [String: Any]) async -> [String: Any] {
         let button = GUIInput.Button(rawValue: (params["button"] as? String) ?? "left") ?? .left
         let clicks = max(1, min((params["clicks"] as? NSNumber)?.intValue ?? 1, 3))
@@ -337,10 +366,10 @@ struct GUIActionTarget {
             // even when the app isn't frontmost.
             let frame = node.frame  // Pressing it can make it go away.
             if button == .left, clicks == 1, let element = node as? AXElement,
-               element.actions.contains(kAXPressAction as String), element.perform(kAXPressAction as String) {
+               element.actions.contains(kAXPressAction as String), let also = await press(element) {
                 if !frame.isNull { mark(CGPoint(x: frame.midX, y: frame.midY)) { .click($0) } }
                 session.lastPID = node.pid
-                return ["ok": true, "message": "Pressed \(ref)."]
+                return ["ok": true, "message": "Pressed \(ref).\(also)"]
             }
             if !posts, button != .right {
                 guard button == .left, clicks == 1, node.takesText, (node as? AXElement)?.focus() == true else {
@@ -376,19 +405,37 @@ struct GUIActionTarget {
         if button == .right, clicks == 1 {
             return await openMenu(at: point, pid: pid, of: nil, what: "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))")
         }
-        var did = "Clicked"
+        var did = "Clicked", also = ""
         if posts {
-            GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
+            // In the background a Catalyst app ignores a posted click, so press what is there.
+            // Text that has the keyboard is left to the click, which places the caret.
+            let isCatalyst = AXElement.application(pid).isCatalyst
+            if isCatalyst, button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid), !(control.takesText && control.isFocused),
+               let pressed = await press(control) {
+                did = "Pressed the control at"
+                also = pressed
+            } else {
+                guard isOurs(pid) else { return Self.usersNow }
+                GUIInput.click(at: point, pid: pid, button: button, clicks: clicks)
+                if isCatalyst { also = " This app may ignore a click there while in the background: check with gui_screenshot." }
+            }
         } else {
-            guard button == .left, clicks == 1, let pressed = AXElement.press(at: point, pid: pid) else {
+            guard button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid) else {
                 return GUISandbox.inputFailure()
             }
-            did = pressed
+            if control.takesText, !control.isCatalyst {
+                guard control.pressOrFocus() else { return GUISandbox.inputFailure() }
+                did = "Focused the field at"
+            } else {
+                guard let pressed = await press(control) else { return GUISandbox.inputFailure() }
+                did = "Pressed the control at"
+                also = pressed
+            }
         }
         mark(point) { .click($0) }
         session.lastPID = pid
         let what = params["ref"] as? String ?? "(\(params["x"] ?? "?"), \(params["y"] ?? "?"))"
-        return ["ok": true, "message": "\(did) \(what)\(clicks > 1 ? " \(clicks)x" : "")."]
+        return ["ok": true, "message": "\(did) \(what)\(clicks > 1 ? " \(clicks)x" : "").\(also)"]
     }
 
     private func type(_ text: String, into ref: AXElement?, submit: Bool, hub: DeviceHubWindow) async -> [String: Any] {

@@ -398,22 +398,6 @@ final class AXElement: GUIAXNode {
         return selectAllText() && set(kAXSelectedTextAttribute, to: text) || set(kAXValueAttribute, to: text)
     }
 
-    /// Click what is at a global point of `pid`'s windows without a mouse event: press the
-    /// control there, or focus the field. What it did, or nil when there is neither.
-    static func press(at point: CGPoint, pid: pid_t) -> String? {
-        // The hit is often a control's own text or icon.
-        var current = hit(at: point, pid: pid)
-        for _ in 0..<5 {
-            guard let element = current, !["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication"].contains(element.role) else { return nil }
-            if element.takesText { return element.focus() ? "Focused the field at" : nil }
-            if element.actions.contains(kAXPressAction as String) {
-                return element.perform(kAXPressAction as String) ? "Pressed the control at" : nil
-            }
-            current = element.parent
-        }
-        return nil
-    }
-
     /// What is at a global point of `pid`'s windows.
     static func hit(at point: CGPoint, pid: pid_t) -> AXElement? {
         var hit: AXUIElement?
@@ -421,6 +405,30 @@ final class AXElement: GUIAXNode {
         AXUIElementSetMessagingTimeout(app, 0.25)
         guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
         return AXElement(hit, pid: pid)
+    }
+
+    /// The field or pressable control at a point: the hit is often its text or icon.
+    static func control(at point: CGPoint, pid: pid_t) -> AXElement? {
+        var current = hit(at: point, pid: pid)
+        for _ in 0..<5 {
+            guard let element = current, !["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication"].contains(element.role) else { return nil }
+            if element.takesText || element.actions.contains(kAXPressAction as String) { return element }
+            current = element.parent
+        }
+        return nil
+    }
+
+    /// Press this, or give it the keyboard if that is what a click on it is for.
+    func pressOrFocus() -> Bool {
+        takesText && !isCatalyst ? focus() : perform(kAXPressAction as String)
+    }
+
+    var selectedChildren: [AXElement] { elements(kAXSelectedChildrenAttribute) }
+
+    /// Whether this is an iPad app built for the Mac, which takes synthetic input differently.
+    var isCatalyst: Bool {
+        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+        return Bundle(url: url)?.object(forInfoDictionaryKey: "UIDeviceFamily") != nil
     }
 
     var isInWebPage: Bool {
