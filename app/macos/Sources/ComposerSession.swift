@@ -1921,6 +1921,10 @@ final class ComposerSession: ObservableObject {
         HostRequests.runTerminalCommand("/show-thinking", session: self, client: client)
     }
 
+    func setThinking(_ display: ThinkingDisplay) {
+        HostRequests.runTerminalCommand("/show-thinking \(display.rawValue)", session: self, client: client)
+    }
+
     /// Ordinary effort levels shared with saved preferences and `/btw` targets.
     static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
     /// Ordered levels stepped by `adjustEffort` (mirrors `controller.adjust_effort`:

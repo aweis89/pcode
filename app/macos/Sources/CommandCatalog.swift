@@ -434,8 +434,8 @@ struct CommandCatalog: Equatable, Sendable {
             freeArguments: true, group: "Session", handling: .native),
         SlashCommand("/restart", "Restart the host on current pcode, continuing any turn", group: "Session", handling: .native),
         SlashCommand(
-            "/show-thinking", "Show the model's thinking: on / off; bare toggles",
-            arguments: ["on", "off"], group: "Display", handling: .native),
+            "/show-thinking", "Show thinking: on / auto-collapse / off; bare toggles",
+            arguments: ["on", "auto", "off"], group: "Display", handling: .native),
         SlashCommand(
             "/group-tools", "Fold tool-call runs into one row: on / off; bare toggles",
             arguments: ["on", "off"], group: "Display", handling: .native),

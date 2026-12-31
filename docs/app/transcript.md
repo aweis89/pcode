@@ -66,7 +66,17 @@ Once a turn finishes, everything between your prompt and the answer folds into o
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
-Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with `⌃⌘T`, the eye in the title bar, the switch in the [**ⓘ** card](sessions.md) (which also has the pin that keeps the eye there), or `/show-thinking` (in Peek, there is a button above the composer); hidden thoughts stay recorded and appear immediately when turned back on.
+The model's reasoning sits in a soft box under a label such as `Thought 6s`, so you can tell it from the answer at a glance. It is open while the model thinks. Once the model moves on, it folds to a two-line preview, so a long turn stays easy to scan; click it to read the rest, and click its label to fold it again. A thought you have selected text in, or scrolled back to read, stays open.
+
+Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or `/show-thinking`:
+
+| Choice | Command | What you see |
+|---|---|---|
+| **Show** | `/show-thinking on` | Every thought in full |
+| **Auto-collapse** (default) | `/show-thinking auto` | Finished thoughts as two-line previews |
+| **Hide** | `/show-thinking off` | No thoughts |
+
+`⌃⌘T` and the eye in the title bar hide thinking and bring it back (in Peek, there is a button above the composer). Hidden thoughts stay recorded and appear immediately when turned back on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.
 
 While sub-agents run, they are listed at the end of the transcript, under the latest text, so you can always see what each one is doing without scrolling back to where it started. A question from one shows in orange on its line. Scroll up and a one-line summary stays at the bottom edge, with **Latest** to take you back.
 
@@ -241,4 +251,4 @@ You can also click **Start fresh** on **Conversation start** to begin an empty c
 
 ## Relationship to the terminal transcript
 
-Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both. Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because diffs and commands stay folded inline until you open them, and full details appear in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.
+Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both (`/show-thinking auto` is the app's own; the terminal shows those thoughts in full). Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because diffs and commands stay folded inline until you open them, and full details appear in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.

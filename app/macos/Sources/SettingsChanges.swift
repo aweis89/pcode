@@ -283,6 +283,8 @@ enum SettingsChanges {
             prefs.foldSummaryFade = base.foldSummaryFade
         case "transcript.demoteNotes":
             prefs.demoteNotes = base.demoteNotes
+        case "transcript.foldThoughts":
+            prefs.foldThoughts = base.foldThoughts
         case "transcript.foldFinishedWork":
             prefs.foldFinishedWork = base.foldFinishedWork
         case "transcript.foldSections":
@@ -631,6 +633,7 @@ enum SettingsChanges {
         list.add("transcript.groupTools", now.groupTools, default: base.groupTools)
         list.add("transcript.foldSummaryFade", now.foldSummaryFade, default: base.foldSummaryFade)
         list.add("transcript.demoteNotes", now.demoteNotes, default: base.demoteNotes)
+        list.add("transcript.foldThoughts", now.foldThoughts, default: base.foldThoughts)
         list.add("transcript.foldFinishedWork", now.foldFinishedWork, default: base.foldFinishedWork)
         list.add("transcript.foldSections", now.foldSections, default: base.foldSections)
         for category in AutoExpand.allCases {

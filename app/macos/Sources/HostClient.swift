@@ -1544,6 +1544,7 @@ final class TranscriptEventReducer {
         let activeThinkingID: String?
         let activeThinkingText: String
         let activeThinkingStartedAt: Date?
+        let activeThinkingBase: ThinkingPayload?
         let activeShellModeCallID: String?
         let toolCallsByID: [String: PeekToolCall]
         let diffsByCallID: [String: DiffPayload]
@@ -1598,6 +1599,8 @@ final class TranscriptEventReducer {
     private var activeThinkingText: String = ""
     /// Wall-clock start of the live thinking block (nil while replaying history).
     private var activeThinkingStartedAt: Date?
+    /// The thought just above, when the live block carries on in its row.
+    private var activeThinkingBase: ThinkingPayload?
     private var activeShellModeCallID: String?
     private var toolCallsByID: [String: PeekToolCall] = [:]
     // Count the same live calls as the transcript. A worker status can arrive
@@ -1659,6 +1662,7 @@ final class TranscriptEventReducer {
             activeThinkingID: activeThinkingID,
             activeThinkingText: activeThinkingText,
             activeThinkingStartedAt: activeThinkingStartedAt,
+            activeThinkingBase: activeThinkingBase,
             activeShellModeCallID: activeShellModeCallID,
             toolCallsByID: toolCallsByID,
             diffsByCallID: diffsByCallID,
@@ -1691,6 +1695,7 @@ final class TranscriptEventReducer {
         activeThinkingID = state.activeThinkingID
         activeThinkingText = state.activeThinkingText
         activeThinkingStartedAt = state.activeThinkingStartedAt
+        activeThinkingBase = state.activeThinkingBase
         activeShellModeCallID = state.activeShellModeCallID
         toolCallsByID = state.toolCallsByID
         liveDelegates.removeAll()
@@ -1782,6 +1787,7 @@ final class TranscriptEventReducer {
         activeThinkingID = nil
         activeThinkingText = ""
         activeThinkingStartedAt = nil
+        activeThinkingBase = nil
         activeShellModeCallID = nil
         toolCallsByID.removeAll()
         liveDelegates.removeAll()
@@ -1948,8 +1954,7 @@ final class TranscriptEventReducer {
         case .thinkingDelta(let delta):
             guard !delta.isEmpty else { return }
             if activeThinkingID == nil {
-                thinkingCounter += 1
-                activeThinkingID = "host-thinking-\(thinkingCounter)"
+                activeThinkingID = beginThinking(delta, in: doc)
                 activeThinkingText = ""
                 // Only a block streaming in front of the user: a connect's catch-up replay
                 // is live but instant, so timing it would always say "1s".
@@ -1959,7 +1964,9 @@ final class TranscriptEventReducer {
             activeThinkingText.append(delta)
             upsertThinking(
                 id: id,
-                ThinkingPayload(text: activeThinkingText, isStreaming: true),
+                ThinkingPayload(
+                    text: activeThinkingText, isStreaming: true,
+                    elapsedSeconds: activeThinkingStartedAt.map { Date().timeIntervalSince($0) }),
                 in: doc,
                 reveal: reveal)
 
@@ -1968,8 +1975,8 @@ final class TranscriptEventReducer {
             if let existing = activeThinkingID {
                 id = existing
             } else {
-                thinkingCounter += 1
-                id = "host-thinking-\(thinkingCounter)"
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                id = beginThinking(text, in: doc)
             }
             let measured = elapsedSeconds ?? activeThinkingStartedAt.map { Date().timeIntervalSince($0) }
             activeThinkingID = nil
@@ -2855,12 +2862,21 @@ final class TranscriptEventReducer {
         }
     }
 
+    /// The row for a block of thinking starting with `text`: a new one, or the thought it carries on.
+    private func beginThinking(_ text: String, in doc: any TranscriptTarget) -> String {
+        activeThinkingBase = nil
+        if !streamedTextInCurrentMessage, let last = doc.rawItems.last {
+            activeThinkingBase = last.thoughtContinued(by: text)
+            if activeThinkingBase != nil { return last.id }
+        }
+        thinkingCounter += 1
+        return "host-thinking-\(thinkingCounter)"
+    }
+
     private func upsertThinking(
-        id: String,
-        _ thinking: ThinkingPayload,
-        in doc: any TranscriptTarget,
-        reveal: Bool
+        id: String, _ block: ThinkingPayload, in doc: any TranscriptTarget, reveal: Bool
     ) {
+        let thinking = activeThinkingBase?.continued(by: block) ?? block
         let item = TranscriptItem(
             id: id,
             payload: .thinking(thinking),

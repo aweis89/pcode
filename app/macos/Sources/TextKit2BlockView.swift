@@ -1012,3 +1012,34 @@ final class TextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return NSTextRange(location: start, end: end)
     }
 }
+
+extension TextKit2BlockView {
+    /// Fade out the end of `lastLine`, the last one showing of a clamped text, in place of an ellipsis.
+    func fadeEnd(ofLine lastLine: CGRect) {
+        guard let textLayer = layer else { return }
+        let fadeEnd = min(bounds.width, lastLine.maxX)
+        let fadeW = min(56, max(0, lastLine.width * 0.5))
+        let fadeStart = max(0, fadeEnd - fadeW)
+        let mask = CALayer()
+        mask.frame = bounds
+        let solidAbove = CALayer()
+        solidAbove.backgroundColor = NSColor.black.cgColor
+        solidAbove.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, lastLine.minY))
+        let solidLine = CALayer()
+        solidLine.backgroundColor = NSColor.black.cgColor
+        solidLine.frame = CGRect(x: 0, y: lastLine.minY, width: fadeStart, height: bounds.height - lastLine.minY)
+        let fade = CAGradientLayer()
+        fade.colors = [NSColor.black.cgColor, NSColor.black.withAlphaComponent(0).cgColor]
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        fade.frame = CGRect(x: fadeStart, y: lastLine.minY, width: fadeEnd - fadeStart, height: bounds.height - lastLine.minY)
+        mask.addSublayer(solidAbove)
+        mask.addSublayer(solidLine)
+        mask.addSublayer(fade)
+        mask.isGeometryFlipped = textLayer.isGeometryFlipped
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        textLayer.mask = mask
+        CATransaction.commit()
+    }
+}

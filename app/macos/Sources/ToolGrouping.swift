@@ -2,84 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-/// pcode's `show_thinking` preference as Pcode.app's transcript reads it: `off` hides
-/// thinking rows, and any other mode (`scrollback`, or the terminal-only `activity-panel`)
-/// shows them. A live session's host reports its own mode; this covers everything else.
-enum ThinkingVisibility {
-    private static let lock = NSLock()
-    /// Last known visibility per running `hostID` (fallback for hosts started before
-    /// `HostEntry.show_thinking` existed, so switching back never flashes).
-    private static var rememberedByHostID: [String: Bool] = [:]
-
-    static func isShown(mode: String) -> Bool { mode != "off" }
-
-    static func isShown(optionalMode: String?) -> Bool? {
-        guard let mode = optionalMode, !mode.isEmpty else { return nil }
-        return isShown(mode: mode)
-    }
-
-    static func remember(_ shown: Bool, forHostID hostID: String?) {
-        guard let hostID, !hostID.isEmpty else { return }
-        lock.lock()
-        rememberedByHostID[hostID] = shown
-        lock.unlock()
-    }
-
-    static func rememberedVisibility(forHostID hostID: String?) -> Bool? {
-        guard let hostID, !hostID.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        return rememberedByHostID[hostID]
-    }
-
-    /// Pick the initial visibility before drawing a session's disk journal:
-    /// 1. The running host's `HostEntry.show_thinking` (authoritative on-disk state).
-    /// 2. Live RPC `thinkingMode` from an attached composer session (covers older hosts).
-    /// 3. Remembered visibility for this `hostID` from a prior welcome/toggle (older hosts).
-    /// 4. Global `preferences.json` default (stopped/new sessions, which boot with it).
-    static func resolveInitialVisibility(
-        hostEntryMode: String?,
-        composerMode: String?,
-        rememberedHostVisibility: Bool?,
-        defaultVisibility: () -> Bool = loadDefaultFromPreferences
-    ) -> Bool {
-        if let shown = isShown(optionalMode: hostEntryMode) { return shown }
-        if let shown = isShown(optionalMode: composerMode) { return shown }
-        if let rememberedHostVisibility { return rememberedHostVisibility }
-        return defaultVisibility()
-    }
-
-    static func initialVisibility(
-        sessionID: String?,
-        hostID: String?,
-        composerMode: String? = nil,
-        in directory: URL = SessionInfo.hostRoot,
-        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && HostProcess.isPCodeOrHost($0) },
-        defaultVisibility: () -> Bool = loadDefaultFromPreferences
-    ) -> Bool {
-        let target = SessionInfo.liveHostTarget(
-            forSessionID: sessionID,
-            hostID: hostID,
-            in: directory,
-            isAlive: isAlive)
-        let resolvedHostID = target?.hostID ?? hostID
-        return resolveInitialVisibility(
-            hostEntryMode: target?.showThinking,
-            composerMode: composerMode,
-            rememberedHostVisibility: rememberedVisibility(forHostID: resolvedHostID),
-            defaultVisibility: defaultVisibility)
-    }
-
-    static func loadDefaultFromPreferences() -> Bool {
-        let url = Preferences.url()
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let mode = json["show_thinking"] as? String
-        else { return true }
-        return isShown(mode: mode)
-    }
-}
-
 enum AutoExpand: String, CaseIterable, Sendable {
     case edits, search, reads, shells
 
@@ -147,6 +69,7 @@ final class TranscriptPreferences: ObservableObject {
         static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldFinishedWork = "PCodeTranscriptFoldFinishedWork"
         static let foldSections = "PCodeTranscriptFoldSections"
+        static let foldThoughts = "PCodeTranscriptFoldThoughts"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -205,6 +128,14 @@ final class TranscriptPreferences: ObservableObject {
     /// there before a transcript exists to ask).
     static func storedDemoteNotes(_ defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: Keys.dimNotes)
+    }
+
+    /// When `true` (default), a thought shrinks to two lines once the model moves on.
+    @Published var foldThoughts: Bool {
+        didSet {
+            guard foldThoughts != oldValue else { return }
+            defaults.set(foldThoughts, forKey: Keys.foldThoughts)
+        }
     }
 
     /// When `true` (default off), a group's summary cross-fades to its new text as a tool
@@ -292,6 +223,7 @@ final class TranscriptPreferences: ObservableObject {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
         self.foldFinishedWork = defaults.object(forKey: Keys.foldFinishedWork) as? Bool ?? true
+        self.foldThoughts = defaults.object(forKey: Keys.foldThoughts) as? Bool ?? true
         self.foldSections = defaults.object(forKey: Keys.foldSections) as? Bool ?? true
         // Only when there: removing nothing still posts a change, and `SettingsChanges` reads on each one.
         if defaults.object(forKey: Keys.legacyDemoteNotes) != nil { defaults.removeObject(forKey: Keys.legacyDemoteNotes) }

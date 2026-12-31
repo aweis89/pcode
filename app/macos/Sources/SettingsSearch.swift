@@ -203,6 +203,8 @@ enum SettingsSearch {
                       in: "Layout", ["animation", "fade"]),
                 Entry(.transcript, "transcript.demoteNotes", "Dim progress notes", in: "Layout",
                       ["notes", "commentary", "fold", "quiet", "activity", "results"]),
+                Entry(.transcript, "transcript.foldThoughts", "Collapse finished thoughts", in: "Layout",
+                      ["thinking", "reasoning", "fold", "auto-collapse", "show-thinking", "quiet"]),
                 Entry(.transcript, "transcript.foldFinishedWork", "Fold finished work", in: "Layout",
                       ["collapse", "worked for", "turn", "tool calls", "notes", "quiet"]),
                 Entry(.transcript, "transcript.foldSections", "Fold earlier steps while working", in: "Layout",
