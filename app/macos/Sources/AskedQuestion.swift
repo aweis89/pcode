@@ -197,7 +197,7 @@ final class QuestionDraft: ObservableObject {
 
     /// What the agent reads and what the transcript styles: each question with its header,
     /// picked option(s), typed prose, or skipped note.
-    private var entries: [AnsweredQuestion] {
+    var entries: [AnsweredQuestion] {
         zip(questions, answers).map { question, answer in
             let picks = answer.picked.sorted().map { question.options[$0].label }
             return AnsweredQuestion(
@@ -350,30 +350,17 @@ struct QuestionForm<FooterLeading: View>: View {
                         .accessibilityAddTraits(.isHeader)
                     if draft.multiSelect || draft.showsModeSwitch { mode }
                 }
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
-                            if index > 0 {
-                                Rectangle().fill(hairline).frame(height: 1)
-                            }
-                            QuestionOptionRow(
-                                number: index + 1, option: option, multiSelect: draft.multiSelect,
-                                picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
-                                sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
-                            ) {
-                                if !Self.isSecondClick { draft.pick(index) }
-                            }
-                            .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+                Group {
+                    if maxAnswersHeight.isInfinite {
+                        options
+                    } else {
+                        ScrollView {
+                            options.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                         }
-                        if !draft.current.options.isEmpty {
-                            Rectangle().fill(hairline).frame(height: 1)
-                        }
-                        ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: min(answersHeight, maxAnswersHeight))
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(answersHeight, maxAnswersHeight))
                 .background(
                     Color.primary.opacity(colorScheme == .dark ? 0.035 : 0.025),
                     in: groupShape
@@ -394,6 +381,28 @@ struct QuestionForm<FooterLeading: View>: View {
         .allowsHitTesting(!draft.isBusy)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.step)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.phase)
+    }
+
+    private var options: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
+                if index > 0 {
+                    Rectangle().fill(hairline).frame(height: 1)
+                }
+                QuestionOptionRow(
+                    number: index + 1, option: option, multiSelect: draft.multiSelect,
+                    picked: draft.answer.picked.contains(index), highlighted: draft.highlighted == index,
+                    sent: draft.phase == .sent, keyLive: keysLive && !draft.isBusy
+                ) {
+                    if !Self.isSecondClick { draft.pick(index) }
+                }
+                .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.4 : 1)
+            }
+            if !draft.current.options.isEmpty {
+                Rectangle().fill(hairline).frame(height: 1)
+            }
+            ownAnswer.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+        }
     }
 
     /// The second half of a double-click, which would land on the next question. Only a mouse
@@ -485,6 +494,13 @@ struct QuestionForm<FooterLeading: View>: View {
         HStack(spacing: 8) {
             if draft.phase == .sending { ProgressView().controlSize(.small) }
             if !draft.isBusy {
+                if draft.unsentCount > 0, draft.remainingCount > 0, draft.phase != .failed {
+                    Button(draft.unsentCount == 1 ? "Send 1 answer now" : "Send \(draft.unsentCount) answers now") {
+                        if !Self.isSecondClick { draft.sendPartial() }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.system(size: 12, weight: .medium))
+                    .help("Send these answers and leave the other questions open")
+                }
                 let press = { if !Self.isSecondClick { draft.pressButton() } }
                 if draft.canSkip {
                     // Quiet: a way out, not one more answer.

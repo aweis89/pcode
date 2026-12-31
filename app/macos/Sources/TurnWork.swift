@@ -158,6 +158,7 @@ extension ToolGrouper.Projection {
     /// past them), and messages the user sent.
     static func staysOutOfFolds(_ item: TranscriptItem) -> Bool {
         switch item.payload {
+        case .tool: return !item.inlineQuestions.isEmpty
         case .prompt: return !Narration.isRoutineEvent(item)
         case .note(_, .warning), .note(_, .error), .note(_, .resolvedError), .status, .continuation, .fork: return true
         default: return false

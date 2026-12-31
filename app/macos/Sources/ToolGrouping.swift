@@ -739,7 +739,7 @@ enum ToolGrouper {
     static func isGroupable(_ item: TranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, _):
-            return !isDelegateTool(call.name) && !call.isBackgroundJob
+            return call.questions.isEmpty && !isDelegateTool(call.name) && !call.isBackgroundJob
         case .diff:
             return true
         default:
@@ -1907,6 +1907,8 @@ extension ToolGrouper {
             guard !group.isNestedGroup else { return nil }
             // Its line stays where it is, whether its agents are running or done.
             role = group.isAgentReceipt ? .live(listed: true) : .step
+        case .tool(let call, _) where !call.questions.isEmpty:
+            return nil
         case .tool(let call, _) where call.isDelegate:
             role = call.isRunning || (call.nestedSummary?.runningCount ?? 0) > 0 ? .live(listed: true) : .agent
         case .tool(let call, _) where call.isBackgroundJob:

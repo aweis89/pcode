@@ -217,7 +217,7 @@ struct SessionQuestionButton: View {
         if let event = attentionStore.question(for: pane.sessionID) {
             let watcher = attentionStore.notificationWatcher
             FoldedQuestionButton(
-                event: event, draft: watcher.draft(for: event), watcher: watcher, scale: scale,
+                event: event, draft: watcher.draft(for: event), watcher: watcher, navigation: pane.questions, scale: scale,
                 dismiss: { attentionStore.dismiss(event.sessionID) })
                 .id(event.id)
         }
@@ -228,17 +228,38 @@ private struct FoldedQuestionButton: View {
     let event: SessionAttention
     @ObservedObject var draft: QuestionDraft
     let watcher: NotificationWatcher
+    @ObservedObject var navigation: InlineQuestions
     let scale: CGFloat
     let dismiss: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
+    @State private var fallback = false
+
+    private func openFallback() {
+        if navigation.document == nil { draft.open() } else { fallback = true }
+    }
 
     private var question: String { event.asks.first?.question ?? event.message }
 
     var body: some View {
-        if draft.folded {
+        if let location = navigation.location, location != .visible {
+            let count = draft.remainingCount
+            let label = count == 0 ? "Ready to send" : count == 1 ? "1 question" : "\(count) questions"
+            let pending = draft.unsentCount > 0 ? " · \(draft.unsentCount) unsent" : ""
+            let open = { draft.open(); navigation.reveal() }
+            Button(action: open) {
+                Label(label + pending, systemImage: location == .above ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 12 * scale, weight: .semibold))
+                    .foregroundStyle(Color.accentColor).lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain).help(question)
+            .contextMenu { Button("Dismiss Without Answering", action: dismiss) }
+            .claimsQuestionShortcut(for: event, watcher: watcher, toggle: open)
+        } else if navigation.location == nil && (draft.folded || navigation.document != nil) {
             let side = ComposerToolbarLayout.buttonSide * scale
-            Button { draft.open() } label: {
+            Button(action: openFallback) {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 12 * scale, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
@@ -257,10 +278,15 @@ private struct FoldedQuestionButton: View {
             .accessibilityLabel("Open the question")
             .accessibilityValue(question)
             .contextMenu {
-                Button("Open Question") { draft.open() }
+                Button("Open Question", action: openFallback)
                 Button("Dismiss Without Answering", action: dismiss)
             }
-            .claimsQuestionShortcut(for: event, watcher: watcher) { draft.open() }
+            // Older histories can lack the original tool arguments. Keep the
+            // question reachable without pinning the form above the editor.
+            .popover(isPresented: $fallback) {
+                QuestionForm(draft: draft).padding().frame(width: 390)
+            }
+            .claimsQuestionShortcut(for: event, watcher: watcher, toggle: openFallback)
         }
     }
 }
@@ -278,6 +304,7 @@ struct SessionQuestionCard: View {
     var keepsEditor = false
     @ObservedObject var draft: QuestionDraft
     @ObservedObject var watcher: NotificationWatcher
+    var navigation: InlineQuestions?
     @ObservedObject private var hotkeys = GlobalHotkeys.shared
     @ObservedObject private var shortcuts = QuestionShortcut.shared
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
@@ -304,7 +331,11 @@ struct SessionQuestionCard: View {
                     .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.13))
                     .frame(height: 1)
                     .padding(.bottom, 12)
-                details.padding(.bottom, 12)
+                if navigation != nil && draft.questions.count > 1 {
+                    steps
+                } else {
+                    details.padding(.bottom, 12)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -313,7 +344,7 @@ struct SessionQuestionCard: View {
             cardShape
                 .fill(surfaceColors.background)
                 .overlay(cardShape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.045)))
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 12, x: 0, y: 3))
+                .shadow(color: .black.opacity(navigation != nil ? 0 : (colorScheme == .dark ? 0.28 : 0.08)), radius: 12, x: 0, y: 3))
         .overlay(
             cardShape
                 .strokeBorder(
@@ -358,6 +389,9 @@ struct SessionQuestionCard: View {
             whenNothingHasTheKeyboard(in: window, requireComposerWindow: true) { composer.focus() }
         }
         .onChange(of: draft.step) {
+            if let navigation {
+                DispatchQueue.main.async { navigation.reveal() }
+            }
             // The field that was typed in went with its question.
             typing = false
             let window = keys.view?.window ?? keys.lastWindow ?? composer.textView?.window
@@ -372,7 +406,7 @@ struct SessionQuestionCard: View {
                     HStack(spacing: 8) {
                         QuestionSummary(event: event)
                         Spacer(minLength: 4)
-                        QuestionFoldMark(open: false, shortcut: shortcut, foldsDown: true)
+                        QuestionFoldMark(open: false, shortcut: shortcut, foldsDown: navigation == nil)
                     }
                     .frame(minHeight: 40)
                     .contentShape(Rectangle())
@@ -386,7 +420,10 @@ struct SessionQuestionCard: View {
                         .fill(Color.accentColor)
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
-                    if draft.questions.count > 1 {
+                    if draft.questions.count > 1, navigation != nil {
+                        Text("\(draft.questions.count) questions").foregroundStyle(Color.accentColor)
+                        Text(status).foregroundStyle(.secondary).lineLimit(1)
+                    } else if draft.questions.count > 1 {
                         QuestionStepTabs(draft: draft)
                     } else {
                         let topic = draft.current.header.isEmpty ? "Question" : draft.current.header
@@ -395,25 +432,63 @@ struct SessionQuestionCard: View {
                             .foregroundStyle(Color.accentColor)
                     }
                 }
+                .font(.system(size: 12, weight: .medium))
                 .padding(.vertical, 6)
                 .layoutPriority(1)
                 Spacer(minLength: 4)
                 Button { fold() } label: {
-                    QuestionFoldMark(open: true, shortcut: shortcut, foldsDown: true)
+                    QuestionFoldMark(open: true, shortcut: shortcut, foldsDown: navigation == nil)
                         .frame(minHeight: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Put the question away in the editor")
+                .help("Collapse question")
                 .accessibilityLabel("Fold question")
-                .accessibilityHint("Puts the question away and shows the editor")
+                .contextMenu { Button("Dismiss Without Answering") { navigation?.dismiss() }.disabled(navigation == nil) }
             }
         }
     }
 
+    private var status: String {
+        var parts = ["\(draft.remainingCount) remaining"]
+        if !draft.sentIndices.isEmpty { parts.append("\(draft.sentIndices.count) sent") }
+        if draft.unsentCount > 0 { parts.append("\(draft.unsentCount) unsent") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(draft.questions.indices, id: \.self) { index in
+                let sent = draft.sentIndices.contains(index)
+                let answer = draft.entries[index]
+                let current = draft.step == index
+                if index > 0 { Divider() }
+                Button { draft.show(index) } label: {
+                    HStack(spacing: 8) {
+                        if draft.answers[index].isEmpty {
+                            Text("\(index + 1)").monospacedDigit()
+                        } else {
+                            Image(systemName: answer.skipped ? "minus" : "checkmark")
+                        }
+                        Text(answer.header.isEmpty ? (current ? "Question" : answer.question) : answer.header)
+                        if !current && !draft.answers[index].isEmpty {
+                            Text(answer.plainAnswer).foregroundStyle(.primary)
+                        }
+                        Spacer(minLength: 0)
+                        if sent { Text("Sent") } else if !current { Image(systemName: "chevron.right") }
+                    }.lineLimit(1).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(sent || draft.isBusy)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(current ? Color.accentColor : .secondary)
+                if current { details }
+            }
+        }.padding(.bottom, 12)
+    }
+
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let context = event.questionContext {
+            if navigation == nil, let context = event.questionContext {
                 Text(verbatim: context)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -423,8 +498,15 @@ struct SessionQuestionCard: View {
                 keysLive: held, typeRequests: keys.typeRequests,
                 typingChanged: { typing = $0 }, submitted: keys.focus
             ) {
-                QuestionKeyHints(
-                    draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
+                if navigation != nil {
+                    HStack {
+                        Image(systemName: "keyboard").help("1–9 Pick · ↑↓ Move · ←→ Step · Tab Type · Esc Fold · S Skip")
+                        if draft.questions.count > 1 { Text("Sends when complete") }
+                    }.font(.system(size: 12)).foregroundStyle(.secondary)
+                } else {
+                    QuestionKeyHints(
+                        draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")
+                }
             }
         }
         .onExitCommand(perform: fold)
@@ -436,6 +518,7 @@ struct SessionQuestionCard: View {
     }
 
     private func open() {
+        navigation?.reveal()
         if draft.folded { draft.open() } else { keys.focus() }
     }
 
