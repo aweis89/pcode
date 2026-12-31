@@ -153,9 +153,15 @@ def parse_codex(data, name: str, fetched_at: float) -> ModelLimits | None:
         context = positive_int(model.get("context_window"))
         maximum = positive_int(model.get("max_context_window"))
         if context:
+            # Expose Astra's full window to the context picker. Automatic
+            # compaction still has its own (lower) default cap.
+            ceiling = max(context, maximum or context)
+            astra = re.fullmatch(
+                r"gpt-(?:astra-latest|\d+(?:\.\d+)?-astra(?:-\d{4}-\d{2}-\d{2})?)", name
+            )
             return ModelLimits(
-                context=context,
-                maximum=max(context, maximum or context),
+                context=ceiling if astra else context,
+                maximum=ceiling,
                 output=positive_int(model.get("max_output_tokens")),
                 source="codex",
                 fetched_at=fetched_at,
