@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import PcodeMobile
 
@@ -54,6 +55,31 @@ struct VoiceDraftTests {
         #expect(voice.listening)
         #expect(voice.preview("original") == "original")
         voice.cancel()
+    }
+
+    @Test func interruptSavesPreviewOnceEvenDuringFinish() async {
+        let voice = VoiceDraft()
+        var text = "Original"
+        let draft = Binding(get: { text }, set: { text = $0 })
+        await voice.record(draft: draft) { events in
+            events.text("first", " second")
+            let recorder = Recorder(events)
+            recorder.onFinish = events.interrupted
+            recorder.final = "late"
+            return recorder
+        }
+        #expect(UIApplication.shared.isIdleTimerDisabled)
+        await voice.finish(cleanup: false) { _ in Issue.record("Sent interrupted speech") }
+        voice.interrupt()
+        #expect(text == "Original first second")
+        #expect(!voice.active)
+        await voice.record(draft: draft) { events in
+            events.text("", "discard")
+            return Recorder(events)
+        }
+        voice.cancel()
+        voice.interrupt()
+        #expect(text == "Original first second")
     }
 
     @Test func partialWordsNeedReview() async {
