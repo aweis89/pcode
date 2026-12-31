@@ -156,13 +156,18 @@ _FORMAT_INSTRUCTIONS = (
     "Keep scratch files out of the repo. "
     "Show each image, PDF, video or sound you make with `![what it shows](</absolute/path>)` "
     "on its own line. "
-    # The hosts are `WebPage.libraryHosts`. A page that asks for a decision leaves the reader to
-    # carry the answer back by hand.
+    # The hosts are `WebPage.libraryHosts`, and the colours `WebPage.colorStyle`. The reader sends
+    # `pcodeState` back with a button in the large view, but a page still can't ask for a decision.
     # Still mockups stay SVG: tried on three models, HTML ones looked no better, took up to four
     # times as long, and don't follow the reader's theme.
     "Show an HTML page the same way, for what no block above can do (a clickable mockup, 3D, "
     "maps, other charts): one file, loading only from jsDelivr, unpkg, cdnjs, "
     "Tailwind and Google Fonts. Viewport `<meta>` `width=390, height=844` sizes it. "
+    "For values best found by trying them (spacing, density, motion), give the page sliders or "
+    "switches and define `window.pcodeState = () => ({radius: 12})`: the reader can send that "
+    "back. Its colors can follow the app's: `var(--pcode-text, #222)`, also background and the "
+    "SVG color names. Offer 2 or 3 designs as pages in one `compare` block. Mockups follow the "
+    "project's `DESIGN.md`, if it has one. "
     "Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long

@@ -10,6 +10,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
+from pcode import skills
 from pcode.app import PreviewApp
 from pcode.commands import SlashCompleter
 from pcode.preferences import save_preferences
@@ -22,6 +23,14 @@ from pcode.skills import (
     skill_prompt,
 )
 from pcode.ui import create_prompt
+
+BUNDLED = skills.BUNDLED
+
+
+@pytest.fixture(autouse=True)
+def no_bundled_skills(tmp_path, monkeypatch):
+    """Tests count the skills they write; `BUNDLED` has the ones pcode comes with."""
+    monkeypatch.setattr(skills, "BUNDLED", tmp_path / "no-bundled-skills")
 
 
 def write_skill(workspace, root, name, body="Do the thing.", frontmatter=True):
@@ -41,6 +50,18 @@ def test_asset_roots_match_harness_inventory():
     from pydantic_ai_harness.repo_context import RepoContext
 
     assert tuple(RepoContext.asset_roots) == ASSET_ROOTS
+
+
+def test_bundled_skills_come_last_and_can_be_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "BUNDLED", BUNDLED)
+    found = {skill.name: skill for skill in discover_skills(tmp_path, trusted=False)}
+    assert found and all(skill.description for skill in found.values())
+    assert found["design-system"].path == str(BUNDLED / "design-system" / "SKILL.md")
+    skill, text = load_skill("/skill:design-system", tmp_path)
+    assert "DESIGN.md" in skill_prompt(skill, text, "/skill:design-system", tmp_path)
+    write_skill(tmp_path, ".claude", "design-system")
+    mine = discover_skills(tmp_path, trusted=True)[0]
+    assert mine.path == ".claude/skills/design-system/SKILL.md"
 
 
 def test_discovery_reads_only_frontmatter(tmp_path):

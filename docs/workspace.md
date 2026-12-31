@@ -106,6 +106,8 @@ pcode config set skill_dirs '~/.agents/skills:/opt/team/skills'  # ':'-separated
 pcode config set skill_commands prefix|bare|both|off             # '/skill:NAME' (default), '/NAME', both, or off
 ```
 
+pcode comes with one skill, `/skill:design-system`. It reads your project's real styling and writes a short `DESIGN.md` with its colors, type, spacing and components. After that, mockups you ask for use those instead of a generic look, without the agent reading your components again each time. A skill of your own with the same name replaces it.
+
 Built-in commands take precedence over bare skill names. Restart after adding skills or changing settings; `/status` lists registered skills.
 
 ### MCP servers a skill needs

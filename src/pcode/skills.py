@@ -23,6 +23,9 @@ MCP_SERVERS_KEY = "metadata.pcode-mcp-servers"
 # the app otherwise keeps off the event loop; test_skills guards the drift.
 ASSET_ROOTS = (".claude", ".agents", ".codex", ".grok")
 
+# Ours, wherever pcode runs. Looked in last, so anyone's own skill of the same name wins.
+BUNDLED = Path(__file__).parent / "bundled_skills"
+
 
 @dataclass(frozen=True)
 class Skill:
@@ -126,7 +129,7 @@ def discover_skills(workspace: Path, *, trusted: bool | None = None) -> list[Ski
                 continue
         configured = external
     skills: dict[str, Skill] = {}
-    for directory in roots + configured:
+    for directory in [*roots, *configured, BUNDLED]:
         for path in sorted(directory.glob("**/SKILL.md")):
             if not path.is_file():
                 continue

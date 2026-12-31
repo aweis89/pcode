@@ -20,11 +20,16 @@ from pcode.ext import extension_dirs
 from pcode.live import AgentRuntime, Message
 from pcode.preferences import SETTINGS, USER_ONLY, save_preferences, set_project_root
 from pcode.repo_context import create_repo_context
-from pcode.skills import discover_skills
+from pcode.skills import BUNDLED, discover_skills
 
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+def _own_skills(repo: Path) -> list[str]:
+    """Without the ones pcode comes with, which are there whatever is trusted."""
+    return [s.name for s in discover_skills(repo) if Path(s.path).parent.parent != BUNDLED]
 
 
 def _make_repo(path: Path) -> Path:
@@ -419,11 +424,11 @@ def test_untrusted_folder_skips_workspace_skills_and_project_extensions(tmp_path
     (repo / ".pcode" / "extensions").mkdir(parents=True)
     (repo / ".pcode" / "extensions" / "ext.py").write_text("def setup(pcode): pass\n")
 
-    assert [s.name for s in discover_skills(repo)] == ["personal"]
+    assert _own_skills(repo) == ["personal"]
     assert all(scope != "project" for _, scope in extension_dirs(repo))
 
     trust.set_trust(repo, True)
-    assert [s.name for s in discover_skills(repo)] == ["repo-only", "personal"]
+    assert _own_skills(repo) == ["repo-only", "personal"]
     assert any(scope == "project" for _, scope in extension_dirs(repo))
 
 
@@ -708,11 +713,11 @@ def test_untrusted_project_preferences_cannot_inject_external_skill_dirs(tmp_pat
     set_project_root(repo)
 
     # Untrusted folder ignores `.pcode/preferences.json` skill_dirs and keeps user skills.
-    assert [s.name for s in discover_skills(repo)] == ["safe-user"]
+    assert _own_skills(repo) == ["safe-user"]
 
     # Once trusted, project-configured skill_dirs is honored.
     trust.set_trust(repo, True)
-    assert [s.name for s in discover_skills(repo)] == ["evil-injected"]
+    assert _own_skills(repo) == ["evil-injected"]
 
 
 def test_trust_during_startup_rebuilds_when_runtime_finishes(tmp_path, monkeypatch):
