@@ -31,53 +31,74 @@ enum GUIInput {
         }
     }
 
-    /// The click count to send for the `count`th click in a row. A Catalyst app in the background
-    /// ignores a first left click and whatever is dragged from it: to AppKit it only brings the
-    /// window forward. A third is let through, and UIKit, which counts for itself, takes it as one
-    /// tap. (A second would be made up to a whole double click.)
-    static func clickState(_ count: Int, renumbered: Bool) -> Int64 { count == 1 && renumbered ? 3 : Int64(count) }
-
-    /// Buttons that went down renumbered: the drag and the release are too.
+    /// Left buttons whose press was sent as a third click: the drag and the release are too.
     private static var renumbered: Set<Grip> = []
-    /// Catalyst apps last clicked in a part that is AppKit's. UIKit is deaf after that, until a first
-    /// click in its own part, which it ignores as ever.
-    private static var deafened: Set<pid_t> = []
 
-    private enum Part { case appKit, uiKit }
+    /// Who takes a click in a Catalyst app in the background.
+    enum Part {
+        /// The toolbar, the window's buttons or a menu.
+        case appKit
+        /// A button of an alert, which takes no posted click at all.
+        case alert(AXElement)
+        /// What the app draws, in this global frame.
+        case uiKit(CGRect)
+    }
 
-    /// Whose a point of a Catalyst app in the background is; nil for any other app. The toolbar, the
-    /// window's buttons and menus are AppKit's own: they take a first click, and a toolbar button
-    /// ignores a third.
+    /// Nil for any other app, whose clicks need nothing.
     private static func part(at point: CGPoint, pid: pid_t) -> Part? {
         guard AXElement.application(pid).isBackgroundCatalyst else { return nil }
-        if GUIWindow.onScreen(of: pid).first(where: { $0.frame.contains(point) })?.isTransient == true { return .appKit }
-        return AXElement.hit(at: point, pid: pid)?.isInWindowFrame == true ? .appKit : .uiKit
+        let windows = GUIWindow.onScreen(of: pid)
+        // Any click while a menu is open is the menu's: beside it, it closes it.
+        if windows.contains(where: \.isMenu) { return .appKit }
+        guard let window = windows.first(where: { $0.frame.contains(point) }) else { return nil }
+        guard let hit = AXElement.hit(at: point, pid: pid) else { return .uiKit(window.frame) }
+        switch hit.catalystContent {
+        case .content(let frame): return .uiKit(frame.isNull ? window.frame : frame.intersection(window.frame))
+        case .alert: return .alert(hit)
+        case .frame: return .appKit
+        }
+    }
+
+    /// What to send before a press, and the click count to press with.
+    ///
+    /// A Catalyst app in the background ignores a first left click and whatever is dragged from it:
+    /// to AppKit it only brings the window forward. A third is let through, and UIKit, which counts
+    /// for itself, takes it as one tap. (A second would be made up to a whole double click.) But it
+    /// must follow a first click in UIKit's content, not one in the toolbar, and a release if a menu
+    /// took the last one. Buttons do take a first click, so that one goes to the edge of the content
+    /// and is let go outside the window, where nothing comes of it.
+    static func press(_ count: Int, on part: Part?) -> (before: [(type: CGEventType, at: CGPoint)], state: Int64) {
+        guard count == 1, case .uiKit(let content) = part else { return ([], Int64(count)) }
+        let edge = CGPoint(x: content.minX + 4, y: content.midY)
+        let outside = CGPoint(x: content.minX - 40, y: content.midY)
+        return ([(.leftMouseUp, edge), (.leftMouseDown, edge), (.leftMouseUp, outside)], 3)
     }
 
     /// Send one press, drag or release, with the click count that the app will act on.
     private static func send(
         _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags = []
     ) {
-        func post(_ type: CGEventType, _ state: Int64) {
+        func post(_ type: CGEventType, at point: CGPoint, _ state: Int64) {
             let event = mouse(type, at: point, button: button.cg, pid: pid)
             event?.setIntegerValueField(.mouseEventClickState, value: state)
             event?.flags = flags
             self.post(event, to: pid)
         }
         let grip = Grip(pid: pid, button: Int64(button.cg.rawValue))
-        if type == .leftMouseDown {
-            renumbered.remove(grip)
-            if clicks == 1 {
-                switch part(at: point, pid: pid) {
-                case .appKit: deafened.insert(pid)
-                case .uiKit:
-                    if deafened.remove(pid) != nil { [.leftMouseDown, .leftMouseUp].forEach { post($0, 1) } }
-                    renumbered.insert(grip)
-                case nil: deafened.remove(pid)
-                }
+        guard type != .leftMouseDown else {
+            let part = clicks == 1 ? part(at: point, pid: pid) : nil
+            if case .alert(let button) = part, button.actions.contains(kAXPressAction as String) {
+                renumbered.remove(grip)
+                _ = button.perform(kAXPressAction as String)
+                return
             }
+            let press = press(clicks, on: part)
+            if press.before.isEmpty { renumbered.remove(grip) } else { renumbered.insert(grip) }
+            press.before.forEach { post($0.type, at: $0.at, 1) }
+            return post(type, at: point, press.state)
         }
-        post(type, clickState(clicks, renumbered: renumbered.contains(grip)))
+        // A release that ends a drag has no count.
+        post(type, at: point, clicks == 1 && renumbered.contains(grip) ? 3 : Int64(clicks))
         if type == .leftMouseUp { renumbered.remove(grip) }
     }
 
@@ -109,18 +130,6 @@ enum GUIInput {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
         event?.flags = []
         post(event, to: pid)
-    }
-
-    static func drag(from start: CGPoint, to end: CGPoint, pid: pid_t, button: Button = .left, steps: Int = 12) {
-        let types = button.events
-        post(mouse(types.down, at: start, button: button.cg, pid: pid), to: pid)
-        let count = max(1, steps)
-        for step in 1...count {
-            let t = CGFloat(step) / CGFloat(count)
-            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            post(mouse(types.drag, at: point, button: button.cg, pid: pid), to: pid)
-        }
-        post(mouse(types.up, at: end, button: button.cg, pid: pid), to: pid)
     }
 
     /// Positive `dy` scrolls the content down (toward the end), as a trackpad swipe up does.
@@ -276,6 +285,8 @@ struct GUIWindow {
 
     /// A menu, popover or tooltip, which comes and goes above the app's windows.
     var isTransient: Bool { layer >= Int(CGWindowLevelForKey(.mainMenuWindow)) }
+
+    var isMenu: Bool { layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
 
     static func onScreen(of pid: pid_t) -> [GUIWindow] { onScreen().filter { $0.pid == pid } }
 
