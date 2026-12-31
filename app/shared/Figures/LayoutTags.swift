@@ -132,7 +132,12 @@ struct LayoutTags {
             while let known = group, known.kind != .group || known.name.isEmpty { group = known.parent }
             return DrawingBox(
                 frame: node.frame, kind: "box", name: node.said, details: node.details, group: group?.name,
-                links: arrows.filter { $0.from.contains(node) || $0.to.contains(node) }.map(\.words))
+                links: arrows.filter { $0.from.contains(node) || $0.to.contains(node) }.map { arrow in
+                    // Of arrows written as one, only the first carries the label.
+                    var arrow = arrow
+                    arrow.label = arrows.first { $0.tag == arrow.tag }?.label ?? ""
+                    return arrow.words
+                })
         }
     }
 }

@@ -27,6 +27,8 @@ extension TranscriptDocumentView {
     override func mouseDragged(with event: NSEvent) {
         guard textSelection.dragMoved() else { return }
         hoverQuestion(nil)
+        hoverHeading(nil)
+        hoverBox(nil)
         if following.isPaused {
             unpinFromBottom()
         }
@@ -54,9 +56,11 @@ extension TranscriptDocumentView {
                 if let heading = tableHeading(at: point), event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]) {
                     sortTable(by: heading)
                 }
-                if pressMayAsk, let question = answerQuestion(at: point) {
+                // The second click of two is a different press: a drawing takes its mouse down.
+                let mayAsk = pressMayAsk && event.clickCount == 1
+                if mayAsk, let question = answerQuestion(at: point) {
                     askAfterClick { [weak self] in self?.ask(about: question) }
-                } else if pressMayAsk, let found = drawingBox(at: point) {
+                } else if mayAsk, let found = drawingBox(at: point) {
                     askAfterClick { [weak self] in self?.ask(about: found) }
                 }
             }

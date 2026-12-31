@@ -23,6 +23,11 @@ import Testing
         """)
         // Without a title, its neighbours say which drawing.
         #expect(drawing.boxes[2].quote(title: nil, among: drawing.boxes).hasSuffix("Beside: Mac, iPhone"))
+        // Arrows written as one share their label.
+        let fan = try #require(Drawing.of(language: "svg", code: """
+        <svg><row><box id="a">A</box><box id="b">B</box></row><box id="r">R</box><arrow from="a,b" to="r">asks</arrow><arrow from="r" to="r">again</arrow></svg>
+        """))
+        #expect(fan.boxes[1].links == ["B → R: asks"])
         let whole = CGRect(origin: .zero, size: drawing.size)
         #expect(drawing.boxes.allSatisfy { whole.contains($0.frame) })
     }
@@ -159,6 +164,11 @@ import Testing
         try fixture.send(.leftMouseDown, point, clicks: 2)
         #expect(asked.isCancelled)
         await asked.value
+        // The window sends the release where the press went.
+        try fixture.drawing.mouseUp(with: try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: fixture.doc.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)))
+        await fixture.doc.questionClick?.value
         #expect(fixture.quotes.isEmpty)
         _ = WorkspacePreview.dismissActive(in: fixture.window)
     }
