@@ -79,8 +79,10 @@ final class LiveBrowser: ObservableObject {
     struct Notice: Equatable {
         let text: String
         let failed: Bool
+        /// Where a download went, to show it.
+        var file: URL?
 
-        init(_ text: String) { (self.text, failed) = (text, false) }
+        init(_ text: String, failed: Bool = false, file: URL? = nil) { (self.text, self.failed, self.file) = (text, failed, file) }
 
         init(action: String, site: String = "", error: String, project: String) {
             failed = !error.isEmpty
@@ -143,7 +145,17 @@ final class LiveBrowser: ObservableObject {
     @Published private(set) var notice: Notice?
     /// The shown page is frozen until this is answered.
     @Published private(set) var dialog: Dialog?
+    /// The shown page waits for a name and password.
+    @Published private(set) var signIn: LiveBrowserSignIn.Question?
+    /// The shown page's process died, and it shows nothing until it is loaded again.
+    @Published private(set) var crashed = false
     @Published private(set) var stats = ""
+    @Published var finding = false
+    @Published private(set) var findMissed = false
+    @Published private(set) var findFocusToken = 0
+    /// The Find field has the keyboard: page shortcuts work there too.
+    var editingFind = false
+    private var findText = ""
 
     /// Tabs either of us opened. Chrome's extensions open some of their own (`strayPages`).
     private var ours: Set<String>
@@ -188,6 +200,8 @@ final class LiveBrowser: ObservableObject {
     private var chrome: LiveBrowserSocket?
     private var control: LiveBrowserSocket?
     private var page: LiveBrowserSocket?
+    private var frames: LiveBrowserFrames?
+    private var signingIn: LiveBrowserSignIn?
     private var visible = false
     private var size = CGSize.zero
     /// Follow the agent's tab until the user picks another.
@@ -197,7 +211,10 @@ final class LiveBrowser: ObservableObject {
     private var takeAnswered = Date.distantPast
     private var takePending = false
     private var queued: [() -> Void] = []
-    private var checkingPress = false
+    /// The page is being asked about a press, or is taking a paste: later input waits its turn.
+    private var pageAsked = false
+    private var askedToCopy = Date.distantPast
+    private var lastInput = Date.distantPast
     /// Buttons whose press reached the page; only those are released there.
     private var pressedInPage: Set<String> = []
     private var handBackWaiters: [() -> Void] = []
@@ -206,6 +223,7 @@ final class LiveBrowser: ObservableObject {
     private var noticesShown = 0
     private var dialogsHeard = 0
     private var pickingFiles = false
+    private var pickingDate = false
     /// The tab the user last drove, until the agent acts there.
     private var usersTab = ""
     private var dragTimer: Timer?
@@ -261,6 +279,8 @@ final class LiveBrowser: ObservableObject {
         guard status != .closed else { return }
         status = .closed
         (dialog, openDialog) = (nil, nil)
+        (signIn, crashed, finding) = (nil, false, false)
+        surface.closePickers()
         changingLogins = false
         for socket in [control, chrome, page] { socket?.close() }
         (control, chrome, page) = (nil, nil, nil)
@@ -409,6 +429,8 @@ final class LiveBrowser: ObservableObject {
                     guard let self, self.shownID == id else { return }
                     self.surface.show(nil)
                     self.dialogClosed()
+                    self.surface.closePickers()
+                    self.crashed = true
                 }
             case "Page.javascriptDialogOpening":
                 let dialog = Dialog(params)
@@ -418,7 +440,24 @@ final class LiveBrowser: ObservableObject {
             case "Page.fileChooserOpened":
                 guard let input = params["backendNodeId"] as? Int else { return }
                 let many = params["mode"] as? String == "selectMultiple"
-                Task { @MainActor in if self?.shownID == id { self?.pickFiles(for: input, many: many) } }
+                let session = message["sessionId"] as? String
+                Task { @MainActor in if self?.shownID == id { self?.pickFiles(for: input, in: session, many: many) } }
+            case "Target.attachedToTarget":
+                Task { @MainActor in if self?.shownID == id { self?.frames?.attached(params) } }
+            case "Target.detachedFromTarget":
+                Task { @MainActor in if self?.shownID == id { self?.frames?.detached(params) } }
+            case "Runtime.bindingCalled" where params["name"] as? String == LiveBrowserClipboard.binding:
+                let payload = params["payload"] as? String ?? ""
+                Task { @MainActor in if self?.shownID == id { self?.pageCopied(payload) } }
+            case "Page.frameNavigated":
+                let session = message["sessionId"] as? String
+                Task { @MainActor in
+                    guard let self, self.shownID == id else { return }
+                    self.frames?.listen(session)
+                    if session == nil, let frame = params["frame"] as? [String: Any], frame["parentId"] == nil { self.pageLoaded(frame) }
+                }
+            case let event? where event.hasPrefix("Fetch."):
+                Task { @MainActor in if self?.shownID == id { self?.signingIn?.heard(event, params) } }
             case let event? where LiveBrowserTroubles.events.contains(event):
                 Task { @MainActor in if self?.shownID == id { self?.troubles.hear(event, params) } }
             default: break
@@ -431,13 +470,17 @@ final class LiveBrowser: ObservableObject {
         page = opened
         decoder.page = id
         opened.open()
-        opened.call("Page.enable") { [weak self] result in
-            guard result != nil else { return }
+        signingIn = LiveBrowserSignIn(page: opened) { [weak self] question in
+            self?.signIn = question
+            self?.reportBusy()
+        }
+        frames = LiveBrowserFrames(page: opened)
+        frames?.prepare { [weak self] enabled in
+            guard enabled else { return }
             Task { @MainActor in
                 if let self, self.shownID == id { self.control?.send(["type": "shown", "target": id]) }
             }
         }
-        opened.call("Page.setInterceptFileChooserDialog", ["enabled": true])
         // Another tab in front would otherwise hide this page, and Chrome stops drawing it.
         opened.call("Emulation.setFocusEmulationEnabled", ["enabled": true])
         applySize()
@@ -451,6 +494,13 @@ final class LiveBrowser: ObservableObject {
     private func closePage() {
         let page = page
         self.page = nil
+        (frames, signingIn) = (nil, nil)
+        crashed = false
+        if signIn != nil {
+            signIn = nil
+            reportBusy()
+        }
+        surface.closePickers()
         dialogClosed()
         page?.call("Page.handleJavaScriptDialog", ["accept": false]) { _ in page?.close() }
     }
@@ -486,14 +536,43 @@ final class LiveBrowser: ObservableObject {
     }
 
     /// The user is deciding something outside the page: the agent waits, however long it takes.
-    private func reportBusy() { control?.send(["type": "busy", "on": dialog != nil || pickingFiles]) }
+    private func reportBusy() {
+        control?.send(["type": "busy", "on": dialog != nil || pickingFiles || pickingDate || signIn != nil])
+    }
+
+    /// Leave unanswered whatever is being asked: the user is going somewhere else.
+    private func dismissQuestions() {
+        answerDialog(false)
+        answerSignIn(nil)
+        surface.closePickers()
+    }
+
+    /// A page of the user's that came up blank may be one that wants a name and password.
+    private func pageLoaded(_ frame: [String: Any]) {
+        surface.closePickers()  // What they were for is gone.
+        guard let url = frame["unreachableUrl"] as? String, visible, userDriving || usersTab == shownID, let id = shownID else { return }
+        let load = frame["loaderId"] as? String ?? ""
+        evaluate("document.body.innerText === ''") { [weak self] blank in
+            if blank as? Bool == true, self?.shownID == id { self?.signingIn?.failed(url, load: load) }
+        }
+    }
+
+    func answerSignIn(_ login: (name: String, password: String)?) { signingIn?.answer(login) }
+
+    /// A crashed page answers only to a new connection.
+    func reopenCrashed() {
+        guard crashed, let id = shownID else { return }
+        shownID = nil
+        attach(id)
+        whenDriving { [weak self] in self?.page?.call("Page.reload") }
+    }
 
     /// Hidden Chrome has no file picker. The agent's uploads open one too, and answer it themselves.
-    private func pickFiles(for input: Int, many: Bool) {
+    private func pickFiles(for input: Int, in session: String?, many: Bool) {
         guard visible, userDriving || usersTab == shownID, !pickingFiles, let window = surface.window, let page else { return }
         pickingFiles = true
         reportBusy()
-        page.call("DOM.describeNode", ["backendNodeId": input]) { [weak self] result in
+        page.call("DOM.describeNode", ["backendNodeId": input], session: session) { [weak self] result in
             let attributes = (result?["node"] as? [String: Any])?["attributes"] as? [String] ?? []
             Task { @MainActor in
                 let panel = NSOpenPanel()
@@ -503,7 +582,7 @@ final class LiveBrowser: ObservableObject {
                 panel.prompt = "Choose"
                 panel.beginSheetModal(for: window) { response in
                     if response == .OK {
-                        page.call("DOM.setFileInputFiles", ["files": panel.urls.map(\.path), "backendNodeId": input])
+                        page.call("DOM.setFileInputFiles", ["files": panel.urls.map(\.path), "backendNodeId": input], session: session)
                     }
                     self?.pickingFiles = false
                     self?.reportBusy()
@@ -527,7 +606,7 @@ final class LiveBrowser: ObservableObject {
             // Unseen, it would keep the agent waiting for good. Not at once: a view that only
             // moves, as when the pane is maximized, leaves the window for a moment.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                MainActor.assumeIsolated { if let self, !self.visible { self.answerDialog(false) } }
+                MainActor.assumeIsolated { if let self, !self.visible { self.dismissQuestions() } }
             }
         }
     }
@@ -604,6 +683,7 @@ final class LiveBrowser: ObservableObject {
                 action: message["action"] as? String ?? "", site: message["site"] as? String ?? "",
                 error: message["error"] as? String ?? "", project: logins?.project ?? "this project"))
             while !changingLogins, !signedInMeanwhile.isEmpty { signedIn(to: signedInMeanwhile.removeFirst()) }
+        case "download": downloaded(message)
         case "taken":
             guard message["id"] as? Int == takes else { return }
             takePending = false
@@ -782,7 +862,7 @@ final class LiveBrowser: ObservableObject {
 
     func handBack() {
         guard status != .closed else { return }
-        answerDialog(false)  // The agent could do nothing behind it.
+        dismissQuestions()  // The agent could do nothing behind them.
         control?.send(["type": "release"])
         takes += 1  // An answer still on its way is to a take this undoes.
         takePending = false
@@ -802,18 +882,23 @@ final class LiveBrowser: ObservableObject {
         guard status == .live, dialog == nil else { return }
         let age = Date().timeIntervalSince(takeAnswered)
         let mayDrive = held || age < 1.5
-        if !queued.isEmpty || checkingPress || !mayDrive {
+        if !queued.isEmpty || pageAsked || !mayDrive {
             queued.append(input)
             if !mayDrive, !takePending { take(held: false) }
             return
         }
-        input()
+        run(input)
         if !held, !takePending, age > 0.5 { take(held: false) }
     }
 
     /// Everything that waited, in order, stopping again at a press that has to be checked.
     private func runQueued() {
-        while !queued.isEmpty, !checkingPress, !takePending { queued.removeFirst()() }
+        while !queued.isEmpty, !pageAsked, !takePending { run(queued.removeFirst()) }
+    }
+
+    private func run(_ input: () -> Void) {
+        lastInput = Date()
+        input()
     }
 
     // MARK: Input
@@ -839,8 +924,8 @@ final class LiveBrowser: ObservableObject {
             }
             return
         }
-        if type == "mousePressed", button == "left" {
-            whenDriving { [weak self] in self?.press(at: point, params) }
+        if type == "mousePressed", button == "left" || button == "right" {
+            whenDriving { [weak self] in self?.press(at: point, params, button) }
             return
         }
         whenDriving { [weak self] in
@@ -852,42 +937,83 @@ final class LiveBrowser: ObservableObject {
         }
     }
 
-    /// Hidden Chrome never draws a dropdown's menu, so a press on one opens a menu here instead.
+    /// Hidden Chrome draws no menus or pickers, so a press that would open one opens Pcode's.
     /// Later input waits for the answer, or the release would overtake the press.
-    private func press(at point: CGPoint, _ params: [String: Any]) {
+    private func press(at point: CGPoint, _ params: [String: Any], _ button: String) {
         meter.input()
-        watchForSignIn()
-        checkingPress = true
+        if button == "left" { watchForSignIn() }
+        pageAsked = true
         var answered = false
-        let finish: @MainActor (Any?) -> Void = { [weak self] value in
+        let frames = frames
+        let press: @MainActor () -> Void = { [weak self] in
             guard let self, !answered else { return }
             answered = true
-            checkingPress = false
-            if let options = LiveBrowserDropdown(value) {
+            pageAsked = false
+            pressedInPage.insert(button)
+            page?.call("Input.dispatchMouseEvent", params)
+            runQueued()
+        }
+        Task {
+            guard let frames, let element = await frames.element(at: point), !answered else { return press() }
+            if button == "right" {
+                let asked = await frames.make(LiveBrowserControl.expectMenu, on: element)
+                guard !answered else { return }
+                press()
+                guard let asked, let menu = LiveBrowserMenu(await frames.run(LiveBrowserControl.menu, on: asked)) else { return }
+                afterRelease(button, params) { $0.surface.show(menu.items(for: $0, at: point), at: point) }
+                return
+            }
+            let control = LiveBrowserControl(await frames.run(LiveBrowserControl.find, on: element))
+            guard !answered else { return }
+            let set: (String) -> Void = { [weak self] value in
+                self?.whenDriving { Task { await frames.run(LiveBrowserControl.set, on: element, [value]) } }
+            }
+            switch control {
+            case .dropdown(let options):
+                answered = true
+                pageAsked = false
                 runQueued()
-                // From the run loop, not this task: a menu holds up whatever opened it, and the
-                // main queue has to keep running for frames and for control to stay the user's.
-                RunLoop.main.perform { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        let choice = self.surface.choose(from: options, at: point)
-                        self.holdWhileDragging(false)
-                        if let choice { self.choose(choice, at: point) }
+                afterRelease(button, nil) { browser in
+                    browser.surface.show(options, at: point) { [weak browser] choice in
+                        browser?.whenDriving { Task { await frames.run(LiveBrowserControl.choose, on: element, [choice]) } }
                     }
                 }
-            } else {
-                pressedInPage.insert("left")
-                page?.call("Input.dispatchMouseEvent", params)
-                runQueued()
+            case .date(let date):
+                press()
+                pickDate(date, at: point, set)
+            case .color(let color):
+                press()
+                surface.pickColor(color, set)
+            case nil: press()
             }
         }
-        evaluate(LiveBrowserScripts.dropdown(at: point), finish)
         // A page too busy to answer still gets the click.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { finish(nil) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { press() } }
     }
 
-    func choose(_ index: Int, at point: CGPoint) {
-        whenDriving { [weak self] in self?.evaluate(LiveBrowserScripts.choose(index, at: point)) { _ in } }
+    /// Opens a menu, which takes the button's release with it: the page gets one now, if it had the press.
+    private func afterRelease(_ button: String, _ press: [String: Any]?, _ open: @escaping @MainActor (LiveBrowser) -> Void) {
+        if let press, pressedInPage.remove(button) != nil {
+            page?.call("Input.dispatchMouseEvent", press.merging(["type": "mouseReleased", "buttons": 0]) { $1 })
+        }
+        // From the run loop, not a task: a menu holds up whatever opened it, and the main queue
+        // has to keep running for frames and for control to stay the user's.
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.visible else { return }
+                open(self)
+                self.holdWhileDragging(false)
+            }
+        }
+    }
+
+    private func pickDate(_ date: LiveBrowserDate, at point: CGPoint, _ set: @escaping (String) -> Void) {
+        pickingDate = true
+        reportBusy()
+        surface.pickDate(date, at: point, set) { [weak self] in
+            self?.pickingDate = false
+            self?.reportBusy()
+        }
     }
 
     /// A button held still sends no events, but the user is still driving.
@@ -938,13 +1064,83 @@ final class LiveBrowser: ObservableObject {
         }
     }
 
-    /// Hidden Chrome keeps a clipboard of its own, so copying goes through the page's selection.
-    func copySelection(cut: Bool) {
-        evaluate(LiveBrowserScripts.selection) { [weak self] value in
-            guard let text = value as? String, !text.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            if cut { self?.key(["type": "rawKeyDown", "commands": ["delete"]]) }
+    // MARK: Copy, paste and find
+
+    /// The page copies as it would by itself, and `pageCopied` brings it to the Mac.
+    func copy(cut: Bool = false) {
+        guard status == .live, dialog == nil else { return }
+        askedToCopy = Date()
+        // Copying changes nothing, so it is no reason to take over from the agent.
+        guard cut else { return edit(.copy) }
+        whenDriving { [weak self] in self?.edit(.cut) }
+    }
+
+    private func edit(_ command: LiveBrowserClipboard.Command) {
+        let frames = frames
+        Task { await frames?.edit(command) }
+    }
+
+    /// Only what the user copied: the agent's copies, and a page's own, leave the Mac's clipboard alone.
+    private func pageCopied(_ payload: String) {
+        let asked = Date().timeIntervalSince(askedToCopy) < 1
+        // As long as Chrome lets a page copy after a click.
+        guard asked || (!agentActive && Date().timeIntervalSince(lastInput) < 5), visible,
+              let content = LiveBrowserClipboard.copied(payload) else { return }
+        LiveBrowserClipboard.write(content, to: LiveBrowserClipboard.mac)
+    }
+
+    func paste() {
+        guard let content = LiveBrowserClipboard.Content(LiveBrowserClipboard.mac) else { return NSSound.beep() }
+        whenDriving { [weak self] in
+            guard let self, let frames else { return }
+            meter.input()
+            pageAsked = true
+            Task {
+                if await frames.setClipboard(content) {
+                    await frames.edit(.paste)
+                    _ = await frames.setClipboard(.text(""))  // Not left for the agent to read.
+                } else if case .text(let text) = content {
+                    self.page?.call("Input.insertText", ["text": text])
+                } else {
+                    self.show(Notice("This page can't take a pasted picture. Sites need HTTPS for that.", failed: true))
+                }
+                self.pageAsked = false
+                self.runQueued()
+            }
+        }
+    }
+
+    func startFinding() {
+        finding = true
+        findFocusToken += 1
+    }
+
+    func find(_ text: String? = nil, backwards: Bool = false, fromHere: Bool = false) {
+        findText = text ?? findText
+        guard !findText.isEmpty else { return findMissed = false }
+        let script = LiveBrowserFind.script(findText, backwards: backwards, fromHere: fromHere)
+        whenDriving { [weak self] in
+            self?.evaluate(script) { found in self?.findMissed = found as? Bool != true }
+        }
+    }
+
+    /// The host says how one the user started is going.
+    private func downloaded(_ message: LiveBrowserSocket.Message) {
+        let name = LiveBrowserDownloads.name(message["name"] as? String ?? "")
+        switch message["state"] as? String {
+        case "started": show(Notice("Downloading \(name)…"))
+        case "completed":
+            guard let path = message["path"] as? String else { return }
+            Task {
+                let saved = await Task.detached {
+                    Result { try LiveBrowserDownloads.save(URL(fileURLWithPath: path), as: name, in: LiveBrowserDownloads.folder) }
+                }.value
+                switch saved {
+                case .success(let file): show(Notice("Saved \(file.lastPathComponent) to Downloads.", file: file))
+                case .failure(let error): show(Notice("Couldn't save \(name): \(error.localizedDescription)", failed: true))
+                }
+            }
+        default: show(Notice("\(name) didn't finish downloading.", failed: true))
         }
     }
 
@@ -952,7 +1148,7 @@ final class LiveBrowser: ObservableObject {
         guard let url = LiveBrowserAddress.url(from: address)
             ?? LiveBrowserAddress.search(for: address) else { return }
         LiveBrowserRecents.add(address, url: url)
-        answerDialog(false)
+        dismissQuestions()
         whenDriving { [weak self] in self?.page?.call("Page.navigate", ["url": url]) }
     }
 
@@ -962,12 +1158,13 @@ final class LiveBrowser: ObservableObject {
     func focusPage() { surface.takeKeyboard() }
 
     func reload() {
-        answerDialog(false)
+        if crashed { return reopenCrashed() }
+        dismissQuestions()
         whenDriving { [weak self] in self?.page?.call("Page.reload") }
     }
 
     func go(_ step: Int) {
-        answerDialog(false)
+        dismissQuestions()
         whenDriving { [weak self] in
             let page = self?.page
             page?.call("Page.getNavigationHistory") { history in
@@ -987,6 +1184,7 @@ final class LiveBrowser: ObservableObject {
             "held": held, "reason": reason, "action": action?.caption ?? "", "agent": surface.agent.debugState, "start_page": showsStartPage, "url": shownPage?.url ?? "", "tabs": listedPages.map(\.url), "input_ms": meter.recent,
             "dialog": dialog?.message ?? "", "logins_saved": logins?.saved ?? false, "notice": notice?.text ?? "",
             "offers_to_save": offersToSave, "managed": managed?.browser ?? "",
+            "sign_in": signIn?.site ?? "", "crashed": crashed,
             "menu": surface.menuForTesting?.items.map(\.title) ?? [],
             "frame": [frame.minX, height - frame.maxY, frame.width, frame.height],
         ]
@@ -1147,35 +1345,6 @@ enum LiveBrowserFiles {
 }
 
 enum LiveBrowserScripts {
-    private static func select(at point: CGPoint) -> String {
-        "document.elementFromPoint(\(point.x), \(point.y))?.closest('select:not([multiple]):enabled')"
-    }
-
-    static func dropdown(at point: CGPoint) -> String {
-        """
-        (() => { const s = \(select(at: point));
-          if (!s || s.size > 1) return null;
-          s.focus();
-          const options = [];
-          const add = (o, on) => options.push({ label: o.label, enabled: on && !o.disabled, index: o.index });
-          for (const c of s.children) {
-            if (c.localName !== 'optgroup') { if (c.localName === 'option') add(c, true); continue; }
-            options.push({ label: c.label, enabled: false });
-            for (const o of c.children) if (o.localName === 'option') add(o, !c.disabled);
-          }
-          return { options, selected: s.selectedIndex }; })()
-        """
-    }
-
-    static func choose(_ index: Int, at point: CGPoint) -> String {
-        """
-        (() => { const s = \(select(at: point));
-          if (!s || s.selectedIndex === \(index)) return;
-          s.selectedIndex = \(index);
-          for (const type of ['input', 'change']) s.dispatchEvent(new Event(type, { bubbles: true })); })()
-        """
-    }
-
     /// The control at `point`, or whatever is there: `[x, y, width, height]`.
     static func box(at point: CGPoint) -> String {
         """
@@ -1215,13 +1384,6 @@ enum LiveBrowserScripts {
 
     static let passwordFilled = passwords("e.value.length > 0")
     static let asksForPassword = passwords("true", or: "e.matches('input[autocomplete~=one-time-code]')")
-
-    static let selection = """
-        (() => { const e = document.activeElement;
-          if (e && e.type !== 'password' && typeof e.selectionStart === 'number' && e.selectionEnd > e.selectionStart)
-            return e.value.slice(e.selectionStart, e.selectionEnd);
-          return String(getSelection()); })()
-        """
 
     /// The CSS cursor, with `auto` over text resolved as browsers do.
     static func cursor(at point: CGPoint) -> String {

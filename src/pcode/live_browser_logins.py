@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import TextIO
 
-from pcode import live_chrome
+from pcode import live_chrome, live_downloads
 from pcode.worktree import project_checkout
 
 _log = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ _LEFT_OUT = shutil.ignore_patterns(
     "Crashpad",
     "DevToolsActivePort",
     live_chrome.LOG,
+    live_downloads.FOLDER,
     "Sessions",
     "Singleton*",
     "component_crx_cache",

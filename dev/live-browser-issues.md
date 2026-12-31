@@ -7,11 +7,16 @@ once it is fixed and covered by a test. Never put anything personal from a page 
 
 - **A profile saved by one browser can't move to another.** Changing the browser in
   Settings means signing in everywhere again. Settings says each keeps its own.
-- **Still missing:** date pickers, right-click menus, and file pickers inside a frame from
-  another site.
+- **Still missing:** month and week pickers, and page zoom.
+- **A page button that opens a date picker by script** (`showPicker()`) opens nothing. The date
+  itself can be clicked or typed.
 
 ## Fixed
 
+- Pasting gave pages no `paste` event, and no pictures. A site's Copy button never reached the Mac.
+- Dropdowns did nothing in frames and web components, and file pickers in frames from other sites.
+- A file downloaded while the agent was attached went to a temporary folder.
+- Sites behind HTTP authentication came up blank, and so did a page that crashed.
 - Ticking a box or typing read as if nothing had happened (`browser_controls`).
 - An employer-managed Chrome was used without a word (`live_chrome.managed`).
 - Vivaldi drew pages at the wrong size, so clicks would miss. It is refused.

@@ -67,6 +67,34 @@ Hidden Chrome draws neither, and Playwright dismisses every dialog it hears of.
 - The app and Playwright can both intercept file pickers, and both hear of each. The app
   shows a picker only for a tab the user drove last.
 
+## Menus, pickers and the clipboard
+
+Hidden Chrome draws no menus or pickers and has a clipboard of its own. Whatever can be left to
+Chrome is: guessing at a page from its layout is where bugs came from.
+
+- Before a press goes to the page, `LiveBrowserFrames.element` asks Chrome what is there. It
+  reaches into web components (closed ones too) and frames; a frame from another site has a
+  debugging session of its own on the page's socket. What it returns is a handle to the element,
+  so a choice made later goes to that element even if the page has moved.
+- `LiveBrowserControl` then says whether it opens a dropdown, date or color. A right-click goes to
+  the page first, and Pcode's short menu opens only if the page didn't show its own.
+- `⌘V` puts the Mac's clipboard on Chrome's, has Chrome paste, and wipes it, so the page gets a
+  real `paste` event and the agent can't read it after. Without HTTPS a page may have no
+  clipboard: text is then typed in, and a picture refused.
+- Copies are reported by a script in every page (`LiveBrowserClipboard.watchCopies`), and taken
+  only within 5 s of the user's input with the agent idle, so its copies leave the Mac's alone.
+- Not worth their upkeep: month and week pickers (typing works), rich text, and page zoom, which
+  would put a conversion into every click, cursor and highlight.
+
+## Downloads, sign-in boxes and crashes
+
+- While Playwright is attached, every download goes to its own temporary folder, whoever clicked.
+  `live_downloads.py` follows Chrome's events, which say where each file ended up, and tells the
+  app of the user's; the app copies it to Downloads (`LiveBrowserDownloads`).
+- HTTP authentication shows as a blank error page. Hearing of it means intercepting page loads, so
+  that is on only while the user's blank page is loaded once more (`LiveBrowserSignIn`).
+- A crashed page says so, with a button to load it again.
+
 ## Closing when unused
 
 `live_browser_rest.py`. After 30 minutes out of sight and untouched, only Chrome is stopped: the
@@ -186,11 +214,14 @@ nothing on this Mac says what they are.
   itself**. Choose an unmanaged browser in Settings to avoid it.
 - For tests, `PCODE_LIVE_BROWSER_ARGS` adds Chrome flags;
   `'--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'` keeps it offline.
-- **Hidden Chrome draws no native popups.** Dropdowns become an `NSMenu` here. Date
-  and color pickers, context menus, and dropdowns and file choosers inside
-  cross-origin frames don't show yet.
-- Hidden Chrome has its own clipboard, so copy and paste go through the page's
-  selection and carry plain text only.
+- **`Runtime.addBinding` is forgotten when a page moves to another process**, as most do on
+  their first load, unless `Runtime` is enabled, which sites can detect. It works on a page
+  you merely reload, so test with a real navigation. `LiveBrowserFrames.listen` asks again
+  after each load.
+- **`DOM.getNodeForLocation` counts from the top of the document**, not of the view: add the
+  scroll position. `DOM.getBoxModel` counts from the view.
+- **A crashed page never answers its old connection again**, `Page.reload` included. A new
+  connection to the same tab can reload it.
 - A killed host can't close its Chrome, and nobody can see it. The next live browser
   sweeps profiles whose host is gone.
 

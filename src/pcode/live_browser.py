@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pcode import live_browser_rest, live_chrome, live_passkeys
+from pcode import live_browser_rest, live_chrome, live_downloads, live_passkeys
 from pcode.browser import _free_port
 from pcode.live_browser_logins import FORGOTTEN, ProjectLogins
 
@@ -186,6 +186,14 @@ class Control:
         else:
             self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
 
+    def download_is_users(self, frame: str) -> bool:
+        """Whether one that `frame` just started is theirs: it can begin well after the click."""
+        if self.user_driving:
+            return True
+        if self.agent_active or not self.users_tab:
+            return False
+        return frame != self.target or self.users_tab == self.target
+
     def set_waiting(self, *, deciding: bool | None = None, dialog_open: bool | None = None) -> None:
         """The user has something to answer, or just did and may carry on."""
         if deciding or dialog_open:
@@ -256,6 +264,9 @@ class LiveBrowser:
         self._rested: live_browser_rest.Rested | None = None  # Chrome is closed until needed.
         self._resting: asyncio.Task | None = None
         self.reopened = False  # Since the agent last acted.
+        self._downloads = live_downloads.Downloads(
+            self.control.download_is_users, self._tell_viewers
+        )
         self._agent_chrome: Any = None
         self._agent_down: dict[tuple, dict] = {}
         self._barrier: asyncio.Future | None = None
@@ -321,6 +332,10 @@ class LiveBrowser:
             asyncio.run_coroutine_threadsafe(
                 live_passkeys.refuse(self.chrome_url, guarded.set), self._loop
             )
+            asyncio.run_coroutine_threadsafe(
+                self._downloads.follow(self.chrome_url, self.profile / live_downloads.FOLDER),
+                self._loop,
+            )
         return True
 
     # Closing Chrome while nobody needs it.
@@ -334,7 +349,11 @@ class LiveBrowser:
         in_use = control.agent_active or control.user_driving or control.reason
         on_screen = bool(self.viewers - self._unseen)
         idle = time.monotonic() - self._used_at >= live_browser_rest.REST_SECONDS
-        return self.running and idle and not (in_use or self.saving_logins or on_screen)
+        return (
+            self.running
+            and idle
+            and not (in_use or self.saving_logins or self._downloads.running or on_screen)
+        )
 
     async def _rest_when_idle(self) -> None:
         while True:
@@ -546,9 +565,12 @@ class LiveBrowser:
                 self._broadcast()
 
     def _broadcast(self) -> None:
+        self._tell_viewers(self._state())
+
+    def _tell_viewers(self, message: dict[str, Any]) -> None:
         from websockets.asyncio.server import broadcast
 
-        broadcast(self.viewers, json.dumps(self._state()))
+        broadcast(self.viewers, json.dumps(message))
 
     def _state(self) -> dict[str, Any]:
         state = self.control.snapshot()
@@ -572,8 +594,6 @@ class LiveBrowser:
             return
 
         async def change(logins: ProjectLogins) -> None:
-            from websockets.asyncio.server import broadcast
-
             error = ""
             try:
                 if action == "forget":
@@ -599,8 +619,7 @@ class LiveBrowser:
             except Exception as failure:  # noqa: BLE001 - shown in the browser.
                 error = str(failure) or type(failure).__name__
             self._broadcast()
-            result = {"type": "logins", "action": action, "site": site, "error": error}
-            broadcast(self.viewers, json.dumps(result))
+            self._tell_viewers({"type": "logins", "action": action, "site": site, "error": error})
 
         self._logins_change = asyncio.create_task(change(self.logins))
 
@@ -763,12 +782,10 @@ class LiveBrowser:
         """Tell the app where the agent's mouse went, so the user can see what it does."""
         if message.get("method") != "Input.dispatchMouseEvent" or not self.viewers:
             return
-        from websockets.asyncio.server import broadcast
-
         params = message.get("params") or {}
         pointer = {"type": "pointer", "x": params.get("x"), "y": params.get("y")}
         pointer["pressed"] = params.get("type") == "mousePressed"
-        broadcast(self.viewers, json.dumps(pointer))
+        self._tell_viewers(pointer)
 
     def _track(self, message: dict) -> None:
         """Remember what the agent is holding down, so taking over can let go of it."""

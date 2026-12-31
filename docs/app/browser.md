@@ -25,8 +25,16 @@ nearly every site. It stays open while a page has something typed in a form, or 
   notification, even if the browser is hidden or you're in another session. Open it to go
   straight to the page, then press **Done, Hand Back**. Sending a message also ends the wait.
 
-While the page or its address has the keyboard, `⌘L`, `⌘T`, `⌘W`, `⌘R`, `⌘[`, `⌘]` and
-`⇧⌘[`, `⇧⌘]` work as in any browser.
+While the page or its address has the keyboard, `⌘L`, `⌘T`, `⌘W`, `⌘R`, `⌘F`, `⌘[`, `⌘]` and
+`⇧⌘[`, `⇧⌘]` work as in any browser. `⌘F` finds text in the page itself, not in embedded pages.
+
+Copy and paste work between the page and your Mac, including a site's own **Copy** buttons and
+pictures: paste a screenshot straight into a GitHub comment. A page sees your clipboard only when
+you paste, and the agent never does. Pasting a picture needs a site on HTTPS or on this Mac.
+
+Files you download go to your Downloads folder. Right-click for links, copy, paste and pointing at
+something, unless the site has a menu of its own. If a site asks for a name and password before it
+shows anything, as staging sites often do, Pcode asks you for them.
 
 Upload buttons open the usual Mac file picker. When something you do makes a page ask a
 question ("Delete this?"), it appears over the page and the agent waits for your answer.
@@ -99,8 +107,7 @@ on every visit, which can sign other copies out.
 
 ## When something doesn't work here
 
-Date pickers, right-click menus, and upload buttons inside a frame from another site don't
-work in it yet. Choose **… > Open in a Window** between turns to go on from the same page in an
+Passkeys, month and week pickers, and page zoom don't work in it. Choose **… > Open in a Window** between turns to go on from the same page in an
 ordinary browser window, which the agent uses from then on. You may have to sign in again
 there, and your other tabs here close. Type `/browser off`, then `/browser`, to come back.
 

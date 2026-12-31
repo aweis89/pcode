@@ -574,6 +574,77 @@ import Testing
         #expect(LiveBrowserShortcut(key: "}", flags: [.command, .shift]) == .nextTab)
         #expect(LiveBrowserShortcut(key: "l", flags: [.command, .option]) == nil)
         #expect(LiveBrowserShortcut(key: "k", flags: .command) == nil)
+        #expect(LiveBrowserShortcut(key: "f", flags: .command) == .find)
+        #expect(LiveBrowserShortcut(key: "G", flags: [.command, .shift]) == .findPrevious)
+    }
+
+    @Test func theMacsClipboardGivesTextBeforeItsPictureButAPictureFileAsItself() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        #expect(LiveBrowserClipboard.Content(board) == nil)
+        let image = NSImage(size: NSSize(width: 2, height: 2), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let tiff = try #require(image.tiffRepresentation)
+        board.declareTypes([.tiff, .string], owner: nil)
+        board.setData(tiff, forType: .tiff)
+        guard case .png? = LiveBrowserClipboard.Content(board) else { Issue.record("no picture"); return }
+        board.setString("cells", forType: .string)
+        #expect(LiveBrowserClipboard.Content(board) == .text("cells"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).tiff")
+        try tiff.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        board.clearContents()
+        board.writeObjects([file as NSURL])
+        guard case .png? = LiveBrowserClipboard.Content(board) else { Issue.record("no picture from its file"); return }
+    }
+
+    @Test func aPagesCopyIsOnlyTextOrARealPicture() {
+        #expect(LiveBrowserClipboard.copied(#"{"text":"hi"}"#) == .text("hi"))
+        #expect(LiveBrowserClipboard.copied(#"{"text":""}"#) == nil)
+        #expect(LiveBrowserClipboard.copied(#"{"png":"aGk="}"#) == nil)
+        #expect(LiveBrowserClipboard.copied("nonsense") == nil)
+    }
+
+    @Test func aDownloadGetsAPlainNameOfItsOwnAndIsMarkedAsDownloaded() throws {
+        #expect(LiveBrowserDownloads.name("../../.zshrc") == "_.._.zshrc")
+        #expect(LiveBrowserDownloads.name(".hidden") == "hidden")
+        #expect(LiveBrowserDownloads.name("..") == "download")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let downloads = folder.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("8d1f")
+        try Data("x".utf8).write(to: file)
+        let first = try LiveBrowserDownloads.save(file, as: "a.pdf", in: downloads)
+        #expect(first.lastPathComponent == "a.pdf")
+        #expect(try LiveBrowserDownloads.save(file, as: "a.pdf", in: downloads).lastPathComponent == "a (1).pdf")
+        #expect(try first.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil)
+        // Chrome may put it there itself.
+        #expect(try LiveBrowserDownloads.save(first, as: "b.pdf", in: downloads) == first)
+    }
+
+    @Test func aDateKeepsToItsRangeAndStartsAtNow() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)  // 2027-01-15 08:00 GMT
+        let here = try #require(TimeZone(secondsFromGMT: -9 * 3600))
+        let empty = try #require(LiveBrowserDate(["type": "datetime-local", "value": ""], now: now, here: here))
+        #expect(empty.text(empty.value) == "2027-01-14T23:00")
+        let late = try #require(LiveBrowserDate(["type": "date", "value": "", "max": "2026-12-01"], now: now, here: here))
+        #expect(late.text(late.value) == "2026-12-01")
+        let backwards = try #require(LiveBrowserDate(["type": "date", "value": "2026-02-03", "min": "2027-01-01", "max": "2026-01-01"]))
+        #expect(backwards.text(backwards.value) == "2026-02-03")
+        #expect(LiveBrowserDate(["type": "time", "value": "09:30:15"]).map { $0.text($0.value) } == "09:30")
+        #expect(LiveBrowserDate(["type": "month"]) == nil)
+    }
+
+    @Test func aRightClickMenuOffersOnlyWhatMakesSense() throws {
+        let nobody = try #require(URL(string: "ws://127.0.0.1:1/x"))
+        let browser = LiveBrowser(chrome: nobody, control: nobody)
+        let titles = { (value: [String: Any]) in
+            LiveBrowserMenu(value)?.items(for: browser, at: .zero).filter { !$0.isSeparatorItem }.map(\.title)
+        }
+        #expect(titles(["link": "https://a.b/c"]) == ["Open Link in New Tab", "Copy Link", "Point at This"])
+        #expect(titles(["link": "javascript:alert(1)"]) == ["Point at This"])
+        #expect(titles(["editable": true, "picked": true]) == ["Cut", "Copy", "Paste", "Point at This"])
+        #expect(LiveBrowserMenu(NSNull()) == nil)
     }
 
     @Test func serversAreTheUsersOwnAndThisProjectsComeFirst() {

@@ -49,6 +49,7 @@ private struct LiveBrowserView: View {
             // The top row makes room for the panel's own controls.
             LiveBrowserToolbar(browser: browser, pane: pane)
                 .padding(.trailing, hasTabs ? 0 : PanelControls.width)
+            if browser.finding, browser.status == .live { LiveBrowserFindBar(browser: browser) }
             if browser.isAsking { request.transition(.opacity) }
             if browser.status == .live, let managed = browser.managed { managedNotice(managed) }
             if browser.status == .live, browser.offersToSave, !browser.isAsking { saveOffer }
@@ -56,6 +57,13 @@ private struct LiveBrowserView: View {
                 LiveSurfaceHost(surface: browser.surface)
                 if browser.showsStartPage { LiveBrowserStartPage(browser: browser, project: pane.directory) }
                 if let dialog = browser.dialog { LiveBrowserDialog(browser: browser, dialog: dialog) }
+                if let question = browser.signIn {
+                    LiveBrowserSignInView(question: question) {
+                        browser.answerSignIn($0)
+                        browser.focusPage()
+                    }
+                }
+                if browser.crashed { crashed }
                 if browser.status == .connecting { ProgressView().controlSize(.small) }
                 if browser.status == .closed { closed }
             }
@@ -70,6 +78,16 @@ private struct LiveBrowserView: View {
             .animation(.easeOut(duration: 0.2), value: browser.action == nil)
             .overlay(alignment: .bottomTrailing) { statsBadge }
         }
+    }
+
+    private var crashed: some View {
+        VStack(spacing: 10) {
+            Text("This page crashed.").foregroundStyle(.secondary)
+            Button("Reload") { browser.reopenCrashed() }.buttonStyle(.borderedProminent)
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceColors.background)
     }
 
     private var closed: some View {
@@ -138,6 +156,10 @@ private struct LiveBrowserView: View {
                     .foregroundStyle(notice.failed ? .orange : .secondary)
                 Text(notice.text).lineLimit(3).textSelection(.enabled)
                 Spacer(minLength: 4)
+                if let file = notice.file {
+                    Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                        .controlSize(.small).help("Show in Finder")
+                }
                 Button(action: browser.dismissNotice) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .accessibilityLabel("Dismiss")
@@ -498,6 +520,7 @@ private struct LiveBrowserToolbar: View {
                 Divider()
             }
             Button("New Tab") { browser.newTab() }.disabled(!usable)
+            Button("Find on Page…") { browser.startFinding() }.disabled(browser.showsStartPage || !usable)
             if let logins = browser.logins { loginItems(logins) }
             if !browser.strayPages.isEmpty {
                 Section("Other Tabs") {
@@ -506,7 +529,7 @@ private struct LiveBrowserToolbar: View {
             }
             Button("Open in a Window") { pane.openBrowserInWindow() }
                 .disabled(!usable)
-                .help("For what doesn't work here, such as date pickers. You may have to sign in again there.")
+                .help("For what doesn't work here, such as passkeys. You may have to sign in again there.")
             Toggle("Show Frame Rate and Input Delay", isOn: $browser.showsStats)
             Divider()
             Button("Quit Browser") { pane.quitLiveBrowser() }

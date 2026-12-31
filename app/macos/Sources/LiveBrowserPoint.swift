@@ -60,7 +60,7 @@ struct LiveBrowserPoint {
 extension LiveBrowserSocket {
     /// `call`, for a page that may never answer.
     @MainActor
-    func ask(_ method: String, _ params: Message = [:], seconds: Double = 2) async -> Message? {
+    func ask(_ method: String, _ params: Message = [:], session: String? = nil, seconds: Double = 2) async -> Message? {
         await withCheckedContinuation { (waiting: CheckedContinuation<Message?, Never>) in
             var answered = false
             let answer: @MainActor (Message?) -> Void = { reply in
@@ -68,7 +68,7 @@ extension LiveBrowserSocket {
                 answered = true
                 waiting.resume(returning: reply)
             }
-            call(method, params) { reply in DispatchQueue.main.async { MainActor.assumeIsolated { answer(reply) } } }
+            call(method, params, session: session) { reply in DispatchQueue.main.async { MainActor.assumeIsolated { answer(reply) } } }
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated { answer(nil) } }
         }
     }

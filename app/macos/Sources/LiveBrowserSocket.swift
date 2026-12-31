@@ -45,15 +45,17 @@ final class LiveBrowserSocket: @unchecked Sendable {
 
     func close() { connection.cancel() }
 
-    /// Sends a debugging command. `reply` gets its result, or nil when it failed.
-    func call(_ method: String, _ params: Message = [:], reply: ((Message?) -> Void)? = nil) {
+    /// Sends a debugging command, to one of the page's frames if it names a `session`. `reply` gets its result, or nil when it failed.
+    func call(_ method: String, _ params: Message = [:], session: String? = nil, reply: ((Message?) -> Void)? = nil) {
         queue.async { [self] in
             nextID += 1
             if let reply {
                 if closed { return reply(nil) }
                 waiting[nextID] = reply
             }
-            write(["id": nextID, "method": method, "params": params])
+            var command: Message = ["id": nextID, "method": method, "params": params]
+            command["sessionId"] = session
+            write(command)
         }
     }
 

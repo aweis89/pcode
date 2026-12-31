@@ -280,8 +280,13 @@ final class AppHooksImpl: NSObject, AppHooks {
                 guard let run = pane.composer.onBrowserAction else { return finish(["ok": false]) }
                 return run(action, params, finish)
             }
-            if action == "live_choose", let index = params["index"] as? Int, let x = params["x"] as? Double, let y = params["y"] as? Double {
-                pane.liveBrowser?.choose(index, at: CGPoint(x: x, y: y))
+            if action == "live_choose", let index = params["index"] as? Int, let menu = pane.liveBrowser?.surface.menuForTesting {
+                menu.performActionForItem(at: index)
+                return finish(["ok": true])
+            }
+            if action == "live_sign_in" {
+                let login = (params["name"] as? String).map { (name: $0, password: params["password"] as? String ?? "") }
+                pane.liveBrowser?.answerSignIn(login)
                 return finish(["ok": true])
             }
             if action == "live_window" {

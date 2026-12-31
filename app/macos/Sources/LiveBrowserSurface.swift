@@ -1,9 +1,10 @@
 import AppKit
+import SwiftUI
 
 /// The page itself: draws Chrome's frames and sends it the mouse and keyboard.
 ///
 /// One point here is one CSS pixel there, since the page is kept at this view's size.
-final class LiveBrowserSurface: NSView, LiveSurface {
+final class LiveBrowserSurface: NSView, LiveSurface, NSPopoverDelegate {
     weak var browser: LiveBrowser?
     private let picture = CALayer()
     /// The agent's cursor and what it is using, over the page.
@@ -13,8 +14,11 @@ final class LiveBrowserSurface: NSView, LiveSurface {
     /// The ones watching for shortcuts, for the debug socket's keys.
     static let onScreen = NSHashTable<LiveBrowserSurface>.weakObjects()
     private var pressed: Set<Int> = []
+    private var controlClicking = false
     private var marked = NSRange(location: NSNotFound, length: 0)
-    private var choice: Int?
+    private var datePopover: NSPopover?
+    private var datePicked: (() -> Void)?
+    private var colorPicked: ((String) -> Void)?
     private(set) var menuForTesting: NSMenu?
     private var cursorAsked = Date.distantPast
     private var cursor = NSCursor.arrow
@@ -88,10 +92,11 @@ final class LiveBrowserSurface: NSView, LiveSurface {
     /// What a browser does with these keys, while the page or its address has the keyboard.
     func pageShortcut(_ event: NSEvent) -> Bool {
         guard let browser, browser.status != .closed, let window, event.window === window,
-              window.firstResponder === self || (browser.editingAddress && window.fieldEditorInUse != nil)
+              window.firstResponder === self || ((browser.editingAddress || browser.editingFind) && window.fieldEditorInUse != nil)
         else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        switch LiveBrowserShortcut(key: event.charactersIgnoringModifiers ?? "", flags: flags) {
+        let shortcut = LiveBrowserShortcut(key: event.charactersIgnoringModifiers ?? "", flags: flags)
+        switch shortcut {
         case .address: browser.focusAddress()
         case .newTab: browser.newTab()
         case .closeTab: if let id = browser.shownID { browser.closeTab(id) }
@@ -100,6 +105,10 @@ final class LiveBrowserSurface: NSView, LiveSurface {
         case .reload: browser.reload()
         case .nextTab: browser.showNextTab(1)
         case .previousTab: browser.showNextTab(-1)
+        case .find: browser.startFinding()
+        case .findNext, .findPrevious:
+            guard browser.finding else { return false }
+            browser.find(backwards: shortcut == .findPrevious)
         case nil: return false
         }
         return true
@@ -109,30 +118,82 @@ final class LiveBrowserSurface: NSView, LiveSurface {
         if window != nil { browser?.resize(to: bounds.size) }
     }
 
-    /// Shows a page's dropdown as a menu until it closes. The chosen option's index, if any.
-    func choose(from dropdown: LiveBrowserDropdown, at point: CGPoint) -> Int? {
+    /// Shows a page's dropdown as a menu until it closes. `choose` gets the chosen option's index.
+    func show(_ dropdown: LiveBrowserDropdown, at point: CGPoint, choose: @escaping (Int) -> Void) {
         let menu = NSMenu()
         menu.autoenablesItems = false
         for option in dropdown.options {
-            let item: NSMenuItem = option.index == nil ? .sectionHeader(title: option.label)
-                : NSMenuItem(title: option.label, action: #selector(chooseOption), keyEquivalent: "")
-            item.target = self
-            item.tag = option.index ?? -1
+            guard let index = option.index else {
+                menu.addItem(.sectionHeader(title: option.label))
+                continue
+            }
+            let item = BlockMenuItem(option.label) { choose(index) }
             item.isEnabled = option.enabled
-            item.state = option.index == dropdown.selected ? .on : .off
+            item.state = index == dropdown.selected ? .on : .off
             menu.addItem(item)
         }
-        choice = nil
-        menuForTesting = menu
-        // A background test build has no real pointer to track the menu with.
-        guard ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"] == nil || window?.isKeyWindow == true else { return nil }
-        menu.popUp(positioning: menu.items.first { $0.state == .on }, at: point, in: self)
-        // The menu took the button's release with it.
-        pressed.removeAll()
-        return choice
+        present(menu, on: menu.items.first { $0.state == .on }, at: point)
     }
 
-    @objc private func chooseOption(_ item: NSMenuItem) { choice = item.tag }
+    func show(_ items: [NSMenuItem], at point: CGPoint) {
+        let menu = NSMenu()
+        items.forEach(menu.addItem)
+        present(menu, on: nil, at: point)
+    }
+
+    private func present(_ menu: NSMenu, on item: NSMenuItem?, at point: CGPoint) {
+        menuForTesting = menu
+        // A background test build has no real pointer to track the menu with.
+        guard ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"] == nil || window?.isKeyWindow == true else { return }
+        menu.popUp(positioning: item, at: point, in: self)
+        // The menu took the button's release with it.
+        pressed.removeAll()
+    }
+
+    // MARK: Pickers
+
+    func pickDate(_ date: LiveBrowserDate, at point: CGPoint, _ set: @escaping (String) -> Void, done: @escaping () -> Void) {
+        closePickers()
+        guard window != nil else { return done() }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(
+            rootView: LiveBrowserDateView(date: date, set: set) { [weak popover] in popover?.close() })
+        datePicked = done
+        popover.delegate = self
+        datePopover = popover
+        popover.show(relativeTo: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8), of: self, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard notification.object as? NSPopover === datePopover else { return }
+        datePopover = nil
+        datePicked?()
+        datePicked = nil
+    }
+
+    /// In macOS's own panel, which stays open to try colors with.
+    func pickColor(_ color: NSColor, _ set: @escaping (String) -> Void) {
+        colorPicked = nil  // The last field's, or it would get this one's color.
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        panel.color = color
+        panel.setTarget(self)
+        panel.setAction(#selector(colorChanged))
+        colorPicked = set
+        panel.orderFront(nil)
+    }
+
+    @objc private func colorChanged(_ panel: NSColorPanel) { colorPicked?(panel.color.inputHex) }
+
+    /// Their page is going, or going out of sight.
+    func closePickers() {
+        datePopover?.close()
+        guard colorPicked != nil else { return }
+        colorPicked = nil
+        NSColorPanel.shared.setTarget(nil)
+        NSColorPanel.shared.close()
+    }
 
     // MARK: Mouse
 
@@ -154,24 +215,39 @@ final class LiveBrowserSurface: NSView, LiveSurface {
             modifiers: LiveBrowserKeys.modifiers(event.modifierFlags))
     }
 
+    /// Control-click is a right-click, until the button is let go.
+    private func button(_ event: NSEvent) -> Int {
+        switch event.type {
+        case .leftMouseDown:
+            controlClicking = event.modifierFlags.contains(.control)
+            return controlClicking ? 1 : 0
+        case .leftMouseUp, .leftMouseDragged: return controlClicking ? 1 : 0
+        case .rightMouseDown, .rightMouseUp, .rightMouseDragged: return 1
+        default: return event.buttonNumber
+        }
+    }
+
     private func press(_ event: NSEvent) {
         window?.makeFirstResponder(self)
         if browser?.picking == true {
             browser?.pick(at: convert(event.locationInWindow, from: nil))
             return
         }
-        pressed.insert(event.buttonNumber)
-        send("mousePressed", event, button: event.buttonNumber)
+        let button = button(event)
+        pressed.insert(button)
+        send("mousePressed", event, button: button)
     }
 
     private func release(_ event: NSEvent) {
-        guard pressed.remove(event.buttonNumber) != nil else { return }
-        send("mouseReleased", event, button: event.buttonNumber)
+        let button = button(event)
+        guard pressed.remove(button) != nil else { return }
+        send("mouseReleased", event, button: button)
     }
 
     private func drag(_ event: NSEvent) {
-        guard pressed.contains(event.buttonNumber) else { return }
-        send("mouseMoved", event, button: event.buttonNumber)
+        let button = button(event)
+        guard pressed.contains(button) else { return }
+        send("mouseMoved", event, button: button)
     }
 
     override func mouseDown(with event: NSEvent) { press(event) }
@@ -256,10 +332,9 @@ final class LiveBrowserSurface: NSView, LiveSurface {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         switch (flags, key) {
-        case ([.command], "c"): browser?.copySelection(cut: false)
-        case ([.command], "x"): browser?.copySelection(cut: true)
-        case ([.command], "v"):
-            if let text = NSPasteboard.general.string(forType: .string) { browser?.insertText(text) }
+        case ([.command], "c"): browser?.copy()
+        case ([.command], "x"): browser?.copy(cut: true)
+        case ([.command], "v"): browser?.paste()
         case ([.command], "a"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["selectAll"]))
         case ([.command], "z"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["undo"]))
         case ([.command, .shift], "z"): browser?.key(LiveBrowserKeys.down(event, typed: nil, commands: ["redo"]))
@@ -317,7 +392,7 @@ extension NSWindow {
 
 /// The browser keys the live page answers itself.
 enum LiveBrowserShortcut: Equatable {
-    case address, newTab, closeTab, back, forward, reload, nextTab, previousTab
+    case address, newTab, closeTab, back, forward, reload, nextTab, previousTab, find, findNext, findPrevious
 
     init?(key: String, flags: NSEvent.ModifierFlags) {
         switch (flags, key.lowercased()) {
@@ -327,6 +402,9 @@ enum LiveBrowserShortcut: Equatable {
         case ([.command], "["): self = .back
         case ([.command], "]"): self = .forward
         case ([.command], "r"): self = .reload
+        case ([.command], "f"): self = .find
+        case ([.command], "g"): self = .findNext
+        case ([.command, .shift], "g"): self = .findPrevious
         case ([.command, .shift], "]"), ([.command, .shift], "}"), ([.control], "\t"): self = .nextTab
         case ([.command, .shift], "["), ([.command, .shift], "{"), ([.control, .shift], "\u{19}"), ([.control, .shift], "\t"):
             self = .previousTab
