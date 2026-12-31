@@ -221,6 +221,10 @@ import WebKit
             window.facts = [style.color, style.backgroundColor, document.documentElement.style.margin].join(' ')</script>
             """.utf8))
         #expect(try await answer("window.facts", from: page) == "rgb(18, 52, 86) rgb(255, 0, 0) 1px")
+        // An open page follows a change of theme.
+        WebPage.colors["text"] = "#0a141e"
+        _ = try await page.callAsyncJavaScript("await new Promise(done => setTimeout(done, 100))", contentWorld: .page)
+        #expect(try await answer("getComputedStyle(document.body).color", from: page) == "rgb(10, 20, 30)")
         page.close()
         // Another look is another picture.
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -267,6 +271,8 @@ import WebKit
 
         // What is being marked stays as it is until the reader is done.
         view.toggleMarking()
+        #expect(!InspectorEscapeMonitor.shouldHandleEscape(firstResponder: view, allowInTextView: false, allowInWebView: true))
+        view.show(html("lost"))
         view.show(html("three"))
         #expect(view.coming == nil && view.page === second)
         view.layoutSubtreeIfNeeded()
@@ -277,7 +283,19 @@ import WebKit
         view.cancelOperation(nil)
         #expect(view.marker == nil)
         try await wait { view.page !== second }
-        #expect(try await answer("window.ready", from: try #require(view.page)) == "three")
+        let third = try #require(view.page)
+        #expect(try await answer("window.ready", from: third) == "three")
+
+        // Changed and changed back while marking: what shows is already right.
+        view.toggleMarking()
+        view.show(html("four"))
+        view.show(html("three"))
+        view.toggleMarking()
+        #expect(view.coming == nil && view.page === third)
+        // One that breaks leaves the one before it.
+        view.show(html("broken"))
+        try #require(view.coming).onStop()
+        #expect(view.page === third && view.coming == nil)
         view.close()
     }
 

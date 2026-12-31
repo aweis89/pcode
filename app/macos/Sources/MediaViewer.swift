@@ -355,7 +355,7 @@ final class MediaViewer: NSView {
         showDetail(nil)
         let kind = MarkdownImage.Kind(file)
         sourceButton.isHidden = kind != .page
-        besideButton.isHidden = kind != .page || showBeside == nil
+        besideButton.isHidden = kind != .page || showBeside == nil || !ExternalEditor.canOpenInInspectorFiles(atPath: file.path)
         browserButton.isHidden = kind != .page
         switch kind {
         case .image, .vector:
@@ -654,7 +654,7 @@ final class MediaViewer: NSView {
         if let selector = self.area, let stage {
             selector.frame = bounds
             selector.limits = showing(in: stage)
-            if selector.area.map({ !selector.limits.contains($0) }) == true { selector.clear() }
+            if selector.area.map({ !selector.limits.contains($0) }) == true, marker?.letGo() != true { selector.clear() }
         }
         placeResizer()
     }
@@ -826,7 +826,7 @@ final class MediaViewer: NSView {
             return true
         }
         // What is typed into a note is the note's.
-        if marker?.isTyping == true, event.keyCode != 53 { return false }
+        if let marker, marker.isTyping, event.keyCode != 53 || marker.isComposing { return false }
         // What is typed into a page is the page's, except the way out.
         if (stage as? WebPageView)?.isFocused == true, event.keyCode != 53 { return false }
         if modifiers.subtracting(.shift).isEmpty, zoom(event.charactersIgnoringModifiers) { return true }
@@ -1002,9 +1002,12 @@ final class MediaViewer: NSView {
         selector.onCancel = { [weak self] in self?.endArea() }
         selector.onAsk = { [weak self] in self?.ask(aboutArea: $0) }
         marker?.onFail = { [weak self] in self?.showDetail("Couldn’t read that part of the page") }
-        marker?.onAdd = { [weak self] quote, isLast in
-            guard let self else { return }
+        marker?.onAdd = { [weak self, weak marker, ask] quote, isLast in
+            // Closed before the page had answered.
+            guard let self, window != nil else { return ask?(quote) ?? () }
             marked.append(quote)
+            // The reader has gone on to another file: it goes along when they close this.
+            guard self.marker === marker else { return }
             if isLast { return onDismiss() }
             showDetail(marked.count == 1 ? "1 part marked" : "\(marked.count) parts marked")
         }

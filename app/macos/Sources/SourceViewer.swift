@@ -234,7 +234,9 @@ struct SourceViewer: View {
                     path: buffer.path
                 )
             } else if store.pagePaths.contains(buffer.path) {
-                PagePreview(file: URL(fileURLWithPath: buffer.path), html: buffer.diskText, ask: actions.addQuote)
+                PagePreview(file: URL(fileURLWithPath: buffer.path), html: buffer.diskText, ask: actions.addQuote) {
+                    store.showsPage(false, for: buffer.path)
+                }
                     .id("page:\(buffer.path)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if buffer.isMarkdown && store.markdownReaderMode {

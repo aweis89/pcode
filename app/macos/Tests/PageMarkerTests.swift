@@ -46,6 +46,14 @@ import WebKit
         #expect(isDone())
     }
 
+    private func frame(of selector: String, in page: WebPageView) async throws -> CGRect {
+        let box = try #require(try await page.evaluateJavaScript("""
+            (() => { const b = document.querySelector('\(selector)').getBoundingClientRect(), s = visualViewport.scale;
+              return [b.left, b.top, b.width, b.height].map(n => n * s); })()
+            """) as? [Double])
+        return CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+    }
+
     private func key(_ code: UInt16, _ text: String, in window: NSWindow) throws -> NSEvent {
         try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
@@ -74,6 +82,22 @@ import WebKit
         let moved = try #require(await shown.page.element(at: CGPoint(x: 160, y: 50)))
         #expect(moved.selector == "#save")
         #expect(abs(moved.rect.minY - 30) < 1.5)
+
+        // Pinched, then moved about, it is still what shows under the pointer.
+        shown.page.setMagnification(2, centeredAt: .zero)
+        for place in [CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 30)] {
+            await shown.page.scroll(to: place)
+            try await Task.sleep(for: .milliseconds(200))
+            let whole = try #require(await shown.page.element(at: CGPoint(x: 5, y: 5)))
+            let button = try await frame(of: "#save", in: shown.page)
+            let found = try #require(await shown.page.element(at: CGPoint(x: button.midX, y: button.midY)))
+            #expect(found.selector == "#save" && whole.selector != "#save")
+            #expect(abs(found.rect.width - 240) < 2 && abs(found.rect.midX - button.midX) < 2)
+            // What shows there is red.
+            let picture = try #require(await shown.page.picture(of: found.rect.insetBy(dx: 100, dy: 36)))
+            let color = try #require(NSBitmapImageRep(cgImage: picture).colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+            #expect(color.redComponent > 0.8 && color.blueComponent < 0.4)
+        }
     }
 
     @Test func severalPartsWithNotesGoTogether() async throws {
@@ -145,6 +169,51 @@ import WebKit
         #expect(shown.viewer.handles(escape))
         try await wait { quotes.count == 1 }
         quotes.compactMap(\.picture).forEach { try? FileManager.default.removeItem(at: $0) }
+    }
+
+    @Test func aNoteIsNotLostWhenTheViewClosesFirst() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var quotes: [ComposerQuote] = []
+        let shown = try await open { quotes.append($0) }
+        shown.viewer.toggleArea()
+        let selector = try #require(shown.viewer.area), marker = try #require(shown.viewer.marker)
+        marker.pick(at: try button(in: shown))
+        try await wait { selector.area != nil }
+        marker.add(isLast: true)
+        shown.viewer.onDismiss()
+        try await wait { quotes.count == 1 }
+        quotes.compactMap(\.picture).forEach { try? FileManager.default.removeItem(at: $0) }
+    }
+
+    @Test func aLateAnswerDoesNotUndoWhatCameNext() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var quotes: [ComposerQuote] = []
+        let shown = try await open { quotes.append($0) }
+        shown.viewer.toggleArea()
+        let selector = try #require(shown.viewer.area), marker = try #require(shown.viewer.marker)
+        // A box begun before the page has said what was clicked.
+        marker.pick(at: try button(in: shown))
+        let corner = selector.convert(CGPoint(x: 300, y: 200), from: shown.page)
+        selector.begin(at: corner)
+        selector.extend(to: CGPoint(x: corner.x + 90, y: corner.y + 50))
+        try await Task.sleep(for: .milliseconds(300))
+        selector.end()
+        #expect(selector.area?.size == CGSize(width: 90, height: 50))
+        // Escape while it is being added takes it back.
+        marker.add(isLast: false)
+        #expect(marker.letGo())
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(quotes.isEmpty)
+        shown.viewer.onDismiss()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(quotes.isEmpty)
+    }
+
+    @Test func whatAPageSaysCannotHideOrLeaveItsQuotes() {
+        #expect(PageMark.line("a`\u{301}b`") == "a'\u{301}b'")
+        #expect(PageMark.line("a\u{E0041}\u{200B}\u{202E} \n\t b\u{7}") == "a b")
+        #expect(PageMark.line("x" + String(repeating: "\u{301}", count: 50_000)).unicodeScalars.count == 201)
+        #expect(PageMark.line("  é 漢字 🎉 ") == "é 漢字 🎉")
     }
 
     @Test func aPageSaysWhatItIsSetTo() async throws {

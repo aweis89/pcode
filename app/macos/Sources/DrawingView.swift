@@ -1,8 +1,10 @@
 import AppKit
 
 extension ThemedDrawing {
-    /// The colours a drawing's names stand for on this canvas.
-    static func colors(_ theme: TranscriptTheme) -> [String: String] {
+    /// The colours a drawing's names stand for on this canvas. A transcript can have an accent of
+    /// its own; `palette` takes another's.
+    static func colors(_ theme: TranscriptTheme, palette: AppPalette? = nil) -> [String: String] {
+        let accent = palette?.color(.accent) ?? theme.accent, palette = palette ?? theme.palette
         func hex(_ color: NSColor) -> String {
             var hex = "#808080"
             NSAppearance(named: theme.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
@@ -17,9 +19,9 @@ extension ThemedDrawing {
         }
         return [
             "text": hex(theme.foreground), "muted": faded(0.3), "line": faded(0.5), "card": hex(theme.codeBackground),
-            "accent": hex(theme.accent), "info": hex(theme.palette.color(.running)),
-            "success": hex(theme.palette.color(.success)), "warning": hex(theme.palette.color(.attention)),
-            "danger": hex(theme.palette.color(.error)), "background": hex(theme.background),
+            "accent": hex(accent), "info": hex(palette.color(.running)),
+            "success": hex(palette.color(.success)), "warning": hex(palette.color(.attention)),
+            "danger": hex(palette.color(.error)), "background": hex(theme.background),
         ]
     }
 }

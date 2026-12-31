@@ -146,8 +146,7 @@ enum LiveBrowserPick {
         let html = (element["html"] as? String ?? "").replacingOccurrences(of: "```", with: "'''").prefix(1500)
         // One line and no backticks, or the page could write outside its quotes.
         func line(_ key: String) -> String {
-            let text = (element[key] as? String ?? "").replacingOccurrences(of: "`", with: "'")
-            return String(text.components(separatedBy: .newlines).joined(separator: " ").prefix(300))
+            PageMark.line(element[key] as? String ?? "", to: 300)
         }
         var facts = ["selector: `\(line("selector"))`", "size: \(line("box"))"]
         let components = names(origin?["components"], #"^[A-Z][\w.$]{1,60}$"#)

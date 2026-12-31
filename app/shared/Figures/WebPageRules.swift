@@ -17,8 +17,11 @@ enum WebPage {
     // MARK: The app's colours
 
     /// What the app draws its text and diagrams in now, as `#rrggbb` by `ThemedDrawing.colorNames`,
-    /// and `background`. Set by each app.
-    @MainActor static var colors: [String: String] = [:]
+    /// and `background`. Set by each app, the same for all its sessions.
+    @MainActor static var colors: [String: String] = [:] {
+        didSet { if colors != oldValue { NotificationCenter.default.post(name: colorsChanged, object: nil) } }
+    }
+    static let colorsChanged = Notification.Name("pcode.page-colors")
 
     /// Gives a page the colours as `var(--pcode-text)` and so on. One that names none is
     /// untouched, and one opened in a browser needs a fallback of its own.

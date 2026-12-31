@@ -979,6 +979,8 @@ struct InspectorEscapeMonitor: NSViewRepresentable {
     ) -> Bool {
         // A live page or sandboxed app has uses of its own for Escape.
         if firstResponder is LiveSurface { return false }
+        // It leaves pointing at a page first.
+        if (firstResponder as? PagePreviewView)?.marker != nil { return false }
         // Never swallow Escape during active IME composition.
         if let inputClient = firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
             return false

@@ -515,6 +515,8 @@ final class InspectorFilesStore: ObservableObject {
         let resolved = resolvePath(rawPath)
         guard !resolved.isEmpty else { return nil }
         followedPaths.remove(resolved)
+        // A line is one of the source.
+        if line != nil { showsPage(false, for: resolved) }
 
         let normalizedLine = line.map { max(1, $0) }
         let highlightRange: ClosedRange<Int>? = {
@@ -718,6 +720,7 @@ final class InspectorFilesStore: ObservableObject {
         guard let idx = openBuffers.firstIndex(where: { $0.path == path }) else { return }
         openBuffers.remove(at: idx)
         followedPaths.remove(path)
+        showsPage(false, for: path)
         if activeFilePath == path {
             lastSaveError = nil
             if openBuffers.isEmpty {

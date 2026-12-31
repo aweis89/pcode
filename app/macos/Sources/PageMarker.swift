@@ -9,9 +9,13 @@ import WebKit
     private let page: WebPageView
     private let file: URL
     private var element: WebPageView.Element?
+    /// Where the pointer is, over the page.
+    private var pointer: CGPoint?
     /// One question to the page at a time while the pointer moves.
     private var isLooking = false
-    private var isAdding = false
+    /// Raised by whatever the reader does next. A page answers late, and an answer to something
+    /// they have moved on from must not change what they are doing now.
+    private var step = 0
     /// Marked, and the reader is done with it when `isLast`.
     var onAdd: (_ quote: ComposerQuote, _ isLast: Bool) -> Void = { _, _ in }
     var onFail: () -> Void = {}
@@ -21,6 +25,7 @@ import WebKit
         self.file = file
         selector = AreaSelector(controls: bar)
         selector.onHover = { [weak self] in self?.look(at: $0) }
+        selector.onBegin = { [weak self] in self?.step += 1 }
         selector.onClick = { [weak self] in self?.pick(at: $0) }
         selector.onScroll = { [weak page] in page?.scrollWheel(with: $0) }
         selector.onBox = { [weak self] in
@@ -33,10 +38,14 @@ import WebKit
 
     /// Whether the reader is writing a note, so keys are text.
     var isTyping: Bool { bar.isEditing }
+    /// Whether Escape belongs to the input method.
+    var isComposing: Bool { bar.isComposing }
 
-    /// Let go of what is marked; false when nothing was.
+    /// Let go of what is marked, even while it is being added; false when nothing was.
     func letGo() -> Bool {
         guard selector.area != nil else { return false }
+        step += 1
+        selector.isLocked = false
         element = nil
         bar.note = ""
         selector.clear()
@@ -44,20 +53,28 @@ import WebKit
         return true
     }
 
-    private func look(at point: CGPoint) {
+    private func look(at point: CGPoint?) {
+        pointer = point
+        guard let point else { return selector.hovered = nil }
         guard !isLooking else { return }
         isLooking = true
         Task {
             let found = await page.element(at: selector.convert(point, to: page))
             isLooking = false
-            guard selector.area == nil else { return }
+            guard selector.area == nil, let pointer else { return selector.hovered = nil }
+            // It moved on meanwhile.
+            guard pointer == point else { return look(at: pointer) }
             selector.hovered = found.map { selector.convert($0.rect, from: page).intersection(selector.limits) }
         }
     }
 
     func pick(at point: CGPoint) {
+        step += 1
+        let asked = step
         Task {
-            guard let found = await page.element(at: selector.convert(point, to: page)) else { return onFail() }
+            let found = await page.element(at: selector.convert(point, to: page))
+            guard asked == step else { return }
+            guard let found else { return onFail() }
             element = found
             selector.mark(selector.convert(found.rect, from: page))
             bar.focus()
@@ -65,11 +82,13 @@ import WebKit
     }
 
     func add(isLast: Bool) {
-        guard let area = selector.area, !isAdding else { return }
-        isAdding = true
+        guard let area = selector.area, !selector.isLocked else { return }
+        selector.isLocked = true
+        step += 1
+        let asked = step
         let box = selector.convert(area, to: page), element = element, note = bar.note, file = file
+        // Kept alive until it is done: the reader may close the page right after adding.
         Task {
-            defer { isAdding = false }
             let settings = await page.settings()
             // With a little around an element, to show what it sits against.
             let around = (element == nil ? box : box.insetBy(dx: -24, dy: -24)).intersection(page.bounds)
@@ -77,6 +96,8 @@ import WebKit
             let saved = await Task.detached {
                 image.flatMap { MediaArea.save(CGRect(x: 0, y: 0, width: $0.width, height: $0.height), of: $0, backing: nil) }
             }.value
+            guard asked == step else { return }
+            selector.isLocked = false
             guard let quote = PageMark(element: element, box: box, size: page.bounds.size, note: note, settings: settings)
                 .quote(of: file, picture: saved) else { return onFail() }
             _ = letGo()
@@ -121,8 +142,21 @@ struct PageMark {
 
     /// One line and no backticks, or the page could write outside its quotes.
     static func line(_ text: String, to length: Int = 200) -> String {
-        let one = text.replacingOccurrences(of: "`", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return one.count > length ? one.prefix(length) + "…" : one
+        // By scalar: a mark joined to a backtick hides it from a search for one, any number of them
+        // count as one character, and some text can't be seen at all.
+        var kept = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == "`" {
+                kept.append("'")
+            } else if scalar.properties.isWhitespace {
+                if let last = kept.last, last != " " { kept.append(" ") }
+            } else if !scalar.properties.isDefaultIgnorableCodePoint,
+                      ![.control, .format, .privateUse, .unassigned].contains(scalar.properties.generalCategory) {
+                kept.append(scalar)
+            }
+            if kept.count > length { return String(kept.prefix(length)) + "…" }
+        }
+        return String(kept).trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -139,17 +173,17 @@ extension WebPageView {
 
     /// Runs apart from the page's own scripts, so it can't answer for itself.
     func element(at point: CGPoint) async -> Element? {
-        // A page can be zoomed as a whole, and pinched to show only a part.
-        guard let part = await ask("[visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.scale]") as? [Double],
-              part.count == 3, part[2] > 0 else { return nil }
-        let scale = part[2] * pageZoom
-        let there = CGPoint(x: point.x / scale + part[0], y: point.y / scale + part[1])
+        // A page can be zoomed as a whole, and pinched. Pinched, `visualViewport` has an offset too,
+        // but WebKit on the Mac already counts from what shows.
+        guard let pinch = await ask("visualViewport.scale") as? Double, pinch > 0 else { return nil }
+        let scale = pinch * pageZoom
+        let there = CGPoint(x: point.x / scale, y: point.y / scale)
         guard let found = await ask(LiveBrowserScripts.describe(at: there)) as? [String: Any],
               let rect = found["rect"] as? [Double], rect.count == 4 else { return nil }
         func text(_ key: String) -> String { found[key] as? String ?? "" }
         return Element(
             rect: CGRect(
-                x: (rect[0] - part[0]) * scale, y: (rect[1] - part[1]) * scale, width: rect[2] * scale, height: rect[3] * scale),
+                x: rect[0] * scale, y: rect[1] * scale, width: rect[2] * scale, height: rect[3] * scale),
             selector: text("selector"), box: text("box"), text: text("text"), html: text("html"))
     }
 
@@ -265,6 +299,7 @@ private final class PageNoteBar: NSView, NSTextFieldDelegate {
         set { field.stringValue = newValue }
     }
     var isEditing: Bool { field.currentEditor() != nil }
+    var isComposing: Bool { (field.currentEditor() as? NSTextView)?.hasMarkedText() == true }
 
     func focus() { window?.makeFirstResponder(field) }
 

@@ -810,7 +810,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
-        WebPage.colors = ThemedDrawing.colors(theme)
+        WebPage.colors = ThemedDrawing.colors(theme, palette: .current)
         marks.theme = theme
         marks.ticks = { [weak self] in self?.transcriptDocumentView.markTicks(height: $0) ?? [] }
         marks.onPick = { [weak self] in self?.transcriptDocumentView.jump(to: $0) }
@@ -1091,7 +1091,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         findScopeBackdrop.appearance = appearance
         findScopeBackdrop.updateColors()
         marks.theme = theme
-        WebPage.colors = ThemedDrawing.colors(theme)
+        WebPage.colors = ThemedDrawing.colors(theme, palette: .current)
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)

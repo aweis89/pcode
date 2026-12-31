@@ -1,6 +1,6 @@
 ---
 name: design-system
-description: Write a short DESIGN.md of this project's real colors, type, spacing and components, so mockups and UI changes match it. Use when asked to document or sync the design system, or before mocking up a screen in a project that has no DESIGN.md.
+description: Write a short DESIGN.md of this project's real colors, type, spacing and components, so mockups match it.
 ---
 
 # Design system

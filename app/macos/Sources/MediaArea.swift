@@ -15,8 +15,12 @@ final class AreaSelector: NSView {
     var onClick: ((CGPoint) -> Void)?
     /// A box was drawn by hand.
     var onBox: () -> Void = {}
-    /// The pointer moved with nothing marked yet.
-    var onHover: ((CGPoint) -> Void)?
+    /// The pointer moved with nothing marked yet; nil when it left.
+    var onHover: ((CGPoint?) -> Void)?
+    /// A press, which may become a box or a click.
+    var onBegin: () -> Void = {}
+    /// What is marked is being read: it stays as it is.
+    var isLocked = false
     /// Scrolled with nothing marked yet, over something that scrolls.
     var onScroll: ((NSEvent) -> Void)?
     /// What a click would pick.
@@ -70,10 +74,9 @@ final class AreaSelector: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard area == nil, limits.contains(point) else { return hovered = nil }
-        onHover?(point)
+        onHover?(area == nil && limits.contains(point) ? point : nil)
     }
-    override func mouseExited(with event: NSEvent) { hovered = nil }
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
 
     @objc func askPressed() { if let area { onAsk(area) } }
 
@@ -95,6 +98,8 @@ final class AreaSelector: NSView {
 
     /// Begin a box at `point`, which may come from a drag another view saw first.
     func begin(at point: CGPoint) {
+        guard !isLocked else { return }
+        onBegin()
         start = clamped(point)
         hovered = nil
         area = nil
@@ -110,10 +115,10 @@ final class AreaSelector: NSView {
     }
 
     func end() {
-        let point = start
+        guard let point = start else { return }
         start = nil
         guard let area, area.width >= Self.least, area.height >= Self.least else {
-            guard let onClick, let point else { return onCancel() }
+            guard let onClick else { return onCancel() }
             clear()
             return onClick(point)
         }

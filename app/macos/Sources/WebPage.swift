@@ -321,8 +321,11 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
         navigationDelegate = self
         uiDelegate = self
         allowsMagnification = true
+        NotificationCenter.default.addObserver(self, selector: #selector(recolor), name: WebPage.colorsChanged, object: nil)
         WebPage.load(in: self) { [weak self] in self?.onStop() }
     }
+
+    @objc private func recolor() { evaluateJavaScript(WebPage.colorStyle, in: nil, in: .defaultClient) }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 

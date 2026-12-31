@@ -10,8 +10,9 @@ struct PagePreview: NSViewRepresentable {
     /// The file as it is saved.
     let html: String
     let ask: (ComposerQuote) -> Void
+    let showSource: () -> Void
 
-    func makeNSView(context: Context) -> PagePreviewView { PagePreviewView(file: file, ask: ask) }
+    func makeNSView(context: Context) -> PagePreviewView { PagePreviewView(file: file, ask: ask, showSource: showSource) }
     func updateNSView(_ view: PagePreviewView, context: Context) { view.show(html) }
     static func dismantleNSView(_ view: PagePreviewView, coordinator: ()) { view.close() }
 }
@@ -19,28 +20,31 @@ struct PagePreview: NSViewRepresentable {
 final class PagePreviewView: NSView {
     private let file: URL
     private let ask: (ComposerQuote) -> Void
+    private let showSource: () -> Void
     private(set) var page: WebPageView?
     /// The next one, until it has loaded.
     private(set) var coming: WebPageView?
     private(set) var marker: PageMarker?
-    private var html: String?
-    /// Saved while the reader was marking the page they saw.
-    private var waiting: String?
+    /// The file as last saved, which waits while the reader marks the page they see.
+    private var wanted: String?
+    private var pageHTML: String?
+    private var comingHTML: String?
     private let bar = NSStackView()
     private let status = NSTextField(labelWithString: "")
     private(set) lazy var askButton = MediaIconButton("text.bubble", "Add to Message") { [weak self] in self?.addPage() }
     private(set) lazy var markButton = MediaIconButton("cursorarrow.rays", MediaViewer.markLabel) { [weak self] in self?.toggleMarking() }
     private lazy var largeButton = MediaIconButton("arrow.up.left.and.arrow.down.right", "Open large view") { [weak self] in
         guard let self else { return }
-        _ = WorkspacePreview.showMedia([file], at: 0, ask: ask, source: { _ in }, from: self)
+        _ = WorkspacePreview.showMedia([file], at: 0, ask: ask, source: { [showSource] _ in showSource() }, from: self)
     }
     private static let barHeight: CGFloat = 30
     /// Show the new page by then, however slow a library of its is.
     private static let secondsToLoad: TimeInterval = 5
 
-    init(file: URL, ask: @escaping (ComposerQuote) -> Void) {
+    init(file: URL, ask: @escaping (ComposerQuote) -> Void, showSource: @escaping () -> Void = {}) {
         self.file = file
         self.ask = ask
+        self.showSource = showSource
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
@@ -62,24 +66,45 @@ final class PagePreviewView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     func show(_ html: String) {
-        guard html != self.html else { return }
-        guard marker == nil else { return waiting = html }
-        self.html = html
-        coming?.close()
-        coming?.removeFromSuperview()
-        let next = WebPageView(Data(html.utf8))
+        guard html != wanted else { return }
+        wanted = html
+        loadWanted()
+    }
+
+    private func loadWanted() {
+        guard marker == nil, let wanted, wanted != (coming == nil ? pageHTML : comingHTML) else { return }
+        dropComing()
+        // Changed back to what shows.
+        guard wanted != pageHTML else { return }
+        let next = WebPageView(Data(wanted.utf8))
         coming = next
-        next.onStop = { [weak self, weak next] in
-            guard let self, let next else { return }
-            if next === coming { swap(to: next) }
-            status.stringValue = "This page stopped working"
-        }
+        comingHTML = wanted
+        next.onStop = { [weak self, weak next] in next.map { self?.stopped($0) } }
         next.onLoad = { [weak self, weak next] in next.map { self?.swap(to: $0) } }
         // Under the page showing now: one out of the window would not run its animations.
         addSubview(next, positioned: .below, relativeTo: page ?? bar)
         needsLayout = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondsToLoad) { [weak self, weak next] in
             next.map { self?.swap(to: $0) }
+        }
+    }
+
+    private func dropComing() {
+        coming?.close()
+        coming?.removeFromSuperview()
+        coming = nil
+        comingHTML = nil
+    }
+
+    private func stopped(_ stopped: WebPageView) {
+        if stopped === coming, page != nil {
+            // The one before still works. Kept as `pageHTML`, so only another save tries again.
+            pageHTML = comingHTML
+            dropComing()
+            status.stringValue = "The new version stopped working"
+        } else {
+            if stopped === coming { finish(stopped) }
+            status.stringValue = "This page stopped working"
         }
     }
 
@@ -95,19 +120,15 @@ final class PagePreviewView: NSView {
     private func finish(_ next: WebPageView) {
         // Another save may have come in between.
         guard next === coming else { return }
-        guard marker == nil else {
-            // What is being marked stays; this one is loaded again afterwards.
-            waiting = html
-            html = nil
-            coming = nil
-            next.close()
-            return next.removeFromSuperview()
-        }
+        // What is being marked stays; this is loaded again afterwards.
+        guard marker == nil else { return dropComing() }
         let hadKeyboard = page?.isFocused == true
         page?.close()
         page?.removeFromSuperview()
         page = next
+        pageHTML = comingHTML
         coming = nil
+        comingHTML = nil
         status.stringValue = ""
         if hadKeyboard { window?.makeFirstResponder(next) }
         askButton.show("text.bubble", "Add to Message")
@@ -129,9 +150,10 @@ final class PagePreviewView: NSView {
         guard let page else { return }
         let marker = PageMarker(page, file: file)
         marker.selector.onCancel = { [weak self] in self?.endMarking() }
-        marker.onAdd = { [weak self] quote, isLast in
-            self?.ask(quote)
-            if isLast { self?.endMarking() }
+        marker.onAdd = { [weak self, weak marker, ask] quote, isLast in
+            // Also when the panel has closed since.
+            ask(quote)
+            if isLast, let self, self.marker === marker { endMarking() }
         }
         marker.onFail = { [weak self] in self?.status.stringValue = "Couldn’t read that part of the page" }
         self.marker = marker
@@ -147,10 +169,7 @@ final class PagePreviewView: NSView {
         marker = nil
         markButton.contentTintColor = .secondaryLabelColor
         status.stringValue = ""
-        if let waiting {
-            self.waiting = nil
-            show(waiting)
-        }
+        loadWanted()
     }
 
     override func cancelOperation(_ sender: Any?) {
