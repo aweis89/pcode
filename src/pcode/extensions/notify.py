@@ -97,7 +97,8 @@ def setup(pcode) -> None:
         """Ask the user 1-4 questions with answers to pick from.
 
         They can always type their own answer, so don't add an "Other" option. Returns
-        at once: the answer comes as the user's next message.
+        at once. The session displays the questions and options inline where you ask.
+        The user can send answers together or in separate messages.
 
         Args:
             questions: Related questions, asked together.
@@ -114,8 +115,7 @@ def setup(pcode) -> None:
         # A session has one card. Replacing it would throw away a half-given answer.
         if await asyncio.to_thread(notif.has_open_question, session_dir, session_id):
             raise ToolFailed(
-                "Not asked: the user hasn't answered your earlier question, and it is still in "
-                "front of them. Carry on with work that doesn't depend on it, or end your turn."
+                "Not asked: your earlier question is still open in the conversation."
             )
         only = asked[0] if len(asked) == 1 else None
         topics = ", ".join(item.header or item.question for item in asked)
@@ -132,6 +132,7 @@ def setup(pcode) -> None:
                 workspace=workspace,
                 title=session_title(session_dir, session_id),
                 questions=asked,
+                tool_call_id=getattr(ctx, "tool_call_id", None),
             )
 
         try:
@@ -140,9 +141,8 @@ def setup(pcode) -> None:
             raise ModelRetry(f"Could not ask the user: {error}") from None
         pcode.ui.notify(_question_text(asked), "info")
         return (
-            "Asked. If other work doesn't depend on the answer, carry on with it. Otherwise "
-            "end your turn now with a sentence or two on where things stand and what you "
-            "asked; the user already sees the options, so don't list them again."
+            "Your questions and options are displayed inline in the conversation where you asked "
+            "them. Answers arrive as new user messages. You can continue working in the meantime."
         )
 
     async def notify_user(

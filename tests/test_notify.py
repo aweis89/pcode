@@ -285,7 +285,8 @@ def test_ask_user_records_one_question_for_every_surface(tmp_path, monkeypatch):
         ],
         context="The cache needs a home.",
     )
-    assert "end your turn" in result
+    assert "displayed inline" in result
+    assert "new user messages" in result
     assert flag.kind == "question"
     assert flag.message == "The cache needs a home."
     # The menu bar and macOS alerts read only these two.
