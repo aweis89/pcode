@@ -763,6 +763,7 @@ private struct AnswerActions: View {
 
     @State private var copied = false
     @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 36
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 6) {
@@ -795,7 +796,7 @@ private struct AnswerActions: View {
                     .transition(.opacity)
             }
             if let toFinish {
-                DoneButton(session: toFinish)
+                doneButton(toFinish)
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
@@ -814,6 +815,15 @@ private struct AnswerActions: View {
         .animation(.easeOut(duration: 0.15), value: copied)
         .animation(.easeOut(duration: 0.15), value: toFinish == nil)
         .animation(.easeOut(duration: 0.15), value: ci == nil)
+    }
+
+    /// Without its name where that would leave no room for what CI says.
+    @ViewBuilder private func doneButton(_ session: Session) -> some View {
+        if ci != nil, typeSize.isAccessibilitySize {
+            DoneButton(session: session).labelStyle(.iconOnly)
+        } else {
+            DoneButton(session: session)
+        }
     }
 }
 

@@ -191,7 +191,7 @@ def test_a_session_in_a_shared_checkout(ask, pushed):
     directory = session_root() / "s2"
     directory.mkdir()
     assert status("s2") == (0, None)
-    row = {"commit": landing, "root": str(repo), "main": str(repo)}
+    row = {"commit": landing, "at": 1, "root": str(repo), "main": str(repo)}
     row |= {"branch": record["base"], "base": record["base"]}
     lines = [json.dumps(row), json.dumps({"pushed": 1.0}), "cut off"]
     (directory / "commits.jsonl").write_text("\n".join(lines))

@@ -80,6 +80,11 @@ def test_nobody_elses_commit_is_claimed(repo, session, tmp_path):
         "sleep 2; git log --oneline | grep commit",
         "sleep 2; false && git commit -qm 'fix the thing'",
         "sleep 2; git commit -qm 'nothing is staged here'",
+        # Named in the command, or in part the same as its own.
+        "git commit -q --allow-empty -m 'mine'; sleep 2; git log | grep 'somebody else did this'",
+        "sleep 2; git commit -qm 'fix: somebody else did this too'",
+        # Printed, by one that commits nothing.
+        "sleep 2; git push; git log -1 --format='[main %h] %s'",
         "sleep 2; sh -c 'git commit -q --allow-empty -F /dev/null'",
     ):
         thread = threading.Thread(target=run, args=(session, repo, command))
@@ -88,7 +93,7 @@ def test_nobody_elses_commit_is_claimed(repo, session, tmp_path):
         run(other, repo, ADD + "git commit -qm 'somebody else did this'")
         thread.join()
     assert rows(session) == []
-    assert len(rows(other)) == 4
+    assert len(rows(other)) == 7
 
 
 def test_one_that_can_not_be_told_is_left_out(repo, session):
@@ -178,3 +183,50 @@ def test_a_commit_rebased_before_it_was_pushed(repo, session):
     git(repo, "cherry-pick", found["commits"][0])
     git(repo, "update-ref", base, "HEAD")
     assert commit_ci.candidates(_Checks(repo), found) == [head(repo)]
+
+
+@pytest.mark.parametrize(
+    ("command", "subjects"),
+    [
+        ("git commit -am 'fix it' -m 'why'", {"fix it"}),
+        ('git commit --message="say \\"hi\\"" && git push', {'say "hi"'}),
+        ("git commit -qm 'it'\"'\"'s here'", {"it's here"}),
+        ('git add -A && git commit -q -m "$(cat <<\'EOF\'\na "b" c\n\nd\nEOF\n)"', {'a "b" c'}),
+        ("git commit -qF - <<EOF\none\ntwo\n\nthree\nEOF\n", {"one two"}),
+        ("git commit -qF message; cat <<EOF\nnot this\nEOF\n", set()),
+        ("git commit -q --amend --no-edit; echo 'not this'", set()),
+        ("git commit -qF message\ncat <<EOF\nnot this\nEOF", set()),
+        ("git log --grep 'fix it' | grep commit", set()),
+    ],
+)
+def test_the_subject_is_read_from_the_commits_own_message(command, subjects):
+    assert session_commits._subjects(command) == subjects
+
+
+def test_the_newest_commit_is_not_the_last_one_saved(repo, session):
+    """A command that commits and then watches CI ends after a later one that commits."""
+    where = dict.fromkeys(("root", "main"), str(repo)) | {"branch": "main", "base": "main"}
+    saved = [{"commit": "b", "at": 20, **where}, {"commit": "a", "at": 10, **where}]
+    (session / session_commits.FILE).write_text("".join(json.dumps(r) + "\n" for r in saved))
+    assert session_commits.latest(session, repo, without=set())["commits"] == ["b"]
+
+
+def test_a_job_nobody_saw_end_claims_nothing(repo, session):
+    start = time.time()
+    (repo / "a.txt").write_text("x")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix the thing by hand")
+    job = Job("j1", "make && git commit -qm 'fix the thing by hand'", session, 0, start, False)
+    (session / "output.log").write_text("")
+    job.cwd, job.commits, job.exit_code = repo, session, -9
+    session_commits.record(job)
+    assert rows(session) == []
+
+
+def test_a_strange_command_is_read_quickly(session):
+    start = time.monotonic()
+    with session_prs.capture(session):
+        assert session_commits.owner("git " * 30_000) is None
+    session_commits._MAKES.search("git" + " -c" * 60 + " x")
+    session_commits._subjects("git commit " + "-c " * 5000 + '"' + "\\\\" * 5000)
+    assert time.monotonic() - start < 2

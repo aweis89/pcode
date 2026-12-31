@@ -625,7 +625,8 @@ class JobRegistry:
             if job.pulls is not None:
                 self._recording = [t for t in self._recording if t.is_alive()]
                 self._recording.append(session_prs.record_in_background(job))
-            if job.commits is not None:
+            # Not for one that was killed: when it ended is only a guess.
+            if job.commits is not None and status.get("ended_at"):
                 self._recording = [t for t in self._recording if t.is_alive()]
                 self._recording.append(session_commits.record_in_background(job))
             if job.worktrees is not None:

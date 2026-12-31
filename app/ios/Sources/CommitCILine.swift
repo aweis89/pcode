@@ -5,11 +5,12 @@ import SwiftUI
 /// answer stays where it is when this comes and goes.
 struct CommitCILine: View {
     let ci: CommitCI
+    @ScaledMetric(relativeTo: .footnote) private var glyphSize: CGFloat = 14
 
     var body: some View {
         Link(destination: ci.link) {
             HStack(spacing: 7) {
-                glyph.frame(width: 14)
+                glyph.frame(width: glyphSize)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(ci.title).font(.footnote.weight(.medium)).foregroundStyle(.primary)
                     detail.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -43,7 +44,7 @@ struct CommitCILine: View {
 
     @ViewBuilder private var glyph: some View {
         switch ci.state {
-        case .running: RunningDot(size: 13)
+        case .running: RunningDot(size: glyphSize - 1)
         case .failed: Image(systemName: "xmark.circle.fill").font(.footnote).foregroundStyle(.red)
         case .passed: Image(systemName: "checkmark.circle.fill").font(.footnote).foregroundStyle(.green)
         case .cancelled: Image(systemName: "minus.circle").font(.footnote).foregroundStyle(.secondary)
