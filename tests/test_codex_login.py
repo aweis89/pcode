@@ -464,72 +464,6 @@ def test_switching_to_secret_prompt_beside_a_turn_preserves_waiting_browser_logi
     assert "it opens an interactive entry prompt" in buffer.getvalue()
 
 
-def test_codex_login_retries_transient_eaddrinuse(tmp_path):
-    import errno
-
-    attempts = 0
-
-    class FlakyPortFlow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
-
-        async def exchange_code_from_callback(self):
-            nonlocal attempts
-            attempts += 1
-            if attempts < 3:
-                raise OSError(errno.EADDRINUSE, "Address already in use")
-            return tokens()
-
-    path = tmp_path / "credentials.json"
-    result = asyncio.run(codex_login.login(path=path, flow=FlakyPortFlow(), open_browser=False))
-    assert attempts == 3
-    assert result == tokens()
-
-
-def test_codex_login_persistent_eaddrinuse_raises_login_error(tmp_path):
-    import errno
-
-    attempts = 0
-
-    class BusyPortFlow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
-
-        async def exchange_code_from_callback(self):
-            nonlocal attempts
-            attempts += 1
-            raise OSError(errno.EADDRINUSE, "Address already in use")
-
-    path = tmp_path / "credentials.json"
-    with pytest.raises(LoginError, match="Port 1455 is already in use"):
-        asyncio.run(
-            codex_login.login(
-                path=path, flow=BusyPortFlow(), open_browser=False, bind_retry_seconds=0.05
-            )
-        )
-    assert attempts >= 2
-
-
-def test_codex_login_non_eaddrinuse_oserror_fails_immediately(tmp_path):
-    import errno
-
-    attempts = 0
-
-    class PermissionDeniedFlow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
-
-        async def exchange_code_from_callback(self):
-            nonlocal attempts
-            attempts += 1
-            raise OSError(errno.EACCES, "Permission denied")
-
-    path = tmp_path / "credentials.json"
-    with pytest.raises(LoginError, match="Port 1455 is already in use"):
-        asyncio.run(codex_login.login(path=path, flow=PermissionDeniedFlow(), open_browser=False))
-    assert attempts == 1
-
-
 def test_unknown_login_source_shows_usage():
     app, _, buffer = make_app("openai-codex:test-model")
     app.handle("/login gemini")
@@ -538,6 +472,7 @@ def test_unknown_login_source_shows_usage():
 
 
 def test_logout_preserves_cli_store(tmp_path, monkeypatch):
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *_: True)
     cli = tmp_path / "cli" / "auth.json"
     cli.parent.mkdir()
     cli.write_text("synthetic-cli")
@@ -548,7 +483,7 @@ def test_logout_preserves_cli_store(tmp_path, monkeypatch):
     asyncio.run(app.controller.logins.perform_logout())
     assert not codex_login.have_credentials()
     assert cli.read_text() == "synthetic-cli"
-    assert "Removed pcode's stored" in buffer.getvalue()
+    assert "Removed stored ChatGPT login" in buffer.getvalue()
 
 
 def test_bare_logout_removes_the_codex_login(monkeypatch):
@@ -562,131 +497,270 @@ def test_bare_logout_removes_the_codex_login(monkeypatch):
     assert "Usage: /logout [openai-codex]" in buffer.getvalue()
 
 
-def tokens():
-    from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
+def tokens(**changes):
+    from dataclasses import replace
 
-    return OpenAICodexCredentials(
-        access_token="synthetic-access", refresh_token="synthetic-refresh", account_id="account"
+    return replace(
+        codex_login.Credentials(
+            client_id="issued",
+            subject="subject",
+            access_token="access",
+            refresh_token="refresh",
+            id_token="identity",
+            scopes=["chatgpt.tokens.use.direct"],
+            expires_at=9999999999,
+        ),
+        **changes,
     )
 
 
 def test_store_roundtrip_and_permissions(tmp_path):
     path = tmp_path / "private" / "credentials.json"
-    store = codex_login.CredentialStore(path)
-    asyncio.run(store.save(tokens()))
-    assert asyncio.run(store.load()) == tokens()
+    codex_login.write_credentials(path, tokens())
+    assert codex_login.read_credentials(path) == tokens()
     assert path.stat().st_mode & 0o777 == 0o600
-    assert codex_login.credential_source(path) is not None
-    assert codex_login.delete_credentials(path)
-    assert codex_login.credential_source(path) is None
+    assert "access" not in repr(tokens())
 
 
 @pytest.mark.parametrize("contents", ["invalid", "{}", '{"openai-codex": {"type": "oauth"}}'])
 def test_invalid_store_fails_closed(tmp_path, contents):
-    path = tmp_path / "credentials.json"
+    path = tmp_path / "bad.json"
     path.write_text(contents)
-    assert codex_login.credential_source(path) is not None
-    with pytest.raises(LoginError, match="No usable pcode"):
-        codex_login.read_credentials(path)
+    with pytest.raises(LoginError, match="/login"):
+        asyncio.run(codex_login.access_token(path))
 
 
 def test_config_directory_precedence(monkeypatch, tmp_path):
-    from pcode.preferences import preferences_path
-
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert codex_login.credentials_path() == tmp_path / "xdg/pcode/codex-credentials.json"
+    assert codex_login.credentials_path() == tmp_path / "xdg/pcode/chatgpt-credentials.json"
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "override"))
-    for path in (preferences_path(), codex_login.credentials_path()):
-        assert path.parent == tmp_path / "override"
+    assert codex_login.credentials_path().parent == tmp_path / "override"
 
 
-def test_login_uses_flow_and_persists(tmp_path):
-    class Flow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
+def test_no_cli_or_legacy_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    for name in ("auth.json", "codex-credentials.json"):
+        codex_login.write_credentials(tmp_path / name, tokens())
+    assert not codex_login.have_credentials()
+    with pytest.raises(LoginError, match="/login"):
+        asyncio.run(codex_login.access_token())
 
-        async def exchange_code_from_callback(self):
-            return tokens()
+
+@pytest.fixture
+def signing_key(monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from pcode import chatgpt_oauth as oauth
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+
+    def get(url, **kwargs):
+        assert url == "https://auth.openai.com/.well-known/jwks.json"
+        return SimpleNamespace(
+            raise_for_status=lambda: SimpleNamespace(json=lambda: {"keys": [dict(jwk, kid="key")]})
+        )
+
+    monkeypatch.setattr(oauth.httpx2, "get", get)
+
+    def encode(**changes):
+        claims = dict(iss=oauth.ISSUER, aud="issued", sub="subject", nonce="nonce", exp=9999999999)
+        return jwt.encode(claims | changes, key, algorithm="RS256", headers={"kid": "key"})
+
+    return encode
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [dict(iss="elsewhere"), dict(aud="other"), dict(sub=""), dict(exp=1), dict(nonce="wrong")],
+)
+def test_reject_invalid_identity(signing_key, changes):
+    from pcode import chatgpt_oauth as oauth
+
+    with pytest.raises(LoginError, match="verify"):
+        oauth.identity(signing_key(**changes), "issued", "nonce")
+
+
+def grant(**changes):
+    from pcode import chatgpt_oauth as oauth
+
+    return (
+        dict(
+            access_token="new-access",
+            refresh_token="new-refresh",
+            token_type="Bearer",
+            expires_in=3600,
+            scope=oauth.SCOPES,
+        )
+        | changes
+    )
+
+
+def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key):
+    import base64
+    import hashlib
+    import uuid
+    from urllib.parse import parse_qsl, urlsplit
+
+    from aiohttp import ClientSession
+
+    from pcode import chatgpt_oauth as oauth
 
     path = tmp_path / "credentials.json"
-    urls = []
-    result = asyncio.run(
-        codex_login.login(path=path, flow=Flow(), open_browser=False, notify=urls.append)
-    )
-    assert result == codex_login.read_credentials(path) == tokens()
-    assert urls == ["https://example.test/authorize"]
+    seen = []
+
+    def post(url, data, **kwargs):
+        assert url == oauth.ISSUER + "/api/accounts/oauth/token"
+        params = seen[-1]
+        verifier = data.pop("code_verifier")
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode()
+        assert challenge.rstrip("=") == params["code_challenge"]
+        assert data == dict(
+            grant_type="authorization_code",
+            client_id="issued",
+            code="abc",
+            resource=oauth.RESOURCE,
+            redirect_uri=params["redirect_uri"],
+        )
+        return SimpleNamespace(
+            status_code=200, json=lambda: grant(id_token=signing_key(nonce=params["nonce"]))
+        )
+
+    monkeypatch.setattr(oauth.httpx2, "post", post)
+
+    async def scenario(**callback_params):
+        urls = asyncio.Queue()
+        login = asyncio.create_task(
+            codex_login.login(path=path, notify=urls.put_nowait, open_browser=False, timeout=5)
+        )
+        url = await asyncio.wait_for(urls.get(), 3)
+        assert url.startswith("http://127.0.0.1:") and "id_token_hint" not in url
+        async with ClientSession() as browser:
+            notice = await (await browser.get(url)).text()
+            assert "Continue with ChatGPT" in notice and "scheduled" in notice
+            response = await browser.post(url, allow_redirects=False)
+            assert response.status == 303
+            target = urlsplit(response.headers["Location"])
+            assert target.scheme == "https" and target.netloc == "auth.openai.com"
+            assert target.path == "/api/accounts/authorize"
+            query = dict(parse_qsl(target.query))
+            seen.append(query)
+            redirect = query["redirect_uri"]
+            assert redirect == "http://" + urlsplit(url).netloc + "/auth/callback"
+            assert query["scope"] == oauth.SCOPES and query["resource"] == oauth.RESOURCE
+            assert query["code_challenge_method"] == "S256"
+            assert (await browser.get(redirect, params={"state": "wrong"})).status == 400
+            params = dict(code="abc", state=query["state"])
+            if query["client_id"] == oauth.DYNAMIC:
+                params["client_id"] = "issued"
+            params.update(callback_params)
+            assert (await browser.get(redirect, params=params)).status == 200
+        return await login
+
+    first = asyncio.run(scenario())
+    assert first == codex_login.read_credentials(path)
+    assert uuid.UUID(first.ext_agent_host_id).version == 4
+    assert seen[0]["client_id"] == oauth.DYNAMIC and seen[0]["agent_name_hint"] == "Pcode"
+    second = asyncio.run(scenario())
+    assert seen[1]["id_token_hint"] == first.id_token
+    assert seen[1]["client_id"] == "issued" and "agent_name_hint" not in seen[1]
+    assert first.ext_agent_host_id == second.ext_agent_host_id
+    assert seen[0]["nonce"] != seen[1]["nonce"] and seen[0]["state"] != seen[1]["state"]
+    monkeypatch.setattr(oauth, "revoke", lambda *_: True)
+    assert codex_login.delete_credentials(path)
+    assert not path.exists()
+    third = asyncio.run(scenario())
+    assert third.ext_agent_host_id == first.ext_agent_host_id
+    assert seen[2]["client_id"] == "issued" and "id_token_hint" not in seen[2]
+    with pytest.raises(LoginError, match="Invalid ChatGPT authorization callback"):
+        asyncio.run(scenario(client_id="another"))
+    with pytest.raises(LoginError, match="declined"):
+        asyncio.run(scenario(error="access_denied"))
+    assert codex_login.read_credentials(path) == third
 
 
 def test_login_timeout_preserves_old_store(tmp_path):
-    class Flow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
-
-        async def exchange_code_from_callback(self):
-            await asyncio.sleep(10)
-
     path = tmp_path / "credentials.json"
     codex_login.write_credentials(path, tokens())
     with pytest.raises(LoginError, match="timed out"):
-        asyncio.run(codex_login.login(path=path, flow=Flow(), open_browser=False, timeout=0.01))
+        asyncio.run(codex_login.login(path=path, open_browser=False, timeout=0.02))
     assert codex_login.read_credentials(path) == tokens()
 
 
-@pytest.mark.parametrize("proxy", [False, True])
-def test_model_prefers_pcode_store_without_cli(monkeypatch, tmp_path, proxy):
-    from pcode.agent import codex_model
-    from pcode.models import active_providers
+@pytest.mark.parametrize("rejected", [None, "access"])
+def test_concurrent_refresh_serialized(tmp_path, monkeypatch, rejected):
+    from pcode import chatgpt_oauth as oauth
 
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing-cli"))
-    if proxy:
-        monkeypatch.setenv("PCODE_LLM_PROXY", "http://localhost:9999")
+    path = tmp_path / "credentials.json"
+    codex_login.write_credentials(path, tokens(expires_at=9999999999 if rejected else 1))
+    forms = []
+
+    def post(url, data, **kwargs):
+        forms.append(data)
+        return SimpleNamespace(status_code=200, json=lambda: grant(id_token="unused"))
+
+    monkeypatch.setattr(oauth.httpx2, "post", post)
+
+    async def scenario():
+        return await asyncio.gather(
+            *(codex_login.access_token(path, rejected=rejected) for _ in range(4))
+        )
+
+    assert asyncio.run(scenario()) == ["new-access"] * 4
+    assert forms == [
+        dict(
+            grant_type="refresh_token",
+            refresh_token="refresh",
+            client_id="issued",
+            resource=oauth.RESOURCE,
+        )
+    ]
+    assert codex_login.read_credentials(path).refresh_token == "new-refresh"
+    assert codex_login.read_credentials(path).id_token == "identity"
+
+
+@pytest.mark.parametrize("status", [200, 400, 503])
+def test_refresh_errors_and_scope_loss(tmp_path, monkeypatch, status):
+    from pcode import chatgpt_oauth as oauth
+
+    path = tmp_path / "credentials.json"
+    original = tokens(expires_at=1)
+    codex_login.write_credentials(path, original)
+
+    def post(*args, **kwargs):
+        data = grant(scope="openid") if status == 200 else dict(error="invalid_grant")
+        return SimpleNamespace(status_code=status, json=lambda: data)
+
+    monkeypatch.setattr(oauth.httpx2, "post", post)
+    with pytest.raises(LoginError):
+        asyncio.run(codex_login.access_token(path))
+    if status == 400:
+        assert not path.exists() and path.with_suffix(".registration.json").is_file()
+    elif status == 503:
+        assert codex_login.read_credentials(path) == original
     else:
-        monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
-    codex_login.write_credentials(codex_login.credentials_path(), tokens())
-    model = codex_model("openai-codex:test-model")
-    assert isinstance(model.provider._credential_source, codex_login.CredentialStore)
-    assert "openai-codex" in active_providers(None)
+        assert codex_login.read_credentials(path).scopes == ["openid"]
+        with pytest.raises(LoginError, match="disabled"):
+            asyncio.run(codex_login.access_token(path))
 
 
-def test_provider_refresh_is_saved_for_next_launch(monkeypatch):
-    from pydantic_ai.providers import openai_codex
-
-    store = codex_login.CredentialStore()
-    refreshed = openai_codex.OpenAICodexCredentials(
-        access_token="rotated-access", refresh_token="rotated-refresh", account_id="account"
-    )
-
-    async def refresh(credentials, **kwargs):
-        assert credentials == tokens()
-        return refreshed
-
-    monkeypatch.setattr(openai_codex, "_refresh_credentials", refresh)
-
-    async def run():
-        await store.save(tokens())
-        provider = openai_codex.OpenAICodexProvider(credential_source=store)
-        async with provider:
-            await provider._load_if_needed()
-            async with provider._refresh_lock:
-                await provider._refresh_locked()
-        next_provider = openai_codex.OpenAICodexProvider(credential_source=store)
-        async with next_provider:
-            await next_provider._load_if_needed()
-            assert next_provider.credentials == refreshed
-
-    asyncio.run(run())
-
-
-def test_cancelled_login_does_not_replace_credentials(tmp_path):
-    class Flow:
-        def authorization_url(self):
-            return "https://example.test/authorize"
-
-        async def exchange_code_from_callback(self):
-            raise asyncio.CancelledError
+def test_logout_retries_then_warns(tmp_path, monkeypatch):
+    from pcode import chatgpt_oauth as oauth
 
     path = tmp_path / "credentials.json"
     codex_login.write_credentials(path, tokens())
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(codex_login.login(path=path, flow=Flow(), open_browser=False))
-    assert codex_login.read_credentials(path) == tokens()
+    forms = []
+
+    def post(url, data, **kwargs):
+        assert url == oauth.ISSUER + "/api/accounts/oauth/revoke"
+        forms.append(data)
+        return SimpleNamespace(status_code=503)
+
+    monkeypatch.setattr(oauth.httpx2, "post", post)
+    monkeypatch.setattr(oauth.time, "sleep", lambda _: None)
+    warnings = []
+    assert codex_login.delete_credentials(path, warn=warnings.append)
+    assert not path.exists() and "not confirmed" in warnings[0]
+    assert forms == [dict(token="refresh", token_type_hint="refresh_token", client_id="issued")] * 3
