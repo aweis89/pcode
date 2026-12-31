@@ -107,11 +107,12 @@ def test_partial_answers_are_bound_to_the_open_request(tmp_path):
     session = SimpleNamespace(directory=directory, info=SimpleNamespace(id=directory.name))
     sent = []
 
-    def submit(text, mode):
+    def submit(text, mode, *, source):
+        assert source == "question_reply"
         if text == "fail":
             raise RuntimeError("not accepted")
         sent.append((text, mode))
-        notif.message_arrived(tmp_path, directory.name)
+        notif.message_arrived(tmp_path, directory.name, source)
 
     controller = SimpleNamespace(runtime=SimpleNamespace(session=session), submit=submit)
     host = SimpleNamespace(
@@ -132,7 +133,7 @@ def test_partial_answers_are_bound_to_the_open_request(tmp_path):
         client.submit("fail", "steering", event.id, 0, {"1": checks})
     assert notif.load_attention(tmp_path, directory.name) == event
     client.submit("first", "steering", event.id, 0, {"1": checks})
-    notif.message_arrived(tmp_path, directory.name)
+    notif.message_arrived(tmp_path, directory.name, "job")
     saved = notif.load_attention(tmp_path, directory.name)
     assert saved.id == event.id and saved.tool_call_id == "call-1"
     assert saved.sent_answers == {"1": checks}
@@ -147,6 +148,36 @@ def test_partial_answers_are_bound_to_the_open_request(tmp_path):
     client.submit("last", "queue", event.id, 1, {"0": store})
     assert sent == [("first", "steering"), ("last", "queue")]
     assert notif.load_attention(tmp_path, directory.name) is None
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("phone duplicate", "steering", event.id, 0)
+
+    newer = notif.publish(
+        session_dir=tmp_path,
+        session_id=directory.name,
+        kind="question",
+        message="New decision",
+        event_dir=tmp_path / "events",
+        questions=event.questions,
+    )
+    notif.message_arrived(tmp_path, directory.name, "question_reply")
+    assert notif.load_attention(tmp_path, directory.name) == newer
+    client.submit("phone", "steering", newer.id, 0)
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("mac duplicate", "steering", newer.id, 0, {"0": store, "1": checks})
+
+    latest = notif.publish(
+        session_dir=tmp_path,
+        session_id=directory.name,
+        kind="question",
+        message="Last decision",
+        event_dir=tmp_path / "events",
+        questions=event.questions,
+    )
+    client.submit("partial", "steering", latest.id, 0, {"1": checks})
+    notif.message_arrived(tmp_path, directory.name)  # Plain text closes the rest.
+    assert not notif.has_open_question(tmp_path, directory.name)
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("stale", "queue", latest.id, 1, {"0": store})
 
 
 def test_info_kind_emits_event_without_attention_flag(tmp_path, monkeypatch):

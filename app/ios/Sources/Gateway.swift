@@ -940,9 +940,9 @@ final class Gateway {
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
-        // A regular prompt doesn't answer the remaining items of a partial reply.
+        // An ordinary reply closes the whole group, even after a partial send.
         var answeredQuestionID: String?
-        if let pending = question(for: session), !pending.partial {
+        if let pending = question(for: session) {
             let settledKey = questionKey(pending, in: key)
             let canonicalID = pending.id.isEmpty ? "question:\(key)" : pending.id
             settledQuestions[settledKey] = .now

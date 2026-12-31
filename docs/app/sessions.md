@@ -263,7 +263,7 @@ The card appears in two places, and they share what you've filled in so far:
 
 For one question, a single pick sends your answer. For several, each pick opens the next question. The card shows how many answers are still **unsent**. Click an earlier question to change your choice. The last pick sends the group together. For a typed answer or multiple selections, press `Return`, **Next** or **Done** when you're finished.
 
-To unblock part of the work, click **Send 1 answer now** (the count changes as you go). Those answers are marked **Sent**. The rest stay open, even if you close the session. Answering later sends only the new answers. Once you're done, expand the summary in the conversation to see the original choices.
+To unblock part of the work, click **Send 1 answer now** (the count changes as you go). Those answers are marked **Sent**. The rest stay open, even if you close the session. Answering later sends only the new answers. A regular message in the composer closes the entire group instead. Once you're done, expand the summary in the conversation to see the original choices.
 
 Want two of the answers when the question only takes one? Click **Pick Several** under the question. The answers turn into checkboxes so you can choose more than one before sending.
 

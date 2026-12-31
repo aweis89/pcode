@@ -26,7 +26,10 @@ extension Workspace {
               SessionAttention.load(sessionID: sessionID)?.id == event.id else { return false }
         // Keep the composer's one-shot override for the user's next typed prompt.
         var args: [Any] = [answer, composer.sendMode]
-        if event.isPartial || current.isPartial {
+        if !event.sentAnswers.isEmpty && (event.toolCallID != nil || event.isPartial || current.isPartial) {
+            // Interrupt clears queued messages. Never drop a previous answer to
+            // this group just because its next answer arrived immediately.
+            if composer.sendMode == "interrupt" { args[1] = "steering" }
             // Have the host check and persist the batch before queueing it. A queued
             // prompt may join a turn long after this window (or this card) is gone.
             let batch = event.sentAnswers.filter { current.sentAnswers[$0.key] == nil }
@@ -52,7 +55,7 @@ extension Workspace {
     @MainActor
     func settleQuestion(in pane: SessionPane) {
         guard let id = pane.sessionID, let event = resources.attention.question(for: id),
-              !event.isPartial, !resources.attention.notificationWatcher.replyingIDs.contains(event.id) else { return }
+              !resources.attention.notificationWatcher.replyingIDs.contains(event.id) else { return }
         resources.attention.dismiss(id)
     }
 }

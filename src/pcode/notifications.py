@@ -261,7 +261,11 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
     flag = load_attention(session_dir, session_id)
     if flag is None or flag.kind == "handover":
         return
-    if flag.kind == "question" and (flag.sent_answers or source_kind(source) in UNATTENDED_SOURCES):
+    # The host has already settled this exact batch. Its prompt can reach a turn
+    # much later, even after a new question has replaced it.
+    if source == "question_reply":
+        return
+    if flag.kind == "question" and source_kind(source) in UNATTENDED_SOURCES:
         return
     clear_attention(session_dir, session_id)
 

@@ -28,7 +28,16 @@ final class InlineQuestions: ObservableObject {
 
     static func decode(_ arguments: String) -> [AskedQuestion]? {
         struct Arguments: Decodable { let questions: [AskedQuestion] }
-        return try? JSONDecoder().decode(Arguments.self, from: Data(arguments.utf8)).questions
+        guard let args = try? JSONDecoder().decode(Arguments.self, from: Data(arguments.utf8)) else { return nil }
+        // Match AskedQuestion.clean, including the limits on the one-line wire fields.
+        func line(_ value: String, limit: Int) -> String {
+            String(value.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(limit))
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return args.questions.map {
+            AskedQuestion(line($0.question, limit: 500), header: line($0.header, limit: 24),
+                          options: $0.options, multiSelect: $0.multiSelect)
+        }
     }
 
     @MainActor func connect(_ doc: TranscriptDocumentView, pane: SessionPane, store: SessionAttentionStore) {
@@ -45,10 +54,11 @@ final class InlineQuestions: ObservableObject {
         }.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] event in
             guard let self else { return }
             let previous = self.rowID
+            let submitted = self.event.flatMap { self.watcher?.draft(for: $0) }?.isBusy == true
             if self.event?.id != event?.id { self.rowID = nil }
             self.event = event
             self.refresh()
-            if let previous { self.document?.resizeQuestion(previous, reader: false) }
+            if let previous { self.document?.resizeQuestion(previous, reader: submitted) }
         }
     }
 
@@ -115,8 +125,20 @@ final class InlineQuestions: ObservableObject {
         doc.refreshJumpToBottomVisibility()
     }
 
+    /// Pair each reply once. Two questions can have identical wording under
+    /// different topics, and the last batch needn't answer the last question.
+    static func matched(_ answers: [AnsweredQuestion], to questions: [AskedQuestion]) -> [AnsweredQuestion?] {
+        var remaining = answers
+        return questions.map { question in
+            let header = question.header.contains("]") ? "" : question.header
+            guard let index = remaining.firstIndex(where: { $0.question == question.question && $0.header == header })
+            else { return nil }
+            return remaining.remove(at: index)
+        }
+    }
+
     @MainActor func history(_ id: String, questions: [AskedQuestion], answers: [AnsweredQuestion]) -> some View {
-        QuestionHistory(questions: questions, answers: answers, expanded: expanded.contains(id)) { [weak self] in
+        QuestionHistory(questions: questions, answers: Self.matched(answers, to: questions), expanded: expanded.contains(id)) { [weak self] in
             guard let self else { return }
             if !self.expanded.insert(id).inserted { self.expanded.remove(id) }
             self.document?.resizeQuestion(id, reader: true)
@@ -158,8 +180,11 @@ extension TranscriptDocumentView {
         var replies: [AnsweredQuestion] = []
         for item in items.dropFirst(index + 1) {
             if !item.inlineQuestions.isEmpty { break }
-            if case .prompt(_, let text, false) = item.payload, let batch = AnsweredQuestion.parse(text) {
+            guard case .prompt(_, let text, false) = item.payload else { continue }
+            if let batch = AnsweredQuestion.parse(text) {
                 replies += batch
+            } else if item.promptSource.isEmpty {
+                break // A normal text reply closes this group.
             }
         }
         return replies
@@ -168,17 +193,17 @@ extension TranscriptDocumentView {
 
 private struct QuestionHistory: View {
     let questions: [AskedQuestion]
-    let answers: [AnsweredQuestion]
+    let answers: [AnsweredQuestion?]
     let expanded: Bool
     let toggle: () -> Void
 
     var body: some View {
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
-                    let answer = answers.first { $0.question == question.question }
+                ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                    let answer = answers[index]
                     HStack {
-                        Image(systemName: answer == nil ? "questionmark.bubble" : answer?.skipped == true ? "minus" : "checkmark")
+                        Image(systemName: answer == nil ? "bubble.left" : answer?.skipped == true ? "minus" : "checkmark")
                         Text(question.header.isEmpty ? question.question : question.header).foregroundStyle(.secondary)
                         if let answer { Text(answer.plainAnswer).fontWeight(.medium) }
                         Spacer(minLength: 4)

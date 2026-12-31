@@ -67,6 +67,13 @@ struct AskedQuestionTests {
         #expect(event.questionContext == nil)
     }
 
+    @Test func historyUsesTopicAndQuestionAndConsumesEachAnswerOnce() throws {
+        let questions = try #require(InlineQuestions.decode(#"{"questions":[{"header":"Mac","question":"Save   it?"},{"header":"Phone","question":"Save it?"}]}"#))
+        let mac = AnsweredQuestion(header: "Mac", question: "Save it?", picked: ["No"])
+        let phone = AnsweredQuestion(header: "Phone", question: "Save it?", picked: ["Yes"])
+        #expect(InlineQuestions.matched([phone, mac], to: questions + [questions[0]]) == [mac, phone, nil])
+    }
+
     // MARK: Answering
 
     @Test func oneClickAnswersALoneQuestion() async {

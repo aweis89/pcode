@@ -570,7 +570,7 @@ class _Client(ContextLimitCalls):
             event_id,
             sent_count,
             answers,
-            lambda: self.host.controller.submit(text, mode),
+            lambda: self.host.controller.submit(text, mode, source="question_reply"),
         )
 
     def command(self, text: str, tag=None) -> None:
