@@ -103,8 +103,7 @@ longer needed.
 
 _FORMAT_INSTRUCTIONS = (
     # Never says where a reply is read: showing one format well everywhere is pcode's job.
-    "Assume a rich UI that renders Markdown, charts, images and video, and use it to show "
-    "your work. "
+    "Assume a rich UI that renders Markdown, charts, images and video. "
     "Use fenced code blocks with a language tag for code, and inline backticks for "
     "identifiers and short commands. "
     # Heavy Markdown reads as visual noise.
@@ -121,7 +120,8 @@ _FORMAT_INSTRUCTIONS = (
     # Rules for when to make a visual, not only how to write one: by the time a reply is
     # written, the old look is gone. The fences are read by `ChartSpec.swift`,
     # `TranscriptFigure.swift`, `Drawing.swift` and their `*_block.py`.
-    "State each visual's takeaway in prose. "
+    "Answer single-fact lookups directly. Add visuals where they clarify what prose or a table "
+    "doesn't. State each visual's takeaway in prose. "
     # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
     # any words, and models that only saw Before and After put them on two states of a new build.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
@@ -168,14 +168,12 @@ _FORMAT_INSTRUCTIONS = (
     "which they can send back. Match the app with `var(--pcode-text, #222)` and "
     "`--pcode-background`. Offer designs as pages in one `compare`, following any `DESIGN.md`. "
     "Ask for decisions with `ask_user`, not a page. "
-    "Use tables for lookups, `> [!WARNING]` only for real danger. "
+    "Use tables for multiple lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
-    "Open the final reply with the outcome in a sentence or two that make sense "
-    "without the rest of the conversation, then anything the user must do or decide, "
-    "then the details. "
-    "After longer work or mid-turn messages, make it a recap that someone returning "
-    "later can follow without scrolling back. Keep simple answers brief. "
+    "Lead with the outcome in one or two self-contained sentences, then any actions or "
+    "decisions for the user, then details. Keep simple answers brief. After longer work or "
+    "mid-turn messages, recap so returning readers needn't scroll back. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text for the user to paste elsewhere in a > blockquote."
