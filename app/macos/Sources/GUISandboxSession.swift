@@ -19,7 +19,7 @@ struct GUISandboxUse: Equatable {
     }
 }
 
-/// One coding session's slice of the GUI Sandbox: what it launched, what it may drive,
+/// One coding session's slice of the GUI Sandbox: the apps it has, what it may drive,
 /// and whether the user has paused it or taken its apps back.
 @MainActor
 final class GUISandboxSession: ObservableObject, Identifiable {
@@ -28,8 +28,6 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         let name: String
         var id: pid_t { pid }
     }
-
-    enum Activation: Equatable { case unasked, asking, granted, declined }
 
     let id: String
     /// Where relative launch paths resolve from: the session's working directory.
@@ -89,7 +87,10 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var onUserControl: ((UserControl) -> Void)?
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
-    @Published var activation: Activation = .unasked
+    /// What the user said about each app when asked, by `GUISandboxApp.key`.
+    var answers: [String: Bool] = [:]
+    /// The question about an app that's showing.
+    var prompt: GUISandboxAppPrompt?
 
     /// The user clicked or typed in an app in Pcode moments ago, which holds the agent off.
     @Published private(set) var userDriving = false
@@ -101,7 +102,7 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     @Published var fitWidth: CGFloat?
     /// A picture of the apps is up.
     @Published var hasPicture = false
-    /// The app that went last, to say so while the panel is still open.
+    /// What became of the app that went last, to say so while the panel is still open.
     @Published private(set) var lastClosed: String?
     func forgetLastClosed() { lastClosed = nil }
     /// Whether the apps have any window to show.
@@ -144,6 +145,12 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     }
 
     private(set) var allowlist = GUIAllowlist()
+    var denied: Set<String> {
+        get { allowlist.denied }
+        set { allowlist.denied = newValue }
+    }
+    /// Where the windows of apps that were already open belong.
+    private(set) var homes: [CGWindowID: CGRect] = [:]
     /// The simulator's window when Device Hub shows it. The rest of that app is off limits.
     var deviceHub: DeviceHubWindow?
     /// `Process` handles for launched executables, to terminate them on close.
@@ -155,12 +162,11 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var refsGiven = 0
     /// The app the last action went to: the default target for typing and keys.
     var lastPID: pid_t?
-    /// Inline approval in the session's composer: answers true (allow), false (don't
-    /// allow) or nil (no answer: dismissed, replaced, or another prompt was showing).
-    /// Nil approves without asking (tests).
-    var requestActivation: ((@escaping (Bool?) -> Void) -> Void)?
-    /// Offers, in the composer, to open System Settings for a missing permission; answers as
-    /// `requestActivation` does. Nil never asks (tests).
+    /// Asks about an app in the session's composer. The answer is nil when there was none:
+    /// dismissed, replaced, or another prompt was showing. Nil approves without asking (tests).
+    var requestApp: ((GUISandboxApp, @escaping (GUISandboxAnswer?) -> Void) -> Void)?
+    /// Offers, in the composer, to open System Settings for a missing permission: true opens
+    /// it, false is Not Now, and nil is no answer. Nil never asks (tests).
     var requestPermission: ((GUISandboxPermission, @escaping (Bool?) -> Void) -> Void)?
     /// An action is asking for a permission or waiting for its grant; others just fail.
     var askingPermission = false
@@ -171,10 +177,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
     var settledPermissions: Set<GUISandboxPermission> = []
     /// Whether the agent's turn is running: stopping it abandons a wait for a grant.
     var isTurnRunning: () -> Bool = { false }
-    /// Answers (as `requestActivation` does) the prompt it put up, if still showing, and removes it.
+    /// Answers the prompt it put up, if still showing, and removes it.
     var settlePrompt: ((Bool?) -> Void)?
-    /// Actions waiting on the approval prompt that's showing; all get its answer.
-    var activationWaiters: [CheckedContinuation<Bool?, Never>] = []
 
     init(id: String, directory: String) {
         self.id = id
@@ -191,11 +195,33 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         lastPID = pid
     }
 
+    /// Use an app that was already open. It is the user's: never quit, and given back.
+    func borrow(_ pid: pid_t, name: String) {
+        allowlist.borrow(pid)
+        if !apps.contains(where: { $0.pid == pid }) { apps.append(App(pid: pid, name: name)) }
+        lastPID = pid
+    }
+
+    func isBorrowed(_ pid: pid_t) -> Bool { allowlist.borrowed.contains(pid) }
+
+    /// Remember where the user's own windows are, before they go to `display`.
+    func rememberHomes(display: CGRect) {
+        for window in windows(of: runningPIDs().filter(isBorrowed)) {
+            guard let id = window.windowID, !window.isFullScreen else { continue }
+            let frame = window.frame
+            if !frame.isNull, !VirtualDisplayGeometry.overlaps(frame, display) { homes[id] = frame }
+        }
+    }
+
     func forget(_ pid: pid_t) {
+        let staysOpen = isBorrowed(pid) && Self.isAlive(pid)
         allowlist.remove(pid)
+        if allowlist.borrowed.isEmpty { homes = [:] }
         if deviceHub?.pid == pid { deviceHub = nil }
         processes.removeValue(forKey: pid)
-        if let app = apps.first(where: { $0.pid == pid }) { lastClosed = app.name }
+        if let app = apps.first(where: { $0.pid == pid }) {
+            lastClosed = staysOpen ? "\(app.name) is back on your screen" : "\(app.name) closed"
+        }
         apps.removeAll { $0.pid == pid }
         if lastPID == pid { lastPID = apps.last?.pid }
         // However the last app went, nothing is left to record.

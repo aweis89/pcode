@@ -42,8 +42,10 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
   AND eventMessage CONTAINS "DisplayProductName: Pcode"'` should list few
   creates; each is followed by ~70 reconfigure timeouts machine-wide.
 - Each coding session has its own PID allowlist: processes it started with
-  `gui_launch`, their descendants, and (only with the Settings toggle) iOS
-  Simulator or one Device Hub window (see [Device Hub](#device-hub)). Pcode itself and password managers are always refused.
+  `gui_launch`, their descendants, apps the user had open that it was given instead (see
+  [Open copies](#open-copies)), and (only with the Settings toggle) iOS
+  Simulator or one Device Hub window (see [Device Hub](#device-hub)). Pcode itself, password managers and apps
+  denied in Settings are always refused.
 - Agents see the display in a fixed **agent coordinate space** of 1440x810
   pixels, the size of every screenshot. Tree bounds and click/scroll
   coordinates use it; the app converts to global display points and refuses
@@ -67,10 +69,12 @@ the model) and `code`:
 | code | meaning |
 | --- | --- |
 | `disabled` | Settings > Agents > GUI Sandbox is off |
-| `declined` | the user declined this session's activation (sticks for the session, unless Settings switches to Allow Without Asking) |
-| `unanswered` | the activation prompt was dismissed, replaced, or another prompt was showing; asked again next time |
+| `denied` | the app is set to Deny in Settings |
+| `declined` | the user declined the app when asked (sticks for the session, unless Settings allows it) |
+| `in_use` | the app allows only one copy, and another session has it |
+| `unanswered` | the prompt about the app was dismissed, replaced, or another prompt was showing; asked again next time |
 | `permission` | a TCC permission is missing, and the user didn't grant it when the composer offered System Settings ("Not Now" sticks for the session; Accessibility is waited for up to 3 minutes, Screen Recording needs a relaunch); `permission` is `accessibility` or `screen_recording`, `pane` and `steps` say where and how on this macOS |
-| `not_allowed` | the target PID isn't one this session launched (or is refused outright) |
+| `not_allowed` | the target PID isn't one of this session's apps (or is refused outright) |
 | `stale_ref` | a `@gN` ref isn't from the latest `tree`, or its element is gone |
 | `secure_field` | typing into an `AXSecureTextField` |
 | `paused` | the user is using the app, took it over, or used it since the agent last looked |
@@ -78,7 +82,7 @@ the model) and `code`:
 | `no_display` | the virtual display could not be created |
 | `no_app` | nothing launched yet in this session |
 | `bad_args` | invalid or out-of-bounds arguments |
-| `launch_failed` | the app or binary did not start |
+| `launch_failed` | the app or binary did not start, or quit right after |
 | `unavailable` | Python-only: no attached Pcode.app answered (the app never sends it) |
 
 ## The Apps tab
@@ -118,6 +122,35 @@ passes the user's mouse and keys on. It shares `LiveStage.swift` with the
   message had ended the agent's wait, and it hasn't looked at the app since. Stop cancels it.
 - Keys are copies of the real events. An input method composes in Pcode's window, not the
   app's, so composed text doesn't get through.
+
+## Permission
+
+One question, per app (`GUISandboxApps.swift`): may agents use it? `GUISandbox.decide` takes the
+app's rule from Settings, then the setting for every app, then the session's answer. Whether
+Pcode starts a copy or uses the open one is deliberately not part of it: both act on the same
+account and data, and users shouldn't have to know the difference. Bundle IDs identify apps; a
+plain executable goes by its path and can't be allowed for good.
+
+## Open copies
+
+`GUISandbox.open` starts a new copy even when one is open. Electron's
+`requestSingleInstanceLock` and the like make the new one quit, having brought the open one
+forward, and only then does `useOpenCopy` take the user's (`GUIAllowlist.borrowed`). macOS
+doesn't say why a process ended, so "it quit without a window while another copy was open" is
+the test.
+
+- **Only a copy at the same path.** Otherwise a dev build that crashes at launch would be
+  swapped for the installed app, and the agent would test the wrong one. The error names the
+  other path. A crash with the same build already open can't be told apart, so the reply says
+  that this is not a fresh start.
+- The attempt pulls the open copy forward, so it is made once per build (`oneCopyOnly`, keyed by
+  the binary's modification date), and never if the app sets `LSMultipleInstancesProhibited`.
+  Afterwards the app that was in front is activated again (`leave`): keys must not go to an app
+  whose windows are out of sight.
+- **Never quit.** `end` is the one way out for any app: quit, or for a borrowed one stop,
+  forget it and put its windows back (`homes`, recorded before the first gather).
+- **No descendants.** What the user's terminal or editor started isn't the session's.
+- One session at a time; there is only one set of windows.
 
 ## Sweep
 
@@ -261,7 +294,7 @@ window onto the virtual display brings it to a Space that shows.
 | action | params | success reply |
 | --- | --- | --- |
 | `status` | `{}` | `enabled, paused` (the user is using or has taken the apps), `held` (taken), `uncollected` (a recording the agent hasn't collected), `accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
-| `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
+| `launch` | `target: str, args: [str]` | `pid, name, windows: int, message`; `already_open: true` if it is the user's own copy |
 | `screenshot` | `close_up?: bool` (only the session's own windows are captured; a close-up is cropped to them at up to 2000 px, so its pixels are not agent pixels) | `png_base64, width, height, message` |
 | `record` | `on: bool` (false collects the recording, even one that already ended), `smooth?: bool` (60 fps) | `message`; when off also `path, seconds` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
@@ -283,4 +316,4 @@ show `value=[REDACTED]`.
 
 `launch.target` is an `.app` path, an executable path, a bundle id, or
 `simulator` (needs the Simulator toggle; with Device Hub, `args` is the UDID of a booted
-simulator). Bundle ids always start a new instance; an already-running copy is never adopted.
+simulator).

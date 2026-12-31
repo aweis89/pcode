@@ -34,7 +34,9 @@ struct SettingsSearchTests {
     @Test func guiSandboxRowsNestUnderTheAgentsSectionAnchor() throws {
         #expect(Search.entry(id: "agents.guiSandbox") == nil)
         let rows = Search.entries.compactMap(\.anchor).filter { Search.anchor($0, isWithin: "agents.guiSandbox") }
-        #expect(Set(rows) == ["agents.guiSandbox.access", "agents.guiSandbox.simulator", "agents.guiSandbox.rescue"])
+        #expect(Set(rows) == [
+            "agents.guiSandbox.access", "agents.guiSandbox.apps", "agents.guiSandbox.simulator", "agents.guiSandbox.rescue",
+        ])
     }
 
     @Test func entryIdsResolvePanesAndRows() throws {

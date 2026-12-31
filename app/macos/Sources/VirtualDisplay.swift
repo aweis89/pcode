@@ -100,6 +100,9 @@ final class VirtualDisplay {
     /// Bounds in global display space (top-left origin, y down), as `CGEvent` uses.
     var bounds: CGRect? { displayID.map(backend.bounds(of:)) }
 
+    /// The user's own screens, in the same space.
+    var physicalBounds: [CGRect] { backend.physicalDisplayBounds(excluding: displayID) }
+
     /// The display's `NSScreen`, once AppKit has seen it (after a screen-parameters change).
     var screen: NSScreen? {
         guard let id = displayID else { return nil }

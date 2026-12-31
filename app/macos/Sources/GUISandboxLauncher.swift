@@ -1,9 +1,9 @@
 import AppKit
 
 /// Starts what `gui_launch` names: an `.app` bundle, a bundle id, an executable, or
-/// iOS Simulator. Apps always start as a new instance, without activating, so an
-/// already-running copy the user is working in is never adopted (Simulator excepted:
-/// it is a singleton, and only reachable behind its own Settings toggle).
+/// iOS Simulator. Apps start as a new instance, without activating, so a copy the user is
+/// working in is left alone. Many allow only one: `runningCopies` then finds the open one
+/// (`GUISandbox.useOpenCopy`). Simulator is always shared, behind its own Settings toggle.
 enum GUILauncher {
     enum Kind: Equatable {
         case bundle(URL)
@@ -22,18 +22,68 @@ enum GUILauncher {
             case .bundle, .executable: false
             }
         }
-        var bundleID: String? {
+        var url: URL {
             switch kind {
-            case .bundle(let url), .simulator(let url), .deviceHub(let url): Bundle(url: url)?.bundleIdentifier
-            case .executable(let url): GUILauncher.enclosingApp(url).flatMap { Bundle(url: $0)?.bundleIdentifier }
+            case .bundle(let url), .executable(let url), .simulator(let url), .deviceHub(let url): url
             }
         }
+        /// The app bundle it is, or is in.
+        var appURL: URL? {
+            if case .executable(let url) = kind { return GUILauncher.enclosingApp(url) }
+            return url
+        }
+        var bundleID: String? { appURL.flatMap { Bundle(url: $0)?.bundleIdentifier } }
+
+        /// The app says so itself, so there is no use in trying.
+        var allowsOneCopyOnly: Bool {
+            appURL.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "LSMultipleInstancesProhibited") as? Bool } ?? false
+        }
+
+        /// This build of the app: a rebuilt one may behave differently.
+        var buildKey: String {
+            let binary = appURL.flatMap { Bundle(url: $0)?.executableURL } ?? url
+            let path = GUILauncher.realPath(binary)
+            let built = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            return "\(path)@\(built?.timeIntervalSince1970 ?? 0)"
+        }
     }
+
+    /// A copy of an app that was open before the launch.
+    struct RunningCopy: Equatable {
+        let pid: pid_t
+        let name: String
+        let path: String
+    }
+
+    /// The copies of `target` that are open, oldest first, wherever they were started from.
+    @MainActor
+    static func runningCopies(of target: Target) -> [RunningCopy] {
+        guard !target.isSimulator, let app = target.appURL, let bundle = Bundle(url: app), let id = bundle.bundleIdentifier else { return [] }
+        // Another program inside the bundle isn't the app.
+        if case .executable(let url) = target.kind, bundle.executableURL.map(realPath) != realPath(url) { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .filter { !$0.isTerminated && $0.processIdentifier > 0 }
+            .sorted { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
+            .compactMap { copy in
+                copy.bundleURL.map {
+                    RunningCopy(pid: copy.processIdentifier, name: copy.localizedName ?? target.name, path: realPath($0))
+                }
+            }
+    }
+
+    static func realPath(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
 
     struct Launched {
         let pid: pid_t
         let name: String
         let process: Process?
+
+        /// Whether it ended the way an app does that leaves the work to an open copy, as far as
+        /// can be told: only a plain executable says how it ended.
+        @MainActor var mayHaveHandedOver: Bool {
+            guard let process else { return true }
+            return !process.isRunning && process.terminationReason == .exit && process.terminationStatus == 0
+        }
     }
 
     /// What `target` names, or why it can't be launched. Pure apart from the file system
@@ -94,7 +144,8 @@ enum GUILauncher {
     }
 
     static func enclosingApp(_ url: URL) -> URL? {
-        var current = url.deletingLastPathComponent()
+        // A link to a program in an app is still that app.
+        var current = url.resolvingSymlinksInPath().deletingLastPathComponent()
         while current.path != "/" {
             if current.pathExtension.lowercased() == "app" { return current }
             current = current.deletingLastPathComponent()

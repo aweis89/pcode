@@ -1,7 +1,7 @@
 # GUI Sandbox
 
-The GUI Sandbox lets an agent test a native macOS app (a SwiftUI or AppKit dev
-build, an Electron app, iOS Simulator) without taking over your screen. Pcode
+The GUI Sandbox lets an agent use a macOS app (your own dev build, an app such as Slack
+or Notes, iOS Simulator) without taking over your screen. Pcode
 puts the app on a hidden virtual display, and the agent looks at it with
 screenshots and an accessibility tree, then clicks and types into it there.
 Your pointer, keyboard focus and windows stay where they are.
@@ -36,17 +36,38 @@ The agent can also:
 
 ## Allowing it
 
-The first time an agent uses the GUI Sandbox in a session, the composer asks
-**Let the agent use the GUI Sandbox?** Allow it for that session, or don't.
+The first time an agent wants an app in a session, the composer asks, for example,
+**Let the agent use Slack?** Choose **Allow for This Session**, **Always Allow** or
+**Don't Allow**. In an app you're signed in to, the agent acts as you.
 
-To change that, choose **Change in Settings…** on the prompt, or open
+To decide for every app, choose **Change in Settings…** on the prompt, or open
 **Settings > Agents > GUI Sandbox** and set **Let agents use the GUI Sandbox**:
 
 | Choice | What happens |
 | --- | --- |
-| **Ask Each Session** (default) | Each session asks once. Restarting Pcode or reopening the session asks again. |
-| **Allow Without Asking** | Agents use it straight away, in every session. |
-| **Off** | Agents can't use it, and aren't offered a prompt. Apps they already launched are closed. |
+| **Ask for Each App** (default) | Each session asks once for each app. Restarting Pcode or reopening the session asks again. |
+| **Allow Without Asking** | Agents can use any app straight away, in every session. |
+| **Off** | Agents can't use it, and you aren't asked. Apps they launched are closed. |
+
+Under **Apps**, you can set one app to **Allow**, **Ask** or **Deny**, whatever you chose for
+the rest. **Always Allow** adds an app there. Denying one that an agent is using takes it away
+at once. A plain executable that isn't an app can only be allowed for the session.
+
+Password managers, Keychain Access, System Settings and Pcode itself are always refused.
+
+## Apps you already have open
+
+The agent gets a copy of its own when the app allows it, and yours is left alone. Many apps,
+such as Slack, allow only one. If yours is open, the agent uses that one:
+
+- Its windows move to the hidden display. You can watch and use them in the **Apps** tab.
+- When the agent closes it or the session ends, the windows go back to where they were and the
+  app stays open. Pcode never quits an app you opened.
+- One session can have it at a time.
+- **… > Move to My Screen** gives you the windows back sooner.
+
+The agent is told that the app is yours, with what you have open in it. It only gets the
+app it asked for: if your new build doesn't start, it never gets an installed copy instead.
 
 It also needs two macOS permissions. When an agent needs one that's missing, the
 composer offers **Open System Settings**, which takes you to the right list. Once
@@ -98,10 +119,10 @@ colour while you have taken the apps over.
 
 ## What the agent can touch
 
-- **Only apps it launched in this session** (and their child processes, so
-  `npm start` or an Electron CLI works). It can't see or drive any app you
-  already had open, other sessions' apps, or Pcode itself. Password managers,
-  Keychain Access and System Settings are refused outright.
+- **Only apps it opened in this session, with your permission** (and the child processes of
+  those it launched, so `npm start` or an Electron CLI works). It can't see or drive your
+  other apps, other sessions' apps, or Pcode itself. Password managers, Keychain Access and
+  System Settings are refused outright.
 - **Only the virtual display.** Clicks and scrolls outside it are refused, and
   a click lands only if the frontmost window at that point belongs to one of
   the session's apps.
@@ -175,7 +196,8 @@ agent [records](#recordings) do you need to take over first. The picture streams
 | **… > Move to My Screen** | Brings the session's apps to your main display and keeps the agent off. **Bring It Back** returns them. |
 | **… > Rescue All Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
 
-When a session closes, Pcode quits the apps it launched. The virtual display
+When a session closes, Pcode quits the apps it launched, and gives back
+[those you had open](#apps-you-already-have-open). The virtual display
 goes away once no session has apps on it, and when Pcode quits. Any window still
 on it is moved back to your main display first, so nothing gets stranded.
 
@@ -189,8 +211,12 @@ on it is moved back to your main display first, so nothing gets stranded.
 - Apps that don't publish an accessibility tree (some games, custom-drawn
   canvases) show few or no refs. The agent can still use screenshots and
   coordinates.
-- `gui_launch` with a bundle id always starts a new copy. It never takes over
-  one you already have running.
+- Finding out that an app allows only one copy means trying a second, which can bring
+  yours to the front for a moment. Pcode does that once for each build of an app until it
+  restarts.
+- A window that was minimized or full screen doesn't go back to that.
+- If you bring an app the agent is using to the front, from the Dock for example, its windows
+  are still on the hidden display. Use the **Apps** tab.
 - macOS shows the virtual display in **System Settings > Displays** while it
   exists, as "Pcode GUI Sandbox".
 
