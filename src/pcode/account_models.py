@@ -82,6 +82,12 @@ def _refresh_plan(force: bool) -> None:
         return
     try:
         names = asyncio.run(_plan_models())
+        # A token refresh atomically replaces the credential file. Fetch once
+        # more against the new stamp rather than attributing an old response
+        # to what could also be a different account.
+        if key != (current := _plan_key()) and current is not None:
+            key = current
+            names = asyncio.run(_plan_models())
     except Exception:
         # A picker must still work offline or with an expired login.
         names = plan_models()

@@ -8,6 +8,24 @@ from pathlib import Path
 from pcode import antigravity, profiles, sandbox
 
 
+def test_claude_status_honors_cli_credentials_without_offering_logout(monkeypatch):
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "claude")
+    monkeypatch.setattr(
+        "pcode.claude_sdk.login.auth_status",
+        lambda _, env: {"loggedIn": bool(env.get("ANTHROPIC_API_KEY"))},
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic")
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "subscription")
+    assert not profiles._claude_status()["signed_in"]
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "cli")
+    assert profiles._claude_status() == {
+        "signed_in": True,
+        "detail": "Claude Code environment",
+        "can_sign_out": False,
+    }
+
+
 def test_config_normalize_keeps_default_first_and_prunes_dangling_overrides():
     work_id = "11111111-1111-1111-1111-111111111111"
     missing_id = "22222222-2222-2222-2222-222222222222"

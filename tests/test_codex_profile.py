@@ -113,7 +113,14 @@ def test_picker_uses_visible_plan_models_only_for_current_login(monkeypatch, tmp
     from pcode import account_models
     from pcode.models import model_catalog
 
+    calls = []
+
     def handle(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            import os
+
+            os.utime(path, (1, 1))  # refreshed while fetching
         assert str(request.url) == "https://api.openai.com/v1/models"
         assert request.headers["Authorization"] == "Bearer test-access"
         return httpx2.Response(

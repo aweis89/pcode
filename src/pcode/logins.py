@@ -227,7 +227,7 @@ class Logins:
         secret_prompt = needs_secret_prompt(source)
         if self.task is not None:
             if source == self._source:
-                # Both flows wait on a browser, and Codex's on a fixed local port.
+                # Both flows wait on a browser.
                 how = "press Ctrl+C once nothing else runs" if beside else "press Ctrl+C to cancel"
                 self.view.warning(
                     f"A sign-in is already waiting in the browser. Finish it, or {how}."
@@ -585,22 +585,16 @@ class Logins:
         self.controller.model_commands.forget_suggestions()
 
     async def perform_logout(self) -> None:
-        from pcode.accounts import profile_credentials_path, remove_profile
+        from pcode.accounts import DEFAULT_PROFILE, remove_profile
         from pcode.auth import LoginError
-        from pcode.codex_login import credentials_path, delete_credentials
 
         requested, self.logout_requested = self.logout_requested, None
         provider, _, profile = (requested or "openai-codex").partition("@")
         warnings: list[str] = []
         try:
-            removed = False
-            if provider == "openai-codex":
-                path = (
-                    profile_credentials_path(provider, profile) if profile else credentials_path()
-                )
-                removed = await asyncio.to_thread(delete_credentials, path, warn=warnings.append)
-            if profile:
-                removed = await asyncio.to_thread(remove_profile, provider, profile) or removed
+            removed = await asyncio.to_thread(
+                remove_profile, provider, profile or DEFAULT_PROFILE, warn=warnings.append
+            )
         except (LoginError, ValueError) as error:
             self.view.error(str(error))
             return

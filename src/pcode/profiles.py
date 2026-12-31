@@ -506,18 +506,21 @@ def delete_profile_data(profile_id: str) -> None:
 
 
 def _claude_status() -> dict:
-    from pcode.claude_sdk import LOGIN_ENV, cli_path
+    from pcode.claude_sdk import cli_path
+    from pcode.claude_sdk.cli import LOGIN_ENV, auth_env
     from pcode.claude_sdk.login import auth_status
-    from pcode.models import claude_sdk_installed
+    from pcode.models import claude_cli_auth, claude_sdk_installed
 
     if not claude_sdk_installed():
         return {"signed_in": False, "detail": "Claude CLI not installed", "can_sign_out": False}
     executable = cli_path()
     if executable is None:
         return {"signed_in": False, "detail": "Claude CLI not found", "can_sign_out": False}
-    env = {**os.environ, **LOGIN_ENV}
-    status = auth_status(executable, env)
+    cli = claude_cli_auth()
+    status = auth_status(executable, {**os.environ, **auth_env(cli)})
     if status.get("loggedIn") is True:
+        if cli and any(os.environ.get(name) for name in LOGIN_ENV if name != "ANTHROPIC_BASE_URL"):
+            return {"signed_in": True, "detail": "Claude Code environment", "can_sign_out": False}
         plan = status.get("subscriptionType")
         detail = f"{plan} plan" if plan else "Signed in"
         return {"signed_in": True, "detail": detail, "can_sign_out": True}
@@ -685,7 +688,9 @@ def _run_profile_logout(provider: str, is_default: bool) -> int:
     if provider == "openai-codex":
         from pcode.codex_login import credentials_path, delete_credentials
 
-        delete_credentials(credentials_path())
+        delete_credentials(
+            credentials_path(), warn=lambda message: print(message, file=sys.stderr, flush=True)
+        )
         return 0
     if provider == "antigravity":
         if not is_default:

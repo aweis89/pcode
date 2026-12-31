@@ -407,21 +407,20 @@ def read_api_key_profile(provider: str, profile: str) -> str:
         ) from None
 
 
-def remove_profile(provider: str, profile: str) -> bool:
+def remove_profile(provider: str, profile: str, *, warn=None) -> bool:
     """Remove a stored profile and drop it from `accounts.json`."""
     bucket = account_provider(provider)
     if not supports_named_profiles(bucket):
         raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     validate_profile_name(profile, allow_default=True)
-    if profile == DEFAULT_PROFILE:
-        if bucket == "openai-codex":
-            from pcode.codex_login import credentials_path, delete_credentials
+    if bucket == "openai-codex":
+        from pcode.codex_login import delete_credentials
 
-            removed = delete_credentials(credentials_path())
-        else:
-            raise ValueError(
-                f"Cannot remove '{bucket}@default': it comes from your environment, not pcode."
-            )
+        removed = delete_credentials(profile_credentials_path(bucket, profile), warn=warn)
+    elif profile == DEFAULT_PROFILE:
+        raise ValueError(
+            f"Cannot remove '{bucket}@default': it comes from your environment, not pcode."
+        )
     else:
         path = profile_credentials_path(bucket, profile)
         try:

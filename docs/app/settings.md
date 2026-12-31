@@ -1,6 +1,6 @@
 # Settings, profiles and usage
 
-**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. A slim **Plan Usage** panel (`⇧⌘U`) tracks your Claude, Codex, and Antigravity subscription limits and can stay open beside the transcript.
+**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. A slim **Plan Usage** panel (`⇧⌘U`) tracks your Claude and Antigravity subscription limits and can stay open beside the transcript.
 
 Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Settings opens the first match and highlights its control. Use the arrow keys or click another result to show it.
 
@@ -43,7 +43,7 @@ Each provider authenticates through its official CLI, SDK, or OAuth flow rather 
 | Provider | Model prefix | How sign-in and requests work |
 | --- | --- | --- |
 | **Claude** | `claude:` | Uses `claude auth login` via the bundled Claude Code CLI and Claude Agent SDK, scoped per non-default profile via `CLAUDE_CONFIG_DIR`. Clears `ANTHROPIC_API_KEY` and cloud route vars so runs stay on your subscription. |
-| **ChatGPT** | `openai-codex:` | Browser OAuth PKCE (local callback on port `1455`) with owner-only refreshed tokens per profile. On **Default**, falls back read-only to the Codex CLI's `auth.json`; never falls back to `OPENAI_API_KEY`. |
+| **ChatGPT** | `openai-codex:` | [Sign in with ChatGPT](../providers.md#authentication). Each profile needs its own sign-in. No CLI or API-key fallback. |
 | **Antigravity** | `antigravity:` | Runs Google's official `agy acp --login` / `agy acp` (requires `agy` on `PATH`), isolating each non-default profile's data directory and clearing Gemini/GCP API-key vars. |
 | **Grok Build** | `grok:` | Runs `grok login` from xAI's official CLI (requires `grok` on `PATH`). The CLI keeps one login for the whole machine, so every profile shares it. |
 
@@ -85,7 +85,7 @@ Each profile uses its own quota data, and the app keeps syncing it while the win
 
 ## Live Plan Usage meters (`⇧⌘U`)
 
-Pcode.app tracks subscription quotas for **Claude**, **Codex**, **AGY** (Antigravity), and **Grok** in the slim **Plan Usage** card (`⇧⌘U`, bare `/usage`, or the gauge in the title bar, which appears once you are signed in to one of them). It rests inset in the top-right margin beside the transcript and grows with it, so a wider window gives you wider meters. You can leave it open: only content that runs wider than the text column passes under it. Side panels such as the Inspector, `/btw` and Conductor open over it, and it comes back when they close.
+For ChatGPT, manage usage in ChatGPT settings. Pcode.app tracks subscription quotas for **Claude**, **AGY** (Antigravity), and **Grok** in the slim **Plan Usage** card (`⇧⌘U`, bare `/usage`, or the gauge in the title bar, which appears once you are signed in to one of them). It rests inset in the top-right margin beside the transcript and grows with it, so a wider window gives you wider meters. You can leave it open: only content that runs wider than the text column passes under it. Side panels such as the Inspector, `/btw` and Conductor open over it, and it comes back when they close.
 
 Each plan gets a name and one thin bar per limit window (`5h`, `Wk`, or a monthly limit), with the percent used and the time until reset. The active session's plan carries an accent dot. Hover a row for the rest: the exact usage or spend, reset time, pace, remaining budget per hour or day, and a run-out forecast.
 

@@ -68,7 +68,7 @@ Prompt shortcuts are user-wide and stored separately in `bindings.json` (never i
 
 ## Independent instances
 
-Set `PCODE_CONFIG_DIR` to isolate an entire config directory (`preferences.json`, `codex-credentials.json`, `mcp-credentials.json`, `mcp.json`, `bindings.json`, `extensions/`, `worktree-setup`) without moving `XDG_CONFIG_HOME`:
+Set `PCODE_CONFIG_DIR` to isolate an entire config directory (`preferences.json`, `chatgpt-credentials.json`, `mcp-credentials.json`, `mcp.json`, `bindings.json`, `extensions/`, `worktree-setup`) without moving `XDG_CONFIG_HOME`:
 
 ```sh
 PCODE_CONFIG_DIR=~/.config/pcode-work pcode

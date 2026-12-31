@@ -9,7 +9,6 @@ across upgrades, so check the pairing for every buildable model at once rather
 than trusting whichever provider happened to be fixed last.
 """
 
-import json
 from typing import get_args
 
 import pytest
@@ -51,12 +50,6 @@ def placeholder_credentials(monkeypatch, tmp_path):
         monkeypatch.setenv(name, "placeholder")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
-    # codex_model loads the CLI's auth.json without a pcode store; never a real one.
-    codex_home = tmp_path / "codex"
-    codex_home.mkdir()
-    tokens = {"access_token": "a", "refresh_token": "r", "account_id": "x"}
-    (codex_home / "auth.json").write_text(json.dumps({"tokens": tokens}))
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
     return tmp_path
 
 
@@ -78,11 +71,10 @@ def test_inferred_models_never_offer_search_without_deferral(placeholder_credent
 
 
 def test_pcode_built_models_never_offer_search_without_deferral(placeholder_credentials):
-    # Every OpenAI name through the Codex path: a family that gains native
-    # search upstream is covered here the day it does.
+    # ChatGPT plan usage never supports native search, even on newer models.
     openai_names = [name.split(":", 1)[1] for name in known_names() if name.startswith("openai:")]
     models = [codex_model(f"openai-codex:{name}") for name in openai_names]
-    assert any(ToolSearchTool in m.profile["supported_native_tools"] for m in models)
+    assert models and all(ToolSearchTool not in m.profile["supported_native_tools"] for m in models)
 
     anthropic_names = [name for name in known_names() if name.startswith("anthropic:")]
     models += [anthropic_model(name, "placeholder") for name in anthropic_names]

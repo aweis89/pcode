@@ -193,7 +193,10 @@ def test_codex_named_profile_coexists_with_default_login(tmp_path, monkeypatch):
     rename_profile("openai-codex", "work", "office")
     office = profile_credentials_path("openai-codex", "office")
     assert codex_login.read_credentials(office).subject == "acct-work"
+    revoked = []
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *args: revoked.append(args) or True)
     assert remove_profile("openai-codex", "office")
+    assert revoked == [("issued", "refresh-acct-work")]
     assert office.with_name(registration.name).is_file()
     assert configured_profiles("openai-codex") == ["default"]
     assert codex_login.read_credentials(default_path).subject == "acct-default"
