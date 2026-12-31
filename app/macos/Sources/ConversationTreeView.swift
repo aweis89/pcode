@@ -632,7 +632,7 @@ struct ConversationTreeView: View {
                         Button {
                             forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
                         } label: {
-                            Image(systemName: "rectangle.on.rectangle")
+                            Image(symbol: GitHubSymbol.fork)
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20, height: 16)
@@ -963,7 +963,7 @@ struct ConversationTreeView: View {
                     Button {
                         forkFromTurn(node.id, previewTurnNumber, rowTitle(node))
                     } label: {
-                        Label("Fork session…", systemImage: "rectangle.on.rectangle")
+                        Label("Fork session…", symbol: GitHubSymbol.fork)
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
