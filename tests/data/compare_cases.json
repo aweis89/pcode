@@ -103,6 +103,22 @@
       ]
     },
     {
+      "name": "a colon in a name",
+      "code": "Option A: Cards: /tmp/a.html | Fast: easy\nOption B: Table: /tmp/b.html",
+      "sides": [
+        [
+          "Option A: Cards",
+          "/tmp/a.html",
+          "Fast: easy"
+        ],
+        [
+          "Option B: Table",
+          "/tmp/b.html",
+          ""
+        ]
+      ]
+    },
+    {
       "name": "a page beside a picture",
       "code": "Before: /a.png\nAfter: /b.html",
       "sides": null

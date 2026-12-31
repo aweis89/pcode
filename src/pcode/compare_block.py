@@ -42,10 +42,17 @@ def _path(text: str) -> str:
 
 
 def _side(line: str) -> Side | None:
-    label, colon, rest = line.partition(":")
-    label = label.strip()
-    if not colon or not 0 < len(label) <= MAX_LABEL:
-        return None
+    # A name may hold a colon too: `Option A: Cards: /tmp/a.html`.
+    for colon, character in enumerate(line):
+        label = line[:colon].strip()
+        if len(label) > MAX_LABEL:
+            return None
+        if character == ":" and label and (side := _named(label, line[colon + 1 :])):
+            return side
+    return None
+
+
+def _named(label: str, rest: str) -> Side | None:
     # A bar may also be in the file's own name.
     for index, character in enumerate(rest):
         if character == "|" and (path := _path(rest[:index])):

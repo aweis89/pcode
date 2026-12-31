@@ -96,10 +96,16 @@ struct ComparisonSpec: Equatable {
     private static func kind(_ side: Side) -> MediaKind { MediaKind(URL(fileURLWithPath: side.path)) }
 
     static func side(_ line: String) -> Side? {
-        guard let colon = line.firstIndex(of: ":") else { return nil }
-        let label = line[..<colon].trimmingCharacters(in: .whitespaces)
-        guard !label.isEmpty, label.count <= 40 else { return nil }
-        let rest = line[line.index(after: colon)...]
+        // A name may hold a colon too: `Option A: Cards: /tmp/a.html`.
+        for colon in line.indices where line[colon] == ":" {
+            let label = line[..<colon].trimmingCharacters(in: .whitespaces)
+            guard label.count <= 40 else { return nil }
+            if !label.isEmpty, let side = side(named: label, line[line.index(after: colon)...]) { return side }
+        }
+        return nil
+    }
+
+    private static func side(named label: String, _ rest: Substring) -> Side? {
         // A bar may also be in the file's own name.
         for bar in rest.indices where rest[bar] == "|" {
             guard let path = path(rest[..<bar]) else { continue }
