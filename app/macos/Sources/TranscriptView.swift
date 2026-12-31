@@ -279,21 +279,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var foldsThoughts: Bool = TranscriptPreferences.shared.foldThoughts {
         didSet {
             guard foldsThoughts != oldValue else { return }
-            folding.forgetToggledThoughts()
-            find.contentWillChange()
-            for (index, item) in items.enumerated() where item.kind == .thinking {
-                removeAttributedCache(for: item.id)
-                shrinkHolds.readerResized(item.id)
-                appliedStates.removeValue(forKey: item.id)
-                layoutEngine.markUnmeasured(at: index)
-            }
-            find.contentDidChange()
-            mountViews(in: pcodeClipViewportRect)
+            relayThoughts()
         }
     }
     /// The thought at the end of the transcript, which stays open until something follows it:
     /// the model may well go on thinking, and the reader finishes the last lines.
-    private var awakeThoughtID: String?
+    var awakeThoughtID: String?
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
@@ -1743,7 +1734,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// What folding decides from, as things stand now.
-    private var foldContext: FoldContext {
+    var foldContext: FoldContext {
         FoldContext(
             settings: foldSettings,
             runs: toolRuns,
@@ -4262,7 +4253,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     /// Whether any of the row is inside the part of the viewport the reader can see.
-    private func isRevealRowInView(_ itemID: String) -> Bool {
+    func isRevealRowInView(_ itemID: String) -> Bool {
         revealWindow.shows(rowSpan(itemID))
     }
 
@@ -5551,52 +5542,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         } else {
             mountViews(in: pcodeClipViewportRect)
         }
-    }
-
-    // MARK: Thoughts
-
-    func thoughtLook(of item: TranscriptItem) -> ThinkingCardView.Look {
-        guard case .thinking(let thinking) = item.payload, thinking.caption == nil else { return .open }
-        if thinking.isStreaming || item.id == awakeThoughtID { return .live }
-        return foldsThoughts != folding.toggledThoughtIDs.contains(item.id) ? .folded : .open
-    }
-
-    private func toggleThought(id: String) {
-        guard let index = itemIndexByID[id] else { return }
-        let look = thoughtLook(of: items[index])
-        guard look != .live, (mountedViews[id] as? ThinkingCardView)?.isExpandable != false else { return }
-        if look == .folded { unpinFromBottom() }
-        folding.toggleThought(id)
-        shrinkHolds.readerResized(id)
-        relayThought(at: index)
-    }
-
-    /// Something is about to follow the last thought, so it takes the look it keeps. Before
-    /// that lands: folding later would pull it up the screen.
-    private func restAwakeThought() {
-        guard let id = awakeThoughtID else { return }
-        awakeThoughtID = nil
-        guard !isReloadingHistory, let index = itemIndexByID[id], !items[index].isStreamingThought else { return }
-        // Not while the reader has text in it selected, or scrolled back to read it.
-        if foldsThoughts, !folding.toggledThoughtIDs.contains(id),
-           foldContext.isInUse(items[index]) || (!following.followsBottom && isRevealRowInView(id)) {
-            folding.toggleThought(id)
-        }
-        relayThought(at: index)
-    }
-
-    /// Draw the thought at `index` in its current look.
-    private func relayThought(at index: Int) {
-        let id = items[index].id
-        find.contentWillChange()
-        removeAttributedCache(for: id)
-        appliedStates.removeValue(forKey: id)
-        if mountedViews[id] == nil { layoutEngine.markUnmeasured(at: index) }
-        find.contentDidChange()
-        mountViews(in: pcodeClipViewportRect)
-        guard let proxy = accessibilityRowProxies[id] else { return }
-        proxy.setAccessibilityLabel(accessibilityMetadata(for: items[index]).label)
-        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     /// Open or close a folded note, a thought, or the line titled steps are merged into.

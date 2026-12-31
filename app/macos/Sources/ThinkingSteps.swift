@@ -89,3 +89,24 @@ struct ThinkingSteps: Equatable {
         return (out, owners)
     }
 }
+
+extension TranscriptItem {
+    /// This row's thought, when a block of thinking starting with `text` right after it carries
+    /// on in the same row. The model often thinks in several blocks with nothing between them,
+    /// which read as one. Titles stay apart, for the calls they head (`ThinkingSteps`).
+    func thoughtContinued(by text: String) -> ThinkingPayload? {
+        guard depth == 0, case .thinking(let thought) = payload, !thought.isStreaming, thought.caption == nil,
+              let first = text.first(where: { !$0.isWhitespace }), !"*_#".contains(first) else { return nil }
+        return thought
+    }
+}
+
+extension ThinkingPayload {
+    /// This thought and the next block of it, which took its own time.
+    func continued(by block: ThinkingPayload) -> ThinkingPayload {
+        var whole = block
+        whole.text = text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + block.text
+        whole.elapsedSeconds = elapsedSeconds.map { $0 + (block.elapsedSeconds ?? 0) } ?? block.elapsedSeconds
+        return whole
+    }
+}

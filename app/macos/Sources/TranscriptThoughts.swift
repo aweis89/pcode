@@ -1,0 +1,62 @@
+import AppKit
+
+/// Which thoughts are folded, and when one folds on its own (`ThinkingCardView.Look`).
+extension TranscriptDocumentView {
+    func thoughtLook(of item: TranscriptItem) -> ThinkingCardView.Look {
+        guard case .thinking(let thinking) = item.payload, thinking.caption == nil else { return .open }
+        if thinking.isStreaming || item.id == awakeThoughtID { return .live }
+        return foldsThoughts != folding.toggledThoughtIDs.contains(item.id) ? .folded : .open
+    }
+
+    func toggleThought(id: String) {
+        guard let index = itemIndexByID[id] else { return }
+        let look = thoughtLook(of: items[index])
+        guard look != .live, (mountedViews[id] as? ThinkingCardView)?.isExpandable != false else { return }
+        if look == .folded { unpinFromBottom() }
+        folding.toggleThought(id)
+        shrinkHolds.readerResized(id)
+        relayThought(at: index)
+    }
+
+    /// Something is about to follow the last thought, so it takes the look it keeps. Before
+    /// that lands: folding later would pull it up the screen.
+    func restAwakeThought() {
+        guard let id = awakeThoughtID else { return }
+        awakeThoughtID = nil
+        guard !isReloadingHistory, let index = itemIndexByID[id], !items[index].isStreamingThought else { return }
+        // Not while the reader has text in it selected, or scrolled back to read it.
+        if foldsThoughts, !folding.toggledThoughtIDs.contains(id),
+           foldContext.isInUse(items[index]) || (!following.followsBottom && isRevealRowInView(id)) {
+            folding.toggleThought(id)
+        }
+        relayThought(at: index)
+    }
+
+    /// Draw the thought at `index` in its current look.
+    private func relayThought(at index: Int) {
+        let id = items[index].id
+        find.contentWillChange()
+        removeAttributedCache(for: id)
+        appliedStates.removeValue(forKey: id)
+        if mountedViews[id] == nil { layoutEngine.markUnmeasured(at: index) }
+        find.contentDidChange()
+        mountViews(in: pcodeClipViewportRect)
+        guard let proxy = accessibilityRowProxies[id] else { return }
+        proxy.setAccessibilityLabel(accessibilityMetadata(for: items[index]).label)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    /// The setting changed: every thought follows it again, whatever the reader did to it.
+    func relayThoughts() {
+        folding.forgetToggledThoughts()
+        find.contentWillChange()
+        for (index, item) in items.enumerated() where item.kind == .thinking {
+            shrinkHolds.readerResized(item.id)
+            removeAttributedCache(for: item.id)
+            appliedStates.removeValue(forKey: item.id)
+            layoutEngine.markUnmeasured(at: index)
+        }
+        find.contentDidChange()
+        mountViews(in: pcodeClipViewportRect)
+    }
+}

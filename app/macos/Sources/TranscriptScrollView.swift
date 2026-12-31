@@ -957,9 +957,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         foldThoughtsCancellable = TranscriptPreferences.shared.$foldThoughts
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] fold in
-                self?.transcriptDocumentView.foldsThoughts = fold
-            }
+            .sink { [weak self] in self?.transcriptDocumentView.foldsThoughts = $0 }
         promptStyleCancellable = TranscriptPreferences.shared.$promptStyle
             .dropFirst()
             .receive(on: DispatchQueue.main)

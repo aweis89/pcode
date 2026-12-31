@@ -2862,15 +2862,11 @@ final class TranscriptEventReducer {
         }
     }
 
-    /// The row for a block of thinking that starts with `text`: a new one, or the last row when
-    /// that is a thought too. The model often thinks in several blocks with nothing between
-    /// them, which read as one. Titles stay apart, for the calls they head (`ThinkingSteps`).
+    /// The row for a block of thinking starting with `text`: a new one, or the thought it carries on.
     private func beginThinking(_ text: String, in doc: any TranscriptTarget) -> String {
         activeThinkingBase = nil
-        if !streamedTextInCurrentMessage, let last = doc.rawItems.last, last.depth == 0,
-           case .thinking(let thought) = last.payload, !thought.isStreaming, thought.caption == nil,
-           let first = text.first(where: { !$0.isWhitespace }), !"*_#".contains(first)
-        {
+        if !streamedTextInCurrentMessage, let last = doc.rawItems.last,
+           let thought = last.thoughtContinued(by: text) {
             activeThinkingBase = thought
             return last.id
         }
@@ -2884,11 +2880,7 @@ final class TranscriptEventReducer {
         in doc: any TranscriptTarget,
         reveal: Bool
     ) {
-        var thinking = block
-        if let base = activeThinkingBase {
-            thinking.text = base.text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + block.text
-            thinking.elapsedSeconds = base.elapsedSeconds.map { $0 + (block.elapsedSeconds ?? 0) } ?? block.elapsedSeconds
-        }
+        let thinking = activeThinkingBase?.continued(by: block) ?? block
         let item = TranscriptItem(
             id: id,
             payload: .thinking(thinking),
