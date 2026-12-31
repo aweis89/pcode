@@ -1,15 +1,22 @@
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
 from pydantic_ai import CachePoint
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.models.openai_codex import OpenAICodexModel
-from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexProvider
 from pydantic_ai.toolsets import FunctionToolset
 
 from pcode.agent import create_agent
+from pcode.llm_proxy import ChatGPTProvider
+
+
+@pytest.fixture(autouse=True)
+def plan(monkeypatch):
+    monkeypatch.setattr(
+        "pcode.codex_login.access_token", AsyncMock(return_value="test-access"), raising=False
+    )
 
 
 def test_native_codex_wire_payload_omits_unsupported_cache_marker(monkeypatch, tmp_path):
@@ -17,24 +24,14 @@ def test_native_codex_wire_payload_omits_unsupported_cache_marker(monkeypatch, t
     payloads = []
 
     def handle(request):
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["authorization"] == "Bearer test-access"
         payloads.append(json.loads(request.content))
         return httpx2.Response(400, json={"error": {"message": "end of mock request"}})
 
     async def run():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-            provider = OpenAICodexProvider(
-                credentials=OpenAICodexCredentials(
-                    access_token="test-access",
-                    refresh_token="test-refresh",
-                    account_id="test-account",
-                ),
-                http_client=client,
-            )
-
-            def native_model(name, *, profile):
-                return OpenAICodexModel(name, provider=provider, profile=profile)
-
-            monkeypatch.setattr("pydantic_ai.models.openai_codex.OpenAICodexModel", native_model)
+            monkeypatch.setattr(ChatGPTProvider, "_new_http_client", lambda self: client)
             agent = create_agent("openai-codex:gpt-5.6-sol", tmp_path)
             with pytest.raises(ModelHTTPError):
                 await agent.run(["A durable user message", CachePoint()])
@@ -48,12 +45,14 @@ def test_native_codex_wire_payload_omits_unsupported_cache_marker(monkeypatch, t
     asyncio.run(run())
 
 
-def test_deferred_mcp_schemas_reach_the_wire_beside_the_tool_search(monkeypatch, tmp_path):
-    """`tool_search` without a deferred tool is a 400 that fails every later turn too."""
+def test_deferred_mcp_uses_local_search_not_hosted_tool_search(monkeypatch, tmp_path):
+    """ChatGPT does not support hosted tool search, even with client execution."""
     monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
     payloads = []
 
     def handle(request):
+        assert str(request.url) == "https://api.openai.com/v1/responses"
+        assert request.headers["authorization"] == "Bearer test-access"
         payloads.append(json.loads(request.content))
         return httpx2.Response(400, json={"error": {"message": "end of mock request"}})
 
@@ -69,27 +68,22 @@ def test_deferred_mcp_schemas_reach_the_wire_beside_the_tool_search(monkeypatch,
 
     async def run():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-            provider = OpenAICodexProvider(
-                credentials=OpenAICodexCredentials(
-                    access_token="test-access",
-                    refresh_token="test-refresh",
-                    account_id="test-account",
-                ),
-                http_client=client,
-            )
-
-            def native_model(name, *, profile):
-                return OpenAICodexModel(name, provider=provider, profile=profile)
-
-            monkeypatch.setattr("pydantic_ai.models.openai_codex.OpenAICodexModel", native_model)
+            monkeypatch.setattr(ChatGPTProvider, "_new_http_client", lambda self: client)
             agent = create_agent("openai-codex:gpt-6-astra", tmp_path)
             with pytest.raises(ModelHTTPError):
                 async with agent:
                     await agent.run("hello", toolsets=[deferred_toolset()])
-        tools = payloads[0]["tools"]
-        assert {"type": "tool_search"} in tools
-        deferred = [tool["name"] for tool in tools if tool.get("defer_loading")]
-        assert deferred == ["mcp_gdrive_search_drive"]
+        body = payloads[0]
+        assert all(t["type"] == "web_search" for t in body.get("tools", []))
+        assert all(item.get("role") != "system" for item in body["input"])
+        tools = [
+            t
+            for item in body["input"]
+            if item.get("type") == "additional_tools"
+            for t in item["tools"]
+        ]
+        assert "search_tools" in [t["name"] for t in tools]
+        assert all(not t.get("defer_loading") for t in tools)
 
     asyncio.run(run())
 
@@ -98,22 +92,6 @@ def test_codex_summary_request_is_independent_of_display_and_effort(monkeypatch,
     from pcode.preferences import apply_effort, save_preferences
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    # create_agent builds the native Codex model, which loads the CLI's auth.json;
-    # point it at a stub so the suite never reads a developer's real sign-in.
-    codex_home = tmp_path / "codex"
-    codex_home.mkdir()
-    (codex_home / "auth.json").write_text(
-        json.dumps(
-            {
-                "tokens": {
-                    "access_token": "test-access",
-                    "refresh_token": "test-refresh",
-                    "account_id": "test-account",
-                }
-            }
-        )
-    )
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
     for visibility in ("off", "activity-panel", "scrollback"):
         save_preferences(show_thinking=visibility)
         agent = create_agent("openai-codex:gpt-5.6-sol", tmp_path)
@@ -129,3 +107,60 @@ def test_codex_summary_request_is_independent_of_display_and_effort(monkeypatch,
 
 def test_non_codex_model_does_not_receive_codex_summary_setting(tmp_path):
     assert create_agent("test", tmp_path).model_settings is None
+
+
+def test_picker_uses_visible_plan_models_only_for_current_login(monkeypatch, tmp_path):
+    from pcode import account_models
+    from pcode.models import model_catalog
+
+    def handle(request):
+        assert str(request.url) == "https://api.openai.com/v1/models"
+        assert request.headers["Authorization"] == "Bearer test-access"
+        return httpx2.Response(
+            200,
+            json={
+                "models": [
+                    {"slug": "eligible", "visibility": "list"},
+                    {"slug": "hidden", "visibility": "hide"},
+                ]
+            },
+        )
+
+    path = tmp_path / "plan.json"
+    path.touch()
+    monkeypatch.setenv("PCODE_CODEX_CREDENTIALS_FILE", str(path))
+    monkeypatch.setattr(account_models, "_plan_listing", None)
+    monkeypatch.setattr(
+        ChatGPTProvider,
+        "_new_http_client",
+        lambda self: httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+    account_models.refresh({"openai-codex"})
+    assert model_catalog({"openai-codex"}) == ["openai-codex:eligible"]
+    path.unlink()
+    assert not account_models.plan_models()
+
+
+def test_plan_auth_never_attaches_to_other_routes(monkeypatch, tmp_path):
+    from pcode.llm_proxy import PlanAuth
+
+    token = AsyncMock(return_value="unused")
+    monkeypatch.setattr("pcode.codex_login.access_token", token, raising=False)
+
+    def handle(request):
+        assert "authorization" not in request.headers
+        return httpx2.Response(200)
+
+    async def run():
+        async with httpx2.AsyncClient(
+            auth=PlanAuth(tmp_path / "plan.json"), transport=httpx2.MockTransport(handle)
+        ) as client:
+            for url in [
+                "https://api.openai.com/v1/files",
+                "http://api.openai.com/v1/models",
+                "https://example.org/v1/responses",
+            ]:
+                await client.get(url)
+
+    asyncio.run(run())
+    token.assert_not_awaited()

@@ -693,7 +693,12 @@ class Policy:
                 str(mcp_credentials_path()),
                 str(home / "profiles"),
                 str(home / "accounts"),
+                str(home / "codex-credentials.json"),  # legacy login
+                str(home / "chatgpt-host.json"),
+                str(home / "chatgpt-credentials.json"),
+                str(home / "chatgpt-credentials.registration.json"),
                 str(codex_login.credentials_path()),
+                str(codex_login.credentials_path().with_suffix(".registration.json")),
                 str(session_root()),
                 str(tool_results_path()),
                 f"{library_log_path()}*",

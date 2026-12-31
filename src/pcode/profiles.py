@@ -380,7 +380,7 @@ def profile_env(profile: Profile) -> dict[str, str]:
     if not profile.is_default:
         base = profile_dir(profile.id)
         env["CLAUDE_CONFIG_DIR"] = str(base / "claude")
-        env["PCODE_CODEX_CREDENTIALS_FILE"] = str(base / "codex-credentials.json")
+        env["PCODE_CODEX_CREDENTIALS_FILE"] = str(base / "chatgpt-credentials.json")
         env["CODEX_HOME"] = str(base / "codex")
         env[ANTIGRAVITY_APP_DATA_DIR_ENV] = str(base / "antigravity")
         env[MCP_CREDENTIALS_ENV] = str(base / "mcp-credentials.json")
@@ -529,10 +529,6 @@ def _codex_status(is_default: bool) -> dict:
 
     if have_credentials(credentials_path()):
         return {"signed_in": True, "detail": "Signed in", "can_sign_out": True}
-    if is_default:
-        codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
-        if (codex_home / "auth.json").is_file():
-            return {"signed_in": True, "detail": "Signed in (CLI)", "can_sign_out": False}
     return {"signed_in": False, "detail": "Not signed in", "can_sign_out": False}
 
 
@@ -624,7 +620,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
             if not is_default:
                 ensure_private_dir(profile_dir(os.environ.get(PROFILE_ID_ENV, "")))
             await codex_login(notify=notify)
-            notify("Signed in to OpenAI Codex.")
+            notify("Signed in with ChatGPT.")
             return 0
         if provider == "antigravity":
             from pcode.antigravity_login import antigravity_login
@@ -690,10 +686,6 @@ def _run_profile_logout(provider: str, is_default: bool) -> int:
         from pcode.codex_login import credentials_path, delete_credentials
 
         delete_credentials(credentials_path())
-        if not is_default:
-            codex_home = os.environ.get("CODEX_HOME", "").strip()
-            if codex_home:
-                shutil.rmtree(codex_home, ignore_errors=True)
         return 0
     if provider == "antigravity":
         if not is_default:

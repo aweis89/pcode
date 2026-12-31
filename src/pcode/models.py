@@ -33,7 +33,7 @@ PROVIDERS = {
     "ollama": "Ollama",
     "openai": "OpenAI",
     "openai-chat": "OpenAI (chat)",
-    "openai-codex": "OpenAI Codex",
+    "openai-codex": "ChatGPT plan",
     "openai-responses": "OpenAI (responses)",
     "openrouter": "OpenRouter",
     "ovhcloud": "OVHcloud",
@@ -203,14 +203,8 @@ def active_providers(current: str | None) -> set[str]:
     from pcode.codex_login import have_credentials
 
     # Only check existence, never read a credential to populate the picker.
-    codex_home = os.environ.get("CODEX_HOME", "").strip()
-    directory = Path(codex_home).expanduser() if codex_home else Path.home() / ".codex"
     try:
-        if (
-            have_credentials()
-            or (directory / "auth.json").is_file()
-            or stored_profiles("openai-codex")
-        ):
+        if have_credentials() or stored_profiles("openai-codex"):
             active.add("openai-codex")
     except OSError:
         pass
@@ -260,6 +254,12 @@ def model_catalog(providers: set[str], current: str | None = None) -> list[str]:
             offered = cached_models(provider) or (default,)
             models.update(f"{provider}:{name}" for name in offered)
     for provider in providers:
+        if provider == "openai-codex":
+            from pcode.account_models import plan_models
+
+            if offered := plan_models():
+                models.update(f"{provider}:{name}" for name in offered)
+                continue
         source = CATALOG_SOURCES.get(provider, provider)
         # Providers without a catalog (openrouter, ollama, vllm...) take any
         # model ID typed into the picker instead.

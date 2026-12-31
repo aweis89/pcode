@@ -5,15 +5,12 @@ They all come from the logins pcode already runs on, so no admin key is involved
 - Claude: Claude Code's own `/usage`, run headless (`claude -p /usage`), or for
   the app's polling the same limits over its control channel. The CLI answers
   from its own login; pcode never reads Claude Code's token.
-- Codex: `GET chatgpt.com/backend-api/wham/usage`, an undocumented endpoint the
-  Codex CLI calls, through the Codex provider's auth, which injects the token,
-  refreshes it on a 401, and never writes the Codex CLI's `auth.json`.
+- ChatGPT: usage is managed in ChatGPT settings, not exposed by the plan API.
 - Antigravity: `agy -p /usage --output-format json`, run headless. The CLI
   answers from its own login without a model turn.
 - Grok: `grok usage --json`, which also answers from the CLI's own login.
 """
 
-import asyncio
 import contextlib
 import json
 import math
@@ -29,11 +26,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import httpx2
-
 USAGE_JSON_COMMAND = "--usage-json"
-CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
-TIMEOUT = httpx2.Timeout(15, connect=5)
 CLAUDE_USAGE_ARGS = (
     "-p",
     "/usage",
@@ -69,7 +62,6 @@ GROK_USAGE_TIMEOUT = 25
 ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
 # The CLI's report continues with a local breakdown of what drove usage.
 CLAUDE_BREAKDOWN_HEADING = "What's contributing"
-CODEX_WINDOW_LABELS = {5 * 3600: "Session (5h)", 7 * 86400: "Weekly"}
 USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity", "grok")
 
 
@@ -727,141 +719,11 @@ def claude_lines(
 
 
 def codex_usage() -> list[str]:
-    return codex_lines(_fetch_codex_sync())
-
-
-def _fetch_codex_sync() -> dict:
-    try:
-        return asyncio.run(_fetch_codex())
-    except UsageUnavailable:
-        raise
-    except httpx2.HTTPError as error:
-        raise UsageUnavailable(f"Request failed: {type(error).__name__}") from None
-    except Exception as error:  # noqa: BLE001 - credential errors are the provider's own types.
-        raise UsageUnavailable(str(error).split("\n")[0]) from None
-
-
-def codex_summary(data: dict) -> dict:
-    """Structured primary/secondary window summary from Codex's usage response."""
-    details = data.get("rate_limit")
-    windows: list[dict] = []
-    if isinstance(details, dict):
-        for key in ("primary_window", "secondary_window"):
-            window = details.get(key)
-            if not isinstance(window, dict):
-                continue
-            used = window.get("used_percent")
-            if (
-                not isinstance(used, (int, float))
-                or isinstance(used, bool)
-                or not math.isfinite(used)
-            ):
-                continue
-            seconds = window.get("limit_window_seconds")
-            valid_seconds = (
-                isinstance(seconds, (int, float))
-                and not isinstance(seconds, bool)
-                and math.isfinite(seconds)
-                and seconds > 0
-            )
-            if valid_seconds and seconds == 5 * 3600:
-                win_key, label = "5h", "5h"
-            elif valid_seconds and seconds == 7 * 86400:
-                win_key, label = "weekly", "wk"
-            elif valid_seconds:
-                win_key = label = duration(seconds)
-            elif key == "primary_window":
-                win_key, label = "5h", "5h"
-            else:
-                win_key, label = "weekly", "wk"
-            item: dict = {"key": win_key, "label": label, "used_percent": _clamp_percent(used)}
-            reset_at = window.get("reset_at")
-            if (
-                isinstance(reset_at, (int, float))
-                and not isinstance(reset_at, bool)
-                and math.isfinite(reset_at)
-                and reset_at > 0
-            ):
-                item["reset_at"] = float(reset_at)
-            windows.append(item)
-    summary: dict = {"provider": "openai-codex", "windows": windows}
-    if email := _clean_email(data.get("email")):
-        summary["email"] = email
-    return summary
+    return ["Manage ChatGPT plan usage in ChatGPT settings: https://chatgpt.com/#settings/Usage"]
 
 
 def codex_usage_summary() -> dict:
-    return codex_summary(_fetch_codex_sync())
-
-
-async def _fetch_codex() -> dict:
-    from pydantic_ai.providers.openai_codex import OpenAICodexProvider
-
-    from pcode.accounts import has_default_credential
-    from pcode.codex_login import credential_source
-
-    # The same route Codex model requests take: PCODE_LLM_PROXY when set.
-    proxy = os.environ.get("PCODE_LLM_PROXY", "").strip()
-    options = {"proxy": proxy, "trust_env": False} if proxy else {}
-    async with httpx2.AsyncClient(timeout=TIMEOUT, **options) as client:
-        source = credential_source()
-        if source is None and not has_default_credential("openai-codex"):
-            raise UsageUnavailable("No Codex login; run /login openai-codex.")
-        # Attaches the provider's auth to `client`; without a pcode login it
-        # reads the Codex CLI's auth.json read-only.
-        if source is not None:
-            OpenAICodexProvider(credential_source=source, http_client=client)
-        else:
-            OpenAICodexProvider(http_client=client)
-        try:
-            response = await client.get(CODEX_USAGE_URL, headers={"Accept": "application/json"})
-        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.ProxyError) as error:
-            route = " through PCODE_LLM_PROXY" if proxy else ""
-            raise UsageUnavailable(
-                f"Could not reach chatgpt.com{route} ({type(error).__name__})."
-            ) from None
-    if response.status_code == 403 and "json" not in response.headers.get("content-type", ""):
-        hint = "" if proxy else "; set PCODE_LLM_PROXY if chatgpt.com needs a proxy here"
-        raise UsageUnavailable(f"chatgpt.com blocked the request (HTTP 403){hint}.")
-    if response.status_code != 200:
-        raise UsageUnavailable(f"The usage endpoint answered HTTP {response.status_code}.")
-    return response.json()
-
-
-def codex_lines(data: dict, now: float | None = None) -> list[str]:
-    now = time.time() if now is None else now
-    lines = []
-    if data.get("plan_type"):
-        lines.append(f"Plan: {data['plan_type']}")
-    lines.extend(codex_window_lines(data.get("rate_limit"), "", now))
-    for extra in data.get("additional_rate_limits") or ():
-        name = extra.get("limit_name") or extra.get("metered_feature") or "Other"
-        lines.extend(codex_window_lines(extra.get("rate_limit"), f"{name} ", now))
-    credits = data.get("credits") or {}
-    if credits.get("unlimited"):
-        lines.append("Credits: unlimited")
-    elif credits.get("has_credits") and credits.get("balance") is not None:
-        lines.append(f"Credits: {credits['balance']}")
-    spend = data.get("spend_control") or {}
-    cap = spend.get("individual_limit")
-    if cap:
-        line = f"Spend: {cap.get('used')} of {cap.get('limit')} ({cap.get('used_percent', 0)}%)"
-        lines.append(line + (", limit reached" if spend.get("reached") else ""))
-    return lines or ["No limits reported for this login."]
-
-
-def codex_window_lines(details: dict | None, prefix: str, now: float) -> list[str]:
-    lines = []
-    for key in ("primary_window", "secondary_window"):
-        window = (details or {}).get(key)
-        if not window:
-            continue
-        seconds = window.get("limit_window_seconds") or 0
-        label = CODEX_WINDOW_LABELS.get(seconds) or f"{duration(seconds)} window"
-        lines.append(
-            percent_line(prefix + label, window.get("used_percent"), window.get("reset_at"), now)
-        )
-    return lines
+    raise UsageUnavailable(codex_usage()[0])
 
 
 # Antigravity

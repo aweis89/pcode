@@ -831,7 +831,7 @@ final class ProfileStore: ObservableObject {
                 .appendingPathComponent("profiles", isDirectory: true)
                 .appendingPathComponent(profile.id.uuidString.lowercased(), isDirectory: true)
             env["CLAUDE_CONFIG_DIR"] = base.appendingPathComponent("claude").path
-            env["PCODE_CODEX_CREDENTIALS_FILE"] = base.appendingPathComponent("codex-credentials.json").path
+            env["PCODE_CODEX_CREDENTIALS_FILE"] = base.appendingPathComponent("chatgpt-credentials.json").path
             env["CODEX_HOME"] = base.appendingPathComponent("codex").path
             env["PCODE_ANTIGRAVITY_APP_DATA_DIR"] = base.appendingPathComponent("antigravity").path
             env["PCODE_MCP_CREDENTIALS_FILE"] = base.appendingPathComponent("mcp-credentials.json").path

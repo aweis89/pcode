@@ -182,8 +182,8 @@ def test_only_the_asked_for_providers_logins_are_collected(tmp_path, monkeypatch
     assert names == ["anthropic", "openai-codex", "claude"]
     bundle = auth.collect(names, environ)
     assert bundle.env == {"ANTHROPIC_API_KEY": "sk-a"}  # Not OpenAI's: not asked for.
-    assert list(bundle.files) == [".config/pcode/codex-credentials.json"]
-    assert bundle.sent == ["anthropic", "openai-codex"]
+    assert not bundle.files
+    assert bundle.sent == ["anthropic"]
     assert any("pcode env login ENV claude" in note for note in bundle.notes)
     assert auth.collect(["openai"], {}).notes[0].startswith("openai: none of")
 

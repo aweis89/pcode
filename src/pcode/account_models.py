@@ -1,4 +1,4 @@
-"""The models an Antigravity or Grok Build account offers, read from its CLI's `models`.
+"""Account-specific model lists from ChatGPT and the Antigravity and Grok Build CLIs.
 
 A session caches the list too, but before the first one the pickers would have
 nothing to offer except the default, and nothing would correct a wrong list.
@@ -6,6 +6,7 @@ nothing to offer except the default, and nothing would correct a wrong list.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import threading
 import time
 from collections.abc import Iterable
 
-PROVIDERS = ("antigravity", "grok")
+PROVIDERS = ("antigravity", "grok", "openai-codex")
 FETCH_TIMEOUT = 10.0
 FRESH_SECONDS = 24 * 60 * 60
 RETRY_SECONDS = 60.0
@@ -27,6 +28,64 @@ AGY_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 _locks = {provider: threading.Lock() for provider in PROVIDERS}
 _retry_at: dict[str, float] = {}
+
+
+# Never persist the plan catalog or reuse it after switching profiles or signing in.
+_plan_listing: tuple[object, float, tuple[str, ...]] | None = None
+
+
+def _plan_key():
+    from pcode.codex_login import credentials_path
+
+    path = credentials_path()
+    try:
+        return path, path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def plan_models() -> tuple[str, ...]:
+    listing = _plan_listing
+    return listing[2] if listing and listing[0] == _plan_key() else ()
+
+
+async def _plan_models() -> tuple[str, ...]:
+    import os
+    from typing import Any
+
+    from pcode.llm_proxy import ChatGPTProvider
+
+    provider = ChatGPTProvider(os.environ.get("PCODE_LLM_PROXY", "").strip())
+    async with provider, asyncio.timeout(FETCH_TIMEOUT):
+        data = await provider.client.get(
+            "/models", cast_to=dict[str, Any], options={"max_retries": 0}
+        )
+        return tuple(
+            row["slug"]
+            for row in data["models"]
+            if row.get("visibility") == "list" and isinstance(row.get("slug"), str)
+        )
+
+
+def _refresh_plan(force: bool) -> None:
+    global _plan_listing
+    key = _plan_key()
+    if key is None:
+        _plan_listing = None
+        return
+    if (
+        not force
+        and _plan_listing
+        and key == _plan_listing[0]
+        and time.monotonic() < _plan_listing[1]
+    ):
+        return
+    try:
+        names = asyncio.run(_plan_models())
+    except Exception:
+        # A picker must still work offline or with an expired login.
+        names = plan_models()
+    _plan_listing = (key, time.monotonic() + (FRESH_SECONDS if names else RETRY_SECONDS), names)
 
 
 def fetch(provider: str) -> list[str]:
@@ -97,6 +156,9 @@ def _refresh(provider: str, force: bool) -> None:
     from pcode.antigravity import forget_listing, models_listed_at, remember_model_names
 
     with _locks[provider]:
+        if provider == "openai-codex":
+            _refresh_plan(force)
+            return
         if not force and (
             time.monotonic() < _retry_at.get(provider, float("-inf"))
             or 0 <= time.time() - models_listed_at(provider) < FRESH_SECONDS

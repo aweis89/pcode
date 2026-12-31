@@ -84,7 +84,7 @@ struct ProfilesTests {
         #expect(env["PCODE_PROFILE_ID"] == work.id.uuidString)
         #expect(env["PCODE_PROFILE_NAME"] == "Work")
         #expect(env["CLAUDE_CONFIG_DIR"]?.hasSuffix("\(work.id.uuidString.lowercased())/claude") == true)
-        #expect(env["PCODE_CODEX_CREDENTIALS_FILE"]?.hasSuffix("\(work.id.uuidString.lowercased())/codex-credentials.json") == true)
+        #expect(env["PCODE_CODEX_CREDENTIALS_FILE"]?.hasSuffix("\(work.id.uuidString.lowercased())/chatgpt-credentials.json") == true)
         #expect(env["CODEX_HOME"]?.hasSuffix("\(work.id.uuidString.lowercased())/codex") == true)
         #expect(env["PCODE_ANTIGRAVITY_APP_DATA_DIR"]?.hasSuffix("\(work.id.uuidString.lowercased())/antigravity") == true)
         #expect(env["PCODE_MCP_CREDENTIALS_FILE"]?.hasSuffix("\(work.id.uuidString.lowercased())/mcp-credentials.json") == true)

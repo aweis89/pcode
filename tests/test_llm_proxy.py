@@ -7,21 +7,19 @@ from threading import Thread
 import httpx2
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
 
 from pcode.agent import create_agent
 from pcode.live import AgentRuntime
-from pcode.llm_proxy import ProxiedCodexProvider
+from pcode.llm_proxy import ChatGPTProvider
 
 
 @pytest.fixture(autouse=True)
 def isolated_configuration(monkeypatch):
     monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
+    from unittest.mock import AsyncMock
+
     monkeypatch.setattr(
-        "pydantic_ai.providers.openai_codex._read_codex_cli_credentials",
-        lambda: OpenAICodexCredentials(
-            access_token="test-access", refresh_token="test-refresh", account_id="test-account"
-        ),
+        "pcode.codex_login.access_token", AsyncMock(return_value="test-access"), raising=False
     )
 
 
@@ -30,7 +28,7 @@ def test_unset_or_blank_preserves_default_provider(monkeypatch, tmp_path, value)
     if value is not None:
         monkeypatch.setenv("PCODE_LLM_PROXY", value)
     agent = create_agent("openai-codex:test", tmp_path)
-    assert not isinstance(agent.model._provider, ProxiedCodexProvider)
+    assert not agent.model._provider._proxy_url
     assert create_agent("test", tmp_path).model is not None
 
     async def close():
@@ -47,7 +45,7 @@ def test_other_providers_ignore_codex_proxy(monkeypatch, tmp_path, model, proxy)
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
     agent = create_agent(model, tmp_path)
-    assert not isinstance(getattr(agent.model, "_provider", None), ProxiedCodexProvider)
+    assert not isinstance(getattr(agent.model, "_provider", None), ChatGPTProvider)
 
     async def close():
         async with agent:
@@ -80,11 +78,11 @@ def test_agent_runs_close_and_recreate_proxied_client(monkeypatch, tmp_path):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(ProxiedCodexProvider, "_new_http_client", new_client)
+    monkeypatch.setattr(ChatGPTProvider, "_new_http_client", new_client)
     monkeypatch.setenv("PCODE_LLM_PROXY", " http://127.0.0.1:8080 ")
     agent = create_agent("openai-codex:test", tmp_path)
     provider = agent.model._provider
-    assert isinstance(provider, ProxiedCodexProvider)
+    assert isinstance(provider, ChatGPTProvider)
     assert provider._proxy_url == "http://127.0.0.1:8080"
 
     runtime = AgentRuntime(agent)
@@ -169,7 +167,7 @@ def test_only_model_client_uses_proxy(monkeypatch, tmp_path):
             assert client.timeout.connect == 5
             await client.get("http://model.invalid/request")
             with pytest.raises(httpx2.ProxyError):
-                await client.get("https://chatgpt.com/backend-api/codex/responses")
+                await client.get("https://api.openai.com/v1/responses")
             # An unrelated HTTP client still follows its normal environment:
             # NO_PROXY=* means this request goes directly to the local server.
             async with httpx2.AsyncClient() as tool_client:
@@ -186,6 +184,6 @@ def test_only_model_client_uses_proxy(monkeypatch, tmp_path):
         thread.join()
     assert received == [
         ("GET", "http://model.invalid/request"),
-        ("CONNECT", "chatgpt.com:443"),
+        ("CONNECT", "api.openai.com:443"),
         ("GET", "/tool"),
     ]
