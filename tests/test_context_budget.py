@@ -32,13 +32,14 @@ from pcode.ext import load_extensions
 # a tool loaded first does not get saved. Its guidance is ~170 of the instructions.
 # How to write diagrams took the instructions up by ~280. It is always there because any answer
 # may want one, and it pays for itself with the first: layout tags save a model over 1,000
-# output tokens on a picture it would otherwise place by hand.
+# output tokens on a picture it would otherwise place by hand. Pages the reader can answer from
+# took ~60 more: a model that isn't told of `pcodeState` makes sliders whose values are lost.
 MAX_EAGER_TOOLS = 32
 # macOS also lists the GUI Sandbox (~29). Linux leaves room for it, so text that only
 # macOS has no room for fails `ci` too, not just the slower `macos` workflow.
-MAX_INSTRUCTION_TOKENS = 2_880 if sys.platform == "darwin" else 2_850
+MAX_INSTRUCTION_TOKENS = 2_940 if sys.platform == "darwin" else 2_910
 MAX_TOOL_SCHEMA_TOKENS = 6_100
-MAX_BASELINE_TOKENS = 8_900
+MAX_BASELINE_TOKENS = 8_960
 
 DEFERRED_CAPABILITY_IDS = frozenset(
     {

@@ -24,13 +24,8 @@ from pcode.skills import (
 )
 from pcode.ui import create_prompt
 
+# Read before a test starts, when `conftest.py` takes them away.
 BUNDLED = skills.BUNDLED
-
-
-@pytest.fixture(autouse=True)
-def no_bundled_skills(tmp_path, monkeypatch):
-    """Tests count the skills they write; `BUNDLED` has the ones pcode comes with."""
-    monkeypatch.setattr(skills, "BUNDLED", tmp_path / "no-bundled-skills")
 
 
 def write_skill(workspace, root, name, body="Do the thing.", frontmatter=True):

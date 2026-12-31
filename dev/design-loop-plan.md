@@ -53,8 +53,8 @@ beyond the library hosts, no files, and nothing reaches the agent until the user
 
 - [x] User docs in `docs/` for each change.
 - [x] Sub-agent review of the commits, findings addressed.
-- [ ] Merged to `master`, CI green, `make app` run from the main checkout.
-- [ ] Backlog tasks marked done.
+- [x] Merged to `master`, CI green, `make app` run from the main checkout.
+- [x] Backlog tasks marked done.
 
 ## Known limits
 

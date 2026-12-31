@@ -163,11 +163,10 @@ _FORMAT_INSTRUCTIONS = (
     "Show an HTML page the same way, for what no block above can do (a clickable mockup, 3D, "
     "maps, other charts): one file, loading only from jsDelivr, unpkg, cdnjs, "
     "Tailwind and Google Fonts. Viewport `<meta>` `width=390, height=844` sizes it. "
-    "For values best found by trying them (spacing, density, motion), give the page sliders or "
-    "switches and define `window.pcodeState = () => ({radius: 12})`: the reader can send that "
-    "back. Its colors can follow the app's: `var(--pcode-text, #222)`, `--pcode-background`, and "
-    "`--pcode-` with any SVG color name above. Offer 2 or 3 designs as pages in one `compare` "
-    "block. Mockups follow the project's `DESIGN.md`, if it has one. "
+    # The app's other colours follow the same pattern (`WebPage.colorStyle`).
+    "To let the reader try values, add sliders and `window.pcodeState = () => ({radius: 12})`, "
+    "which they can send back. Match the app with `var(--pcode-text, #222)` and "
+    "`--pcode-background`. Offer designs as pages in one `compare`, following any `DESIGN.md`. "
     "Ask for decisions with `ask_user`, not a page. "
     "Use tables for lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long

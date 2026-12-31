@@ -200,6 +200,14 @@ def plenty_of_memory(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_bundled_skills(monkeypatch):
+    """Tests count the skills they write; the ones pcode comes with would be extra."""
+    from pcode import skills
+
+    monkeypatch.setattr(skills, "BUNDLED", Path("/nonexistent/bundled-skills"))
+
+
+@pytest.fixture(autouse=True)
 def no_plan_usage(monkeypatch):
     """Auto must not run the developer's own CLIs to see what their plans have left."""
     from pcode import auto_model
