@@ -197,6 +197,7 @@ Catalyst apps (Messages) in the background have traps of their own, measured on 
     go before every single click rather than tracking what was clicked before.
   - `UIButton` does take a first click, so that extra one would press it. It goes to the edge of
     the content and is let go outside the window. (The outermost pixels are for resizing, and don't work.)
+  - A ⌃-click is ignored too, so the Apps tab sends the right click it stands for.
   - An alert's buttons (AppKit's, straight in an `AXSheet`) take no posted click of any count, so
     they are pressed through Accessibility.
   - The toolbar, window buttons and menus are AppKit's and keep 1: a toolbar button ignores 3.

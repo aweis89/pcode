@@ -65,6 +65,8 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private var watching: Task<Void, Never>?
     /// The app each button went down in; it gets the drag and the release.
     private var pressed: [GUIInput.Button: pid_t] = [:]
+    /// The left button is down as a right click.
+    private var isControlClick = false
     private var target: pid_t?
     private var lastPoint = CGPoint.zero
     private var holding: Timer?
@@ -288,12 +290,18 @@ final class GUISandboxSurface: NSView, LiveSurface {
             if button == .left { _ = AXElement.control(at: point, pid: pid)?.pressOrFocus() }
             return
         }
+        // In the background a Catalyst app ignores a ⌃-click, but not the right click it stands for.
+        if button == .left {
+            isControlClick = event.modifierFlags.contains(.control) && AXElement.application(pid).isBackgroundCatalyst
+        }
+        let button = button == .left && isControlClick ? .right : button
         (pressed[button], target, lastPoint) = (pid, pid, point)
         hold()
         GUIInput.pointer(button.events.down, at: point, pid: pid, button: button, clicks: event.clickCount, flags: event.cgFlags)
     }
 
     private func follow(_ event: NSEvent, _ button: GUIInput.Button, up: Bool) {
+        let button = button == .left && isControlClick ? .right : button
         guard let pid = pressed[button] else { return }
         if up {
             pressed[button] = nil
