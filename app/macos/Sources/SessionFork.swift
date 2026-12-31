@@ -1078,7 +1078,7 @@ struct ForkSheetView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch")
+                Image(symbol: GitHubSymbol.fork)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 Text("Fork Session")
@@ -1372,7 +1372,7 @@ struct ForkSheetView: View {
             Button {
                 submitSelected()
             } label: {
-                Label(forkButtonTitle, systemImage: "arrow.triangle.branch")
+                Label(forkButtonTitle, symbol: GitHubSymbol.fork)
             }
             .buttonStyle(.borderedProminent)
             .disabled(selectedOption == nil)

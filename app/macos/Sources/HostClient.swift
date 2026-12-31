@@ -1015,7 +1015,7 @@ enum HostEventDecoder {
             let rawArguments = (fields["arguments"] as? String) ?? ""
             let keepArguments = SessionChangesStore.isSynthesizableEditTool(name)
                 || ToolGrouper.isDelegateTool(name)
-                || WorkerPrompt.takesArguments(name)
+                || name == "ask_user" || WorkerPrompt.takesArguments(name)
                 || InspectorCommandsStore.wantsToolArguments(
                     name: name, command: command, toolKind: toolKind, arguments: rawArguments)
             let arguments: String = keepArguments ? rawArguments : ""
@@ -2048,7 +2048,7 @@ final class TranscriptEventReducer {
                 prompt.delegateCallID = prompt.delegation(parent: parentCallID, calls: toolCallsByID)
                 workerPrompt = prompt
             }
-            let call = PeekToolCall(
+            var call = PeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
                 detail: detail.isEmpty ? (existing?.detail ?? "") : detail,
@@ -2065,6 +2065,7 @@ final class TranscriptEventReducer {
                 workerIdentity: existing?.workerIdentity,
                 workerID: existing?.workerID,
                 workerPrompt: workerPrompt)
+            if name == "ask_user" { call.questions = InlineQuestions.decode(arguments) ?? existing?.questions ?? [] }
             toolCallsByID[callID] = call
             if hasOpenMainTurn && !currentTurnIsSide && !callID.isEmpty {
                 mainTurnToolCallIDs.insert(callID)
@@ -2253,7 +2254,7 @@ final class TranscriptEventReducer {
             let stillRunningBackgroundJob = leftRunningJobID != nil
             let resolvedSummaryCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : (pendingHandle?.command ?? ""))
             let resolvedSummaryPurpose = !purpose.isEmpty ? purpose : (existing?.purpose.isEmpty == false ? existing!.purpose : (pendingHandle?.purpose ?? ""))
-            let call = PeekToolCall(
+            var call = PeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
                 detail: mergedDetail,
@@ -2272,6 +2273,7 @@ final class TranscriptEventReducer {
                 workerID: existing?.workerID,
                 workerPrompt: workerPrompt,
                 picture: picture)
+            if !failed { call.questions = existing?.questions ?? [] }
             toolCallsByID[key] = call
             if call.isDelegate {
                 liveDelegates.remove(key)
@@ -2618,6 +2620,7 @@ final class TranscriptEventReducer {
             doc.upsertItem(item, reveal: false)
 
         case .note(let text):
+            guard !doc.hasQuestionNote(text) else { return }
             appendNote(text, tone: .info, reveal: reveal, in: doc)
 
         case .warning(let text):

@@ -53,6 +53,33 @@ extension TranscriptTests {
         }
     }
 
+    @Test @MainActor func inlineQuestionKeepsItsPlaceAndReplaysBatches() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        var call = PeekToolCall(id: 1, name: "ask_user", detail: "", failed: false, elapsedSeconds: 1, command: "")
+        call.questions = try #require(InlineQuestions.decode(#"{"questions":[{"question":"Save?"},{"question":"Where?"}]}"#))
+        let question = TranscriptItem(id: "call-q", payload: .tool(call, isExpanded: false))
+        let context = Self.prose("context", "The cache is currently in memory.")
+        let answer = Self.prose("answer", "The other change is installed.")
+        let replies = [AnsweredQuestion(question: "Save?", picked: ["Yes"]), AnsweredQuestion(question: "Where?", typed: "Disk")]
+        let prompts = replies.enumerated().map { i, reply in
+            TranscriptItem(id: "reply-\(i)", payload: .prompt(label: "", text: AnsweredQuestion.format([reply]), isSide: false))
+        }
+        let rows = [context, question, answer] + prompts
+        let projection = ToolGrouper.project(rawItems: rows, groupTools: true, expandedGroupIDs: [], absorbPulses: [:], demoteNotes: true)
+        #expect(projection.items.map(\.id) == rows.map(\.id))
+        #expect(ToolGrouper.Projection.staysOutOfFolds(question))
+        doc.setItems(rows, pinToBottom: true)
+        let card = try #require(doc.mountedRow(forItemID: question.id) as? InlineQuestionRow)
+        #expect(card.frame.height > 32)
+        #expect(doc.answers(after: 1) == replies)
+        #expect(doc.hasQuestionNote("Question: Save?\n1. Yes"))
+        #expect(!doc.hasQuestionNote("Question: Something else?"))
+        let top = doc.layoutEngine.entries[2].yOffset
+        doc.resizeQuestion(question.id, reader: false)
+        #expect(doc.layoutEngine.entries[2].yOffset == top)
+    }
+
     @Test @MainActor func answerImageReservesSpaceThroughDecodeAndReuse() async throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }

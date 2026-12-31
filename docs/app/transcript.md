@@ -58,7 +58,7 @@ Sub-agent messages, questions and reports each take one line. Click anywhere on 
 
 Finished jobs and scheduled follow-ups start compact. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
 
-Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
+Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
 While a turn runs, only the current step shows in full. When the agent moves on to the next one, the last step folds into a line with its opening words, how many tools it used and how long they took, so a long turn stays easy to scan. Click a line to open that step. Steps stay open while something in them is still running, while you're reading further up, and when the note is long, and errors always stay in view. To keep every step open, turn off **Fold earlier steps while working** in **Settings > Transcript**.
 
@@ -259,7 +259,7 @@ Selecting any turn (with a full prompt and response preview for inactive branche
 - **Jump** scrolls the transcript directly to that turn on the active path.
 - **Fork session** launches a separate parallel session starting from that turn.
 
-The first and last also have buttons in the transcript: the pencil beside a prompt edits it, and the fork icon under an answer starts a separate session from there.
+The first and last also have buttons in the transcript: the pencil beside a prompt edits it, and the fork icon under an answer starts a separate session from there. To continue from an earlier answer without editing the next prompt, choose **Branch from Here** in the answer's **⋯** menu.
 
 You can also click **Start fresh** on **Conversation start** to begin an empty context inside the same session without deleting earlier branches. While a turn is running, branch switching pauses until the turn finishes, while editing, jumping and forking remain available. See [conversation tree navigation](../conversation-tree.md) for branching semantics.
 

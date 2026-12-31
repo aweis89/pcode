@@ -113,6 +113,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             document.removeResultFooter()
             return
         }
+        pane.questions.connect(document, pane: pane, store: workspace.resources.attention)
         TranscriptResultFooter.install(in: document, pane: pane, workspace: workspace, theme: theme)
     }
 
@@ -143,6 +144,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
         scrollView.followComposerToast(nativePane?.composer.$toast.eraseToAnyPublisher())
         // So a live peek of this pane scrolls this transcript, not another pane's.
         nativePane?.transcriptScrollView = scrollView
+        if showsResultFooter { nativePane?.questions.refresh(returning: true) }
         scrollView.followTurn(in: nativePane)
         // Opened with a response unread: note where the new part starts once history lands.
         let openingPane = paneResolver()()

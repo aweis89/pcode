@@ -215,6 +215,7 @@ struct PeekToolCall: Identifiable, Equatable {
     var workerIdentity: WorkerIdentity?
     var workerID: String?
     var workerPrompt: WorkerPrompt?
+    var questions: [AskedQuestion] = []
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
     /// rather than the launch call's own result, so its line count is worth showing.
     private(set) var streamsOutput: Bool

@@ -940,7 +940,7 @@ final class Gateway {
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
-        // Replying through the regular composer also answers and clears any open question.
+        // An ordinary reply closes the whole group, even after a partial send.
         var answeredQuestionID: String?
         if let pending = question(for: session) {
             let settledKey = questionKey(pending, in: key)
@@ -1050,7 +1050,9 @@ final class Gateway {
             item.message = message
             item.shownBefore = shown
         }
-        if let error = await request(["type": "send", "session": key(session), "text": message]).error {
+        var payload = ["type": "send", "session": key(session), "text": message]
+        payload["question_id"] = item.questionID
+        if let error = await request(payload).error {
             update(item.id) { $0.state = .failed(error) }
             return settle()
         }

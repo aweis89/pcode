@@ -22,6 +22,10 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     let createdAt: String
     /// What `ask_user` asked; empty for other kinds.
     let questions: [AskedQuestion]
+    let toolCallID: String?
+    var sentAnswers: [Int: AnsweredQuestion]
+
+    var isPartial: Bool { !sentAnswers.isEmpty && sentAnswers.count < questions.count }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -34,6 +38,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         case title
         case createdAt = "created_at"
         case questions
+        case toolCallID = "tool_call_id"
+        case sentAnswers = "sent_answers"
     }
 
     init(
@@ -46,7 +52,9 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         workspace: String = "",
         title: String = "",
         createdAt: String = "",
-        questions: [AskedQuestion] = []
+        questions: [AskedQuestion] = [],
+        toolCallID: String? = nil,
+        sentAnswers: [Int: AnsweredQuestion] = [:]
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -58,6 +66,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         self.title = title
         self.createdAt = createdAt
         self.questions = questions
+        self.toolCallID = toolCallID
+        self.sentAnswers = sentAnswers
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +83,8 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         // The one-line fields still say what is wanted if these can't be read.
         questions = (try? c.decodeIfPresent([AskedQuestion].self, forKey: .questions)) ?? []
+        toolCallID = try c.decodeIfPresent(String.self, forKey: .toolCallID)
+        sentAnswers = try c.decodeIfPresent([Int: AnsweredQuestion].self, forKey: .sentAnswers) ?? [:]
     }
 
     func identified(by fallback: String) -> Self {
@@ -577,8 +589,10 @@ final class NotificationWatcher: ObservableObject {
     @MainActor
     func draft(for event: SessionAttention) -> QuestionDraft {
         if let draft = drafts[event.id] { return draft }
-        let draft = QuestionDraft(event.asks) { [weak self] answer in
-            await self?.reply(event, answer: answer) ?? false
+        let draft = QuestionDraft(event.asks, sentAnswers: event.sentAnswers) { [weak self] answer, progress in
+            var updated = event
+            updated.sentAnswers = progress
+            return await self?.reply(updated, answer: answer) ?? false
         }
         drafts[event.id] = draft
         return draft
@@ -741,6 +755,10 @@ final class NotificationWatcher: ObservableObject {
               let onSendReply, replyingIDs.insert(event.id).inserted else { return false }
         defer { replyingIDs.remove(event.id) }
         guard await onSendReply(event, text, inline) else { return false }
+        if event.isPartial {
+            if let index = history.firstIndex(where: { $0.id == event.id }) { history[index] = event }
+            return true
+        }
         resolve(sessionID: event.sessionID, id: event.id)
         if (activeToasts + panelQuestions).contains(where: { $0.id == event.id }) {
             // Long enough to see "Sent", and shorter when another question is next.

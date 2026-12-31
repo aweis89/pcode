@@ -8,11 +8,8 @@ import QuartzCore
 struct TurnRowActions {
     let turnID: String
     let promptText: String
-    let isActiveHead: Bool
-    let isBusy: Bool
     /// Loads the prompt into the composer. Works mid-turn: nothing changes until it is sent.
     let onEdit: (() -> Void)?
-    let onBranchFromHere: (() -> Void)?
     var onForkSession: (() -> Void)?
     let onBuildMoreMenu: (() -> NSMenu?)?
     /// Its prompt is in the composer, being changed.
@@ -32,7 +29,6 @@ enum TurnActionTooltips {
     static let edit = "Edit prompt"
     static let copyPrompt = "Copy prompt"
     static let copyAnswer = "Copy answer as Markdown"
-    static let branchFromHere = "Branch from here (continue after this answer)"
     static let forkSession = "Fork into a new session from here"
     static let moreActions = "More actions"
 }

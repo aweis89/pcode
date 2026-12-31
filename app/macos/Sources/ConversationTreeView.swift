@@ -632,7 +632,7 @@ struct ConversationTreeView: View {
                         Button {
                             forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
                         } label: {
-                            Image(systemName: "rectangle.on.rectangle")
+                            Image(symbol: GitHubSymbol.fork)
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20, height: 16)
@@ -782,7 +782,7 @@ struct ConversationTreeView: View {
                         if let forkFromTurn = actions.forkFromTurn {
                             rowActionButton(
                                 "Fork session",
-                                icon: "rectangle.on.rectangle",
+                                icon: GitHubSymbol.fork,
                                 helpText: "Fork into a new parallel session from this turn…"
                             ) {
                                 forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, rowTitle(row.node))
@@ -963,7 +963,7 @@ struct ConversationTreeView: View {
                     Button {
                         forkFromTurn(node.id, previewTurnNumber, rowTitle(node))
                     } label: {
-                        Label("Fork session…", systemImage: "rectangle.on.rectangle")
+                        Label("Fork session…", symbol: GitHubSymbol.fork)
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
@@ -1306,7 +1306,7 @@ struct ConversationTreeView: View {
         return Group {
             Button(action: action) {
                 HStack(spacing: 3) {
-                    Image(systemName: icon)
+                    Image(symbol: icon)
                         .font(.system(size: 9))
                     Text(title)
                         .font(.system(size: 10, weight: isPrimary ? .semibold : .medium))

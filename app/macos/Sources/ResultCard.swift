@@ -156,7 +156,7 @@ struct ResultCard: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: systemImage)
+                Image(symbol: systemImage)
                     .font(.system(size: 10, weight: .medium))
                 Text(title)
                     .font(.system(size: 11.5, weight: .medium))
@@ -282,7 +282,7 @@ struct ResultCard: View {
                     .help("Rewind context to this turn and continue on a new branch")
             }
             if answer.canFork, let fork = actions.fork {
-                actionButton("Fork", systemImage: "square.on.square") { fork(answer) }
+                actionButton("Fork", systemImage: GitHubSymbol.fork) { fork(answer) }
                     .help("Launch a separate forked session starting from this turn")
             }
         }

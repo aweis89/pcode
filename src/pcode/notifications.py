@@ -17,7 +17,8 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -115,6 +116,9 @@ class SessionNotification:
     # What `ask_user` asked. A lone question also fills `question` and `options`, for
     # surfaces with room for one line and a few buttons (the menu bar, macOS alerts).
     questions: tuple[AskedQuestion, ...] = ()
+    tool_call_id: str | None = None
+    # Original zero-based question indices, as JSON object keys on every client.
+    sent_answers: dict[str, dict] = field(default_factory=dict, hash=False)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -147,6 +151,8 @@ class SessionNotification:
             title=str(raw.get("title") or ""),
             created_at=str(raw.get("created_at") or ""),
             questions=clean_questions(raw.get("questions")),
+            tool_call_id=raw.get("tool_call_id") or None,
+            sent_answers=sent if isinstance(sent := raw.get("sent_answers"), dict) else {},
         )
 
 
@@ -255,9 +261,75 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
     flag = load_attention(session_dir, session_id)
     if flag is None or flag.kind == "handover":
         return
+    # The host has already settled this exact batch. Its prompt can reach a turn
+    # much later, even after a new question has replaced it.
+    if source == "question_reply":
+        return
     if flag.kind == "question" and source_kind(source) in UNATTENDED_SOURCES:
         return
     clear_attention(session_dir, session_id)
+
+
+def submit_answers(
+    session,
+    session_id: str,
+    event_id: str,
+    sent_count: int,
+    answers: dict[str, dict] | None,
+    submit: Callable[[], None],
+) -> None:
+    """Accept one batch on the host loop, before the prompt can reach a turn.
+
+    An accepted reply can be queued or steered. Keep its progress on the flag,
+    not on the turn, and reject stale clients rather than replaying their picks.
+    """
+    if session is None or session.info.id != session_id:
+        raise ValueError("This session changed before the answer was sent.")
+    directory = session.directory
+    flag = load_attention(directory.parent, directory.name)
+    if (
+        not flag
+        or flag.kind != "question"
+        or flag.id != event_id
+        or len(flag.sent_answers) != sent_count
+    ):
+        raise ValueError("This question has changed or was already answered.")
+    if answers is None:
+        # A phone answers the entire remaining batch. Check its version on this
+        # same host loop, not on the gateway before a concurrent Mac reply.
+        submit()
+        settle(directory.parent, flag)
+        return
+    if not answers or answers.keys() & flag.sent_answers.keys():
+        raise ValueError("This question has changed or was already answered.")
+    questions = {str(i): question for i, question in enumerate(flag.questions)}
+    for index, answer in answers.items():
+        question = questions.get(index)
+        if (
+            not question
+            or not isinstance(answer, dict)
+            or answer.get("question") != question.question
+            or answer.get("header") != question.header
+            or not isinstance(answer.get("typed"), str)
+            or not isinstance(answer.get("skipped"), bool)
+            or not isinstance(answer.get("picked"), list)
+            or not all(isinstance(label, str) for label in answer["picked"])
+            or not (answer["skipped"] or answer["picked"] or answer["typed"].strip())
+        ):
+            raise ValueError("Invalid answer for this question.")
+    updated = replace(flag, sent_answers=flag.sent_answers | answers)
+    if len(updated.sent_answers) == len(questions):
+        submit()
+        settle(directory.parent, flag)
+        return
+    path = directory / ATTENTION_FILE
+    _atomic_write_json(path, updated.to_dict())
+    try:
+        submit()
+    except Exception:
+        if load_attention(directory.parent, directory.name) == updated:
+            _atomic_write_json(path, flag.to_dict())
+        raise
 
 
 def has_open_question(session_dir: Path, session_id: str) -> bool:
@@ -343,6 +415,7 @@ def publish(
     title: str = "",
     event_dir: Path | None = None,
     questions: tuple[AskedQuestion, ...] = (),
+    tool_call_id: str | None = None,
 ) -> SessionNotification:
     """Persist attention state (when actionable) and emit a live notification event."""
     if kind not in KINDS:
@@ -364,6 +437,7 @@ def publish(
         title=" ".join(title.split())[:120],
         created_at=_utc_now(),
         questions=questions,
+        tool_call_id=tool_call_id,
     )
     payload = event.to_dict()
 

@@ -172,7 +172,8 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
     "delegate_task",
     "delegate",
     "invoke_subagent",
-    # Transcript worker prompts need valid JSON, even beyond the Activity cap.
+    # Transcript questions and worker prompts need valid JSON beyond the Activity cap.
+    "ask_user",
     "ask_parent",
     "manage_worker",
 }
@@ -540,7 +541,14 @@ class _Client(ContextLimitCalls):
 
     # Intents: the controller's, with commands tagged by who sent them.
 
-    def submit(self, text: str, mode: str) -> None:
+    def submit(
+        self,
+        text: str,
+        mode: str,
+        event_id: str = "",
+        sent_count: int = 0,
+        answers: dict[str, dict] | None = None,
+    ) -> None:
         if mode == "shell" and remote_profile.active() is not None:
             # A `!command` runs outside the sandbox; an unattended host takes none,
             # whoever connects (its own model's commands cannot connect at all).
@@ -551,7 +559,19 @@ class _Client(ContextLimitCalls):
             self.peer.notify("state", {"busy": self.host.activity.busy})
             raise PermissionError(refusal)
         self.host.touch(self)
-        self.host.controller.submit(text, mode)
+        if not event_id and answers is None:
+            self.host.controller.submit(text, mode)
+            return
+        from pcode.notifications import submit_answers
+
+        submit_answers(
+            self.host.controller.runtime.session,
+            self.host.entry.session_id,
+            event_id,
+            sent_count,
+            answers,
+            lambda: self.host.controller.submit(text, mode, source="question_reply"),
+        )
 
     def command(self, text: str, tag=None) -> None:
         self.host.touch(self)
