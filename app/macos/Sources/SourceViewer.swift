@@ -108,6 +108,11 @@ struct SourceViewer: View {
                 clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
             }
         }
+        .onChange(of: store.pagePaths) { _ in
+            LSPCompletionPopup.dismiss()
+            syncJumpIfNeeded()
+            clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
+        }
         .onChange(of: store.openBuffers.map(\.path)) { openPaths in
             let openSet = Set(openPaths)
             editorStatesByPath = editorStatesByPath.filter { openSet.contains($0.key) }
@@ -228,6 +233,10 @@ struct SourceViewer: View {
                     message: "File is too large for inline editing (\(ByteCountFormatter.string(fromByteCount: buffer.fileSize, countStyle: .file))).",
                     path: buffer.path
                 )
+            } else if store.pagePaths.contains(buffer.path) {
+                PagePreview(file: URL(fileURLWithPath: buffer.path), html: buffer.diskText, ask: actions.addQuote)
+                    .id("page:\(buffer.path)")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if buffer.isMarkdown && store.markdownReaderMode {
                 let currentText = store.openBuffers.first(where: { $0.path == buffer.path })?.text ?? buffer.text
                 MarkdownReaderView(
@@ -414,7 +423,7 @@ struct SourceViewer: View {
               let jumpLine = buffer.pendingJumpLine,
               buffer.pendingJumpToken != lastAppliedJumpToken
         else { return }
-        if buffer.isMarkdown && store.markdownReaderMode {
+        if store.pagePaths.contains(buffer.path) || (buffer.isMarkdown && store.markdownReaderMode) {
             // Defer jump until SourceEditor is mounted (e.g. when switching back to Source).
             return
         }

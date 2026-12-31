@@ -153,6 +153,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }))
     /// Puts selected text above the composer to ask about it; nil where no composer takes it.
     var onAskAbout: ((ComposerQuote) -> Void)?
+    /// Keeps a page open in the side panel.
+    var onShowPage: ((URL) -> Void)?
     /// Offers that beside a selection made with the mouse, while there is one.
     var askButton: SelectionAskButton?
     /// The mouse went down where letting go may quote a question.

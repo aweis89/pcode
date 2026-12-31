@@ -56,6 +56,9 @@ private struct PageView: UIViewRepresentable {
     let onLink: (URL) -> Void
 
     func makeUIView(context: Context) -> PageWebView {
+        let isDark = context.environment.colorScheme == .dark
+        WebPage.colors = ThemedDrawing.phoneColors(isDark: isDark)
+            .merging(["background": isDark ? "#000000" : "#ffffff"]) { $1 }
         let view = PageWebView((try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data())
         view.onStop = onStop
         view.onLink = onLink

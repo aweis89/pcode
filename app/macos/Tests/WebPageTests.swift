@@ -126,12 +126,12 @@ import WebKit
         let context = try #require(CGContext(
             data: nil, width: 8, height: 5, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let name = try #require(store.name(of: file, isDark: true))
+        let name = try #require(store.name(of: file, look: "dark"))
         store.keep(try #require(context.makeImage()), named: name)
         #expect(store.picture(named: name)?.width == 8)
-        #expect(store.name(of: file, isDark: false) != name)
+        #expect(store.name(of: file, look: "light") != name)
         _ = try write("a.html", "another")
-        #expect(store.name(of: file, isDark: true) != name)
+        #expect(store.name(of: file, look: "dark") != name)
     }
 
     @Test func aPageHasItsSizeBeforeItIsDrawn() throws {
@@ -211,6 +211,76 @@ import WebKit
         viewer.onDismiss()
     }
 
+    @Test func aPageCanTakeTheAppsColors() async throws {
+        let before = WebPage.colors
+        defer { WebPage.colors = before }
+        WebPage.colors = ["text": "#123456", "background": "#abcdef"]
+        let page = WebPageView(Data("""
+            <html style="margin: 1px"><body style="color: var(--pcode-text, red); background: var(--pcode-none, #ff0000)"><script>
+            const style = getComputedStyle(document.body);
+            window.facts = [style.color, style.backgroundColor, document.documentElement.style.margin].join(' ')</script>
+            """.utf8))
+        #expect(try await answer("window.facts", from: page) == "rgb(18, 52, 86) rgb(255, 0, 0) 1px")
+        page.close()
+        // Another look is another picture.
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try write("a.html", "a"), store = WebPage.PictureStore(folder)
+        #expect(store.name(of: file, look: "dark #123456") != store.name(of: file, look: "dark #654321"))
+    }
+
+    @Test func aPageBesideTheConversationFollowsItsFile() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var quotes: [ComposerQuote] = []
+        let file = try write("a.html", "")
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 420, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        let view = PagePreviewView(file: file) { quotes.append($0) }
+        view.frame = CGRect(x: 0, y: 0, width: 420, height: 500)
+        try #require(window.contentView).addSubview(view)
+        func html(_ name: String) -> String {
+            "<!doctype html><body style='height: 4000px'>\(name)<script>window.ready = '\(name)'; window.pcodeState = () => ({ size: 3 })</script>"
+        }
+        func wait(_ isDone: () -> Bool) async throws {
+            for _ in 0..<300 where !isDone() { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(isDone())
+        }
+        view.show(html("one"))
+        try await wait { view.page != nil }
+        let first = try #require(view.page)
+        #expect(try await answer("window.ready", from: first) == "one")
+        await first.scroll(to: CGPoint(x: 0, y: 700))
+        #expect(await first.scrolled().y == 700)
+
+        view.show(html("two"))
+        // The old one shows until the new one is ready.
+        #expect(view.page === first && view.coming != nil)
+        try await wait { view.page !== first }
+        let second = try #require(view.page)
+        #expect(try await answer("window.ready", from: second) == "two")
+        #expect(await second.scrolled().y == 700)
+        #expect(first.superview == nil && view.coming == nil)
+
+        try await wait { view.askButton.toolTip == MediaViewer.settingsLabel }
+        view.askButton.performClick(nil)
+        try await wait { quotes.count == 1 }
+        #expect(quotes[0].text.contains("set to: `{\"size\":3}`"))
+
+        // What is being marked stays as it is until the reader is done.
+        view.toggleMarking()
+        view.show(html("three"))
+        #expect(view.coming == nil && view.page === second)
+        view.layoutSubtreeIfNeeded()
+        try #require(view.marker).pick(at: CGPoint(x: 100, y: 100))
+        try await wait { view.marker?.selector.area != nil }
+        view.cancelOperation(nil)
+        #expect(view.marker != nil && view.marker?.selector.area == nil)
+        view.cancelOperation(nil)
+        #expect(view.marker == nil)
+        try await wait { view.page !== second }
+        #expect(try await answer("window.ready", from: try #require(view.page)) == "three")
+        view.close()
+    }
+
     @Test func theLargeViewRunsThePageAndLeadsToItsSource() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try write("a.html", "<input autofocus><script>window.ready = 'yes'</script>")
@@ -218,7 +288,8 @@ import WebKit
             contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         let content = try #require(window.contentView)
         var source: URL?
-        #expect(WorkspacePreview.showMedia([file], at: 0, source: { source = $0 }, from: content))
+        var beside: URL?
+        #expect(WorkspacePreview.showMedia([file], at: 0, source: { source = $0 }, beside: { beside = $0 }, from: content))
         let viewer = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
         for _ in 0..<100 where !(viewer.shown.view is WebPageView) { try await Task.sleep(for: .milliseconds(20)) }
         let page = try #require(viewer.shown.view as? WebPageView)
@@ -237,6 +308,11 @@ import WebKit
         viewer.viewSource()
         #expect(source?.path == file.path)
         #expect(WorkspacePreview.active(in: window) == nil)
+
+        #expect(WorkspacePreview.showMedia([file], at: 0, beside: { beside = $0 }, from: content))
+        let kept = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)
+        kept.besideButton.performClick(nil)
+        #expect(beside?.path == file.path && WorkspacePreview.active(in: window) == nil)
 
         #expect(WorkspacePreview.showMedia([file], at: 0, from: content))
         let again = try #require(WorkspacePreview.active(in: window)?.subviews.first as? MediaViewer)

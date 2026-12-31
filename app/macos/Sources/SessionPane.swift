@@ -734,7 +734,7 @@ final class SessionPane: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
+    func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil, asPage: Bool = false) {
         filesStore.willNavigate?(.source(path, line: line, endLine: endLine))
         if let workspace = WorkspaceController.existing?.workspace.presentation(for: self),
            workspace.selectedPane === self
@@ -743,7 +743,9 @@ final class SessionPane: ObservableObject, Identifiable {
         }
         flushDeferredInspectorEvents()
         filesStore.ensureTreeAndIndexLoaded()
-        _ = filesStore.openFile(path: path, line: line, endLine: endLine)
+        if let buffer = filesStore.openFile(path: path, line: line, endLine: endLine) {
+            filesStore.showsPage(asPage, for: buffer.path)
+        }
         inspectorState.openSource()
     }
 

@@ -14,6 +14,19 @@ enum WebPage {
         "fonts.googleapis.com", "fonts.gstatic.com",
     ]
 
+    // MARK: The app's colours
+
+    /// What the app draws its text and diagrams in now, as `#rrggbb` by `ThemedDrawing.colorNames`,
+    /// and `background`. Set by each app.
+    @MainActor static var colors: [String: String] = [:]
+
+    /// Gives a page the colours as `var(--pcode-text)` and so on. One that names none is
+    /// untouched, and one opened in a browser needs a fallback of its own.
+    @MainActor static var colorStyle: String {
+        colors.sorted { $0.key < $1.key }
+            .map { "document.documentElement.style.setProperty('--pcode-\($0.key)', '\($0.value)');" }.joined()
+    }
+
     // MARK: The rules
 
     /// The page's own address. WebKit applies the policy below from the response's headers, so
@@ -92,6 +105,8 @@ enum WebPage {
             source: withoutPeers, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         configuration.userContentController.addUserScript(WKUserScript(
             source: watchingLibraries, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: colorStyle, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         return configuration
     }
 

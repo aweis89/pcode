@@ -359,16 +359,15 @@ struct InspectorFilesTabView: View {
             }
 
             if viewerMode == .source, let buffer = filesStore.activeBuffer,
-               WebPage.isPage(URL(fileURLWithPath: buffer.path)) {
+               buffer.canEdit, WebPage.isPage(URL(fileURLWithPath: buffer.path)) {
+                let isPage = filesStore.pagePaths.contains(buffer.path)
                 InspectorIconButton(
                     systemImage: "globe",
                     label: "Show as page",
-                    help: buffer.isDirty ? "Show the saved file as a page" : "Show as a page"
+                    isOn: isPage,
+                    help: isPage ? "Show the source" : buffer.isDirty ? "Show the saved file as a page" : "Show as a page"
                 ) {
-                    // Its View Source comes back to this editor.
-                    if !WebPage.show(URL(fileURLWithPath: buffer.path), from: WebPage.frontView, source: {}) {
-                        NSSound.beep()
-                    }
+                    filesStore.showsPage(!isPage, for: buffer.path)
                 }
             }
 
@@ -677,7 +676,7 @@ struct InspectorFilesTabView: View {
 
     private var showsSourceWrap: Bool {
         guard let buffer = filesStore.activeBuffer, buffer.canEdit else { return false }
-        return !(buffer.isMarkdown && filesStore.markdownReaderMode)
+        return !(buffer.isMarkdown && filesStore.markdownReaderMode) && !filesStore.pagePaths.contains(buffer.path)
     }
 
     private func optionsMenu(viewerWidth: CGFloat) -> some View {

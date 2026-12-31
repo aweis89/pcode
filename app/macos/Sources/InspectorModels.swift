@@ -835,6 +835,7 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
 /// Host/workspace callbacks injected into Inspector views so Tracks A-D stay decoupled from `Workspace`.
 struct InspectorActions {
     let insertIntoComposer: @MainActor (String) -> Void
+    let addQuote: @MainActor (ComposerQuote) -> Void
     /// Name lines in the prompt. The snippet is what was on screen, for lines a diff shows but
     /// the file may no longer hold; without one they are read from the file.
     let referenceLines: @MainActor (LineReference, LineSnippet?) -> Void
@@ -867,6 +868,7 @@ struct InspectorActions {
 
     init(
         insertIntoComposer: @escaping @MainActor (String) -> Void = { _ in },
+        addQuote: @escaping @MainActor (ComposerQuote) -> Void = { _ in },
         referenceLines: (@MainActor (LineReference, LineSnippet?) -> Void)? = nil,
         openInEditor: @escaping @MainActor (_ path: String, _ line: Int?) -> Void = { _, _ in },
         openSource: @escaping @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void = { _, _, _ in },
@@ -897,6 +899,7 @@ struct InspectorActions {
         ) -> Void)? = nil
     ) {
         self.insertIntoComposer = insertIntoComposer
+        self.addQuote = addQuote
         self.referenceLines = referenceLines ?? { reference, _ in insertIntoComposer(reference.text + " ") }
         self.openInEditor = openInEditor
         self.openSource = openSource

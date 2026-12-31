@@ -54,8 +54,8 @@ extension WebPage {
         guard !Thread.isMainThread else { return nil }
         return drawing.sync {
             // Named before the file is read: it may be written again while the page draws.
-            let isDark = isDark
-            guard let name = store.name(of: file, isDark: isDark) else { return nil }
+            let look = look
+            guard let name = store.name(of: file, look: look) else { return nil }
             if let kept = store.picture(named: name) { return kept }
             if let tried = unfinished[name], -tried.at.timeIntervalSinceNow < secondsUntilRetry { return tried.picture }
             guard let page = MarkdownImage.pageData(file) else { return nil }
@@ -68,7 +68,7 @@ extension WebPage {
                 }
             }
             isDone.wait()
-            if box.isFinal, let picture = box.picture, store.name(of: file, isDark: isDark) == name {
+            if box.isFinal, let picture = box.picture, store.name(of: file, look: look) == name {
                 store.keep(picture, named: name)
             } else {
                 if unfinished.count >= 20 { unfinished.removeAll() }
@@ -80,12 +80,15 @@ extension WebPage {
 
     /// The picture if there is one already, for places too small to be worth drawing it.
     static func keptPicture(of file: URL) -> CGImage? {
-        Thread.isMainThread ? nil : pictures.name(of: file, isDark: isDark).flatMap(pictures.picture(named:))
+        Thread.isMainThread ? nil : pictures.name(of: file, look: look).flatMap(pictures.picture(named:))
     }
 
-    /// Off the main thread only.
-    private static var isDark: Bool {
-        DispatchQueue.main.sync { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+    /// What a page may draw itself by, besides its file. Off the main thread only.
+    private static var look: String {
+        DispatchQueue.main.sync {
+            let isDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return ([isDark ? "dark" : "light"] + colors.sorted { $0.key < $1.key }.map(\.value)).joined(separator: " ")
+        }
     }
 
     private final class Box: @unchecked Sendable {
@@ -102,11 +105,11 @@ extension WebPage {
         init(_ folder: URL?) { self.folder = folder }
 
         /// What the page's picture is kept as, which changes with the file.
-        func name(of file: URL, isDark: Bool) -> String? {
+        func name(of file: URL, look: String) -> String? {
             // Not `resourceValues`, which a URL remembers after the file has changed.
             guard let values = try? FileManager.default.attributesOfItem(atPath: file.path),
                   let changed = values[.modificationDate] as? Date, let size = values[.size] as? Int else { return nil }
-            let key = "2|\(file.path)|\(changed.timeIntervalSince1970)|\(size)|\(isDark)"
+            let key = "3|\(file.path)|\(changed.timeIntervalSince1970)|\(size)|\(look)"
             return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".png"
         }
 
@@ -296,6 +299,7 @@ extension WebPage {
 final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
     /// The page used too much memory, or its process crashed.
     var onStop: () -> Void = {}
+    var onLoad: () -> Void = {}
     /// The reader clicked or typed since the page last asked to open a link. A script can click
     /// one too, and WebKit reports that the same way.
     private var hasInput = false
@@ -334,6 +338,8 @@ final class WebPageView: WKWebView, WKNavigationDelegate, WKUIDelegate {
         hasInput = true
         super.keyDown(with: event)
     }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoad() }
 
     // MARK: Leaving the page
 

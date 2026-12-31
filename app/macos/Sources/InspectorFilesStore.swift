@@ -284,6 +284,14 @@ final class InspectorFilesStore: ObservableObject {
     /// Share wrapping across open files without changing the default for future sessions.
     @Published var wrapSourceLines = false
 
+    /// HTML files shown as working pages, not as their source.
+    @Published private(set) var pagePaths: Set<String> = []
+
+    func showsPage(_ isShown: Bool, for path: String) {
+        guard isShown != pagePaths.contains(path) else { return }
+        if isShown { pagePaths.insert(path) } else { pagePaths.remove(path) }
+    }
+
     static func defaultMarkdownReaderMode(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: markdownReaderModeKey) == nil {
             return true

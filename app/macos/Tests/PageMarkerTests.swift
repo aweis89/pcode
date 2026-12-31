@@ -151,7 +151,7 @@ import WebKit
         defer { try? FileManager.default.removeItem(at: folder) }
         var quotes: [ComposerQuote] = []
         let shown = try await open { quotes.append($0) }
-        try await wait { shown.viewer.askButton.toolTip == "Add these settings to message" }
+        try await wait { shown.viewer.askButton.toolTip == MediaViewer.settingsLabel }
         shown.viewer.askButton.performClick(nil)
         try await wait { quotes.count == 1 }
         #expect(quotes[0].text == "a.html (\(shown.file.path)), set to: `{\"radius\":12}`")

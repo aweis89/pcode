@@ -16,6 +16,8 @@ final class MediaViewer: NSView {
     private let onReveal: ((String) -> Void)?
     /// Opens a page's HTML where the conversation opens files.
     private let showSource: ((URL) -> Void)?
+    /// Keeps a page open beside the conversation.
+    private let showBeside: ((URL) -> Void)?
     /// Set by whoever put it on screen.
     var onDismiss: () -> Void = {}
 
@@ -29,6 +31,8 @@ final class MediaViewer: NSView {
         self?.revealCurrent()
     }
     private static let askLabel = "Add to Message"
+    static let settingsLabel = "Add these settings to message"
+    static let markLabel = "Point at part of this page (click it, or drag a box)"
     private static let areaLabel = "Add part of this to message (drag a box)"
     private(set) lazy var askButton = MediaIconButton("text.bubble", Self.askLabel) { [weak self] in self?.askAbout() }
     private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", Self.areaLabel) { [weak self] in
@@ -36,6 +40,12 @@ final class MediaViewer: NSView {
     }
     private lazy var sourceButton = MediaIconButton("chevron.left.forwardslash.chevron.right", "View Source") { [weak self] in
         self?.viewSource()
+    }
+    private(set) lazy var besideButton = MediaIconButton("sidebar.right", "Keep open in the side panel") { [weak self] in
+        guard let self, let showBeside else { return }
+        let file = file
+        onDismiss()
+        showBeside(file)
     }
     private lazy var browserButton = MediaIconButton("safari", "Open in Browser") { [weak self] in
         guard let self else { return }
@@ -46,6 +56,11 @@ final class MediaViewer: NSView {
     private lazy var closeButton = MediaIconButton("xmark", "Close") { [weak self] in self?.onDismiss() }
     private lazy var previous = MediaIconButton("chevron.left", "Previous") { [weak self] in self?.navigate(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next") { [weak self] in self?.navigate(1) }
+    /// In the order they stand, after the title.
+    private lazy var headerControls: [NSView] = [
+        layoutControl, playSlideshowButton, revealButton, askButton, areaButton,
+        trimButton, besideButton, sourceButton, browserButton, moreButton, closeButton,
+    ]
     private(set) var filmstrip: SlideshowFilmstripView?
     private var slideshowTimer: Timer?
     private(set) var isAutoPlaying = false
@@ -89,6 +104,7 @@ final class MediaViewer: NSView {
         rowIDs: [String?] = [],
         onReveal: ((String) -> Void)? = nil,
         showSource: ((URL) -> Void)? = nil,
+        showBeside: ((URL) -> Void)? = nil,
         comparison: ComparisonStage? = nil,
         clips: (spec: ComparisonSpec, sizes: [CGSize?], player: MediaPlayer)? = nil
     ) {
@@ -100,6 +116,7 @@ final class MediaViewer: NSView {
         self.ask = ask
         self.onReveal = onReveal
         self.showSource = showSource
+        self.showBeside = showBeside
         super.init(frame: .zero)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .white
@@ -123,11 +140,8 @@ final class MediaViewer: NSView {
         playSlideshowButton.isHidden = true
         revealButton.isHidden = true
         sourceButton.isHidden = true
+        besideButton.isHidden = true
         browserButton.isHidden = true
-        let headerControls: [NSView] = [
-            layoutControl, playSlideshowButton, revealButton, askButton, areaButton,
-            trimButton, sourceButton, browserButton, moreButton, closeButton,
-        ]
         for control in headerControls {
             control.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
@@ -144,7 +158,7 @@ final class MediaViewer: NSView {
         previous.isHidden = files.count < 2
         next.isHidden = files.count < 2
         // Tab goes round the buttons here, and VoiceOver stays off the covered conversation.
-        let ring = [self, layoutControl, playSlideshowButton, revealButton, askButton, areaButton, trimButton, sourceButton, browserButton, moreButton, closeButton, previous, next]
+        let ring = [self] + headerControls + [previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -341,6 +355,7 @@ final class MediaViewer: NSView {
         showDetail(nil)
         let kind = MarkdownImage.Kind(file)
         sourceButton.isHidden = kind != .page
+        besideButton.isHidden = kind != .page || showBeside == nil
         browserButton.isHidden = kind != .page
         switch kind {
         case .image, .vector:
@@ -392,7 +407,7 @@ final class MediaViewer: NSView {
                 viewer.showDetail(MarkdownImage.detail(viewer.file))
                 guard viewer.ask != nil else { return }
                 viewer.areaButton.isHidden = false
-                viewer.areaButton.show("cursorarrow.rays", "Point at part of this page (click it, or drag a box)")
+                viewer.areaButton.show("cursorarrow.rays", Self.markLabel)
                 viewer.offerSettings(of: view)
             }
         case .other:
@@ -689,10 +704,7 @@ final class MediaViewer: NSView {
 
     /// Prioritize the title and action buttons over the secondary detail caption in narrow widths.
     private func updateHeaderCrowding(forWidth width: CGFloat) {
-        let controls: [NSView] = [
-            layoutControl, playSlideshowButton, revealButton, askButton, areaButton,
-            trimButton, sourceButton, browserButton, moreButton, closeButton,
-        ].filter { !$0.isHidden }
+        let controls = headerControls.filter { !$0.isHidden }
         let regularSpacing: CGFloat = 8
         let compactSpacing: CGFloat = 4
         let controlsWidth = controls.reduce(CGFloat(0)) { partial, view in
@@ -957,18 +969,11 @@ final class MediaViewer: NSView {
         return ComposerQuote(text: "\(words)\n(from \(file.lastPathComponent)\(place): \(file.path))", origin: .reply)
     }
 
-    /// Say so on the button once a page has settings to give, which its scripts may only offer
-    /// after a library has loaded.
+    /// Say so on the button once a page has settings to give.
     private func offerSettings(of page: WebPageView) {
         Task { [weak self, weak page] in
-            for wait in [0.3, 1, 2, 4] {
-                try? await Task.sleep(for: .seconds(wait))
-                guard let page, let self, stage === page else { return }
-                if await page.hasSettings() {
-                    guard stage === page else { return }
-                    return askButton.show("slider.horizontal.3", "Add these settings to message")
-                }
-            }
+            guard let page, await page.offersSettings(), let self, stage === page else { return }
+            askButton.show("slider.horizontal.3", Self.settingsLabel)
         }
     }
 

@@ -275,11 +275,11 @@ final class WorkspacePreview: NSView {
     /// The large view of one of an answer's files, over the dimmed conversation.
     static func showMedia(
         _ files: [URL], at index: Int, titles: [String?] = [], player: MediaPlayer? = nil, ask: ((ComposerQuote) -> Void)? = nil,
-        source showSource: ((URL) -> Void)? = nil, from source: NSView
+        source showSource: ((URL) -> Void)? = nil, beside showBeside: ((URL) -> Void)? = nil, from source: NSView
     ) -> Bool {
         guard let root = source.window?.contentView?.superview, files.indices.contains(index),
               localFile(files[index]) != nil else { return false }
-        show(MediaViewer(files: files, index: index, player: player, ask: ask, titles: titles, showSource: showSource), in: root)
+        show(MediaViewer(files: files, index: index, player: player, ask: ask, titles: titles, showSource: showSource, showBeside: showBeside), in: root)
         return true
     }
 
@@ -848,6 +848,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
+        WebPage.colors = ThemedDrawing.colors(theme)
         marks.theme = theme
         marks.ticks = { [weak self] in self?.transcriptDocumentView.markTicks(height: $0) ?? [] }
         marks.onPick = { [weak self] in self?.transcriptDocumentView.jump(to: $0) }
@@ -1122,6 +1123,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         findScopeBackdrop.appearance = appearance
         findScopeBackdrop.updateColors()
         marks.theme = theme
+        WebPage.colors = ThemedDrawing.colors(theme)
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)

@@ -28,6 +28,7 @@ import WebKit
             self?.bar.focus()
         }
         bar.onAdd = { [weak self] in self?.add(isLast: $0) }
+        bar.onCancel = { [weak self] in _ = self?.letGo() }
     }
 
     /// Whether the reader is writing a note, so keys are text.
@@ -162,8 +163,25 @@ extension WebPageView {
         return state.map { PageMark.line($0, to: 1500) }.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Whether it offers settings, without asking for them.
-    func hasSettings() async -> Bool { await ask("typeof window.pcodeState === 'function'", in: .page) as? Bool == true }
+    /// Whether it offers settings, without asking for them. Its scripts may only do so once a
+    /// library has loaded, so this can take a few seconds to say no.
+    func offersSettings() async -> Bool {
+        for wait in [0.3, 1, 2, 4] {
+            try? await Task.sleep(for: .seconds(wait))
+            guard window != nil else { return false }
+            if await ask("typeof window.pcodeState === 'function'", in: .page) as? Bool == true { return true }
+        }
+        return false
+    }
+
+    func scrolled() async -> CGPoint {
+        let place = await ask("[scrollX, scrollY]") as? [Double] ?? []
+        return place.count == 2 ? CGPoint(x: place[0], y: place[1]) : .zero
+    }
+
+    func scroll(to place: CGPoint) async {
+        if place != .zero { _ = await ask("scrollTo(\(place.x), \(place.y)); 1") }
+    }
 
     func picture(of rect: CGRect) async -> CGImage? {
         guard rect.width >= 1, rect.height >= 1 else { return nil }
@@ -199,6 +217,7 @@ extension WebPageView {
 private final class PageNoteBar: NSView, NSTextFieldDelegate {
     /// True when it is the last one.
     var onAdd: (Bool) -> Void = { _ in }
+    var onCancel: () -> Void = {}
     private let field = NSTextField(string: "")
     private lazy var another = NSButton(title: "Add Another", target: self, action: #selector(anotherPressed))
     private lazy var done = NSButton(title: "Add to Message", target: self, action: #selector(donePressed))
@@ -214,15 +233,20 @@ private final class PageNoteBar: NSView, NSTextFieldDelegate {
         field.bezelStyle = .roundedBezel
         field.controlSize = .large
         field.delegate = self
-        field.widthAnchor.constraint(equalToConstant: 260).isActive = true
         another.toolTip = "Add this, then mark another part (⇧Return)"
         done.bezelColor = .controlAccentColor
         for button in [another, done] {
             button.bezelStyle = .push
             button.controlSize = .large
         }
-        let row = NSStackView(views: [field, another, done])
+        // Two rows, to fit in the side panel.
+        let buttons = NSStackView(views: [another, done])
+        buttons.spacing = 8
+        let row = NSStackView(views: [field, buttons])
+        row.orientation = .vertical
+        row.alignment = .trailing
         row.spacing = 8
+        field.widthAnchor.constraint(equalTo: buttons.widthAnchor).isActive = true
         row.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
@@ -246,6 +270,10 @@ private final class PageNoteBar: NSView, NSTextFieldDelegate {
     @objc private func donePressed() { onAdd(true) }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            onCancel()
+            return true
+        }
         guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
         onAdd(NSApp.currentEvent?.modifierFlags.contains(.shift) != true)
         return true

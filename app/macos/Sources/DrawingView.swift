@@ -19,7 +19,7 @@ extension ThemedDrawing {
             "text": hex(theme.foreground), "muted": faded(0.3), "line": faded(0.5), "card": hex(theme.codeBackground),
             "accent": hex(theme.accent), "info": hex(theme.palette.color(.running)),
             "success": hex(theme.palette.color(.success)), "warning": hex(theme.palette.color(.attention)),
-            "danger": hex(theme.palette.color(.error)),
+            "danger": hex(theme.palette.color(.error)), "background": hex(theme.background),
         ]
     }
 }

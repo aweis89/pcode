@@ -288,6 +288,9 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             guard let pane = paneFor() else { return }
             pane.composer.addQuote(quote)
         }
+        scrollView.transcriptDocumentView.onShowPage = nativePane == nil ? nil : { file in
+            paneFor()?.openFileInInspector(path: file.path, asPage: true)
+        }
         // A file or image dropped on the scrollback goes to this pane's composer.
         scrollView.onDropFiles = nativePane == nil ? nil : { board in
             paneFor()?.composer.pasteImage(from: board) ?? false

@@ -13,8 +13,8 @@ beyond the library hosts, no files, and nothing reaches the agent until the user
 - [ ] **Point at part of a page.** In the large view, pick an element and add it to the message
       with a note: its selector, tag, text and box, and a picture of it. Several can be added.
 - [ ] Draw a box instead, for a canvas or a drawing that has no elements to pick.
-- [ ] **Send a page's settings.** A page can offer its current state (`window.pcodeState()` or
-      controls marked `data-pcode-tweak`); a button in the large view adds it to the message.
+- [ ] **Send a page's settings.** A page can offer its current state (`window.pcodeState()`); a
+      button in the large view adds it to the message. One way to offer it, not two.
 - [ ] Tell the model how to make a page with adjustable settings, and correct the line in
       `agent.py` that says a page can't hand anything back.
 

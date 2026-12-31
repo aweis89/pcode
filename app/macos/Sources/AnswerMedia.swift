@@ -397,7 +397,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         // Handed over, not shared: this row may scroll away while the large view plays.
         return WorkspacePreview.showMedia(
             index == nil ? [file] : files, at: index ?? 0, player: detachPlayer(),
-            ask: transcript?.onAskAbout, source: transcript?.sourceOpener, from: self)
+            ask: transcript?.onAskAbout, source: transcript?.sourceOpener, beside: transcript?.onShowPage, from: self)
     }
 
     func askAbout() {

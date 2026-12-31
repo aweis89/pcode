@@ -882,9 +882,11 @@ final class ComparisonView: NSView, FigureContent {
 
     @discardableResult private func open(initialIndex: Int = 0) -> Bool {
         if spec.hasPages {
+            let transcript = sequence(first: self as NSView, next: \.superview).lazy.compactMap { $0 as? TranscriptDocumentView }.first
             // One at a time, since each runs and takes the clicks.
             let titles = spec.sides.map { [$0.label, $0.description].compactMap { $0 }.joined(separator: ": ") }
-            return WorkspacePreview.showMedia(spec.files, at: initialIndex, titles: titles, ask: ask, from: self)
+            return WorkspacePreview.showMedia(spec.files, at: initialIndex, titles: titles, ask: ask, source: transcript?.sourceOpener,
+                beside: transcript?.onShowPage, from: self)
         }
         let fallback: ComparisonLayout = spec.isPair ? .slider : .slideshow
         let layout = Self.canChoose(sizes) ? largeLayout : fallback

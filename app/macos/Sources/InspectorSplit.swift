@@ -448,6 +448,10 @@ struct InspectorSplit<MainContent: View>: View {
                 showComposer()
                 composer.insert(text)
             },
+            addQuote: { quote in
+                showComposer()
+                composer.addQuote(quote)
+            },
             referenceLines: { reference, snippet in
                 showComposer()
                 composer.addLines(reference, snippet: snippet)
