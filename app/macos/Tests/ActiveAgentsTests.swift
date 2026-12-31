@@ -254,24 +254,4 @@ struct ActiveAgentsTests {
         #expect(text(questions: 1) == "1 needs your answer")
         #expect(text(questions: 2) == "2 need your answer")
     }
-
-    @Test func bottomStripWorkerSummaryStepsAsideWhenActiveAgentsStripIsVisible() {
-        let activeWorker = Self.agent(id: "w1", status: .running, turnIndex: 2)
-        let oldFinishedWorker = Self.agent(id: "w0", status: .completed, turnIndex: 1)
-
-        #expect(ActiveAgents.hasEntries(agents: [activeWorker], currentTurnIndex: 2))
-        #expect(!ActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 2))
-        #expect(ActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 1))
-
-        // Hidden while the top Active Agents strip already shows the team.
-        #expect(!ActivityStripDetail.showsWorkerSummary(
-            busy: true, hasWorkerActivity: true, activeAgentsStripVisible: true))
-        // Visible in panes like Conductor/Peek where the top strip is absent.
-        #expect(ActivityStripDetail.showsWorkerSummary(
-            busy: true, hasWorkerActivity: true, activeAgentsStripVisible: false))
-        #expect(!ActivityStripDetail.showsWorkerSummary(
-            busy: false, hasWorkerActivity: true, activeAgentsStripVisible: false))
-        #expect(!ActivityStripDetail.showsWorkerSummary(
-            busy: true, hasWorkerActivity: false, activeAgentsStripVisible: false))
-    }
 }

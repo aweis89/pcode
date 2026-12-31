@@ -484,6 +484,9 @@ struct ToolGroupPayload: Equatable {
     /// the `Commands` heading it replaces; expanded, it lists the commands again.
     let isCommandSection: Bool
     let isEditSection: Bool
+    /// Sub-agents handed out together: one line where they were delegated, which only ticks
+    /// them off. What they are doing now is in the agents section (`AgentsTail`).
+    let isAgentReceipt: Bool
     /// Set on the row a finished turn's work folds into. Expanded, the rows it stands for
     /// follow it just as they were, at their own depth.
     let turnWork: TurnWork?
@@ -495,6 +498,7 @@ struct ToolGroupPayload: Equatable {
     var isBareHeading: Bool { isLiveHeading && entries.isEmpty }
     var sectionTitle: String? {
         if isEditSection { return "Edits" }
+        if isAgentReceipt { return ToolGrouper.agentSectionTitle }
         return isCommandSection ? ToolGrouper.commandSectionTitle : nil
     }
 
@@ -509,6 +513,7 @@ struct ToolGroupPayload: Equatable {
         isDigest: Bool = false,
         isCommandSection: Bool = false,
         isEditSection: Bool = false,
+        isAgentReceipt: Bool = false,
         turnWork: TurnWork? = nil,
         section: WorkSection? = nil
     ) {
@@ -522,6 +527,7 @@ struct ToolGroupPayload: Equatable {
         self.isDigest = isDigest
         self.isCommandSection = isCommandSection
         self.isEditSection = isEditSection
+        self.isAgentReceipt = isAgentReceipt
         self.turnWork = turnWork
         self.section = section
     }
@@ -536,7 +542,8 @@ struct ToolGroupPayload: Equatable {
             noteCount: noteCount,
             workSteps: workSteps,
             isDigest: isDigest,
-            isCommandSection: isCommandSection, isEditSection: isEditSection, turnWork: turnWork,
+            isCommandSection: isCommandSection, isEditSection: isEditSection,
+            isAgentReceipt: isAgentReceipt, turnWork: turnWork,
             section: section)
     }
 
@@ -670,6 +677,17 @@ struct ToolGroupPayload: Equatable {
     /// the folded note count (`46 tools · 7 edits · 18 shells · 7 notes`).
     func summaryParts(capped: Bool) -> [SummaryPart] {
         if isBareHeading { return [] }
+        if isAgentReceipt {
+            return [SummaryPart(text: "Handed out \(totalCount)", role: .head)] + entries.compactMap { entry in
+                guard case .tool(let call) = entry.content else { return nil }
+                let title = call.delegateTitle.prefix(1).uppercased() + call.delegateTitle.dropFirst()
+                return switch ToolCardView.glyphStatus(for: call) {
+                case .succeeded: SummaryPart(text: "✓ " + title, role: .category)
+                case .failed, .stopped: SummaryPart(text: "✕ " + title, role: .failed)
+                default: SummaryPart(text: title, role: .category)
+                }
+            }
+        }
         if let sectionTitle {
             return ToolGrouper.sectionHeadingParts(
                 sectionTitle,
@@ -803,15 +821,23 @@ enum ToolGrouper {
         let text: String
         switch item.payload {
         case .tool(let call, _):
-            let detail = call.collapsedSummaryText
-            text = activity(name: call.name, detail: detail, purpose: call.purpose, command: call.command)
-                ?? [call.displayName, detail].filter { !$0.isEmpty }.joined(separator: " ")
+            return nestedTicker(for: call)
         case .diff(let diff, _):
             text = activity(name: diff.rawToolName, detail: diff.path)
                 ?? DiffCardView.summaryLine(for: diff)
         default:
             return ""
         }
+        return tickerLine(text)
+    }
+
+    static func nestedTicker(for call: PeekToolCall) -> String {
+        let detail = call.collapsedSummaryText
+        return tickerLine(activity(name: call.name, detail: detail, purpose: call.purpose, command: call.command)
+            ?? [call.displayName, detail].filter { !$0.isEmpty }.joined(separator: " "))
+    }
+
+    private static func tickerLine(_ text: String) -> String {
         let oneLine = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         return oneLine.count > 100 ? String(oneLine.prefix(100)) + "…" : oneLine
@@ -1202,7 +1228,26 @@ enum ToolGrouper {
                               case .tool(let sibling, _) = rawItems[i].payload, sibling.isDelegate
                         else { break }
                     } while true
-                    if running + completed + unsuccessful > 1 {
+                    if running + completed + unsuccessful > 1, item.depth == 0 {
+                        let receiptID = agentReceiptIDPrefix + item.id
+                        let isExpanded = expandedGroupIDs.contains(receiptID)
+                        let rows = Array(out[start...])
+                        out.removeSubrange(start...)
+                        out.append(TranscriptItem(
+                            id: receiptID,
+                            payload: .toolGroup(ToolGroupPayload(
+                                entries: rows.compactMap { row in
+                                    guard row.depth == item.depth, case .tool(let call, _) = row.payload else { return nil }
+                                    return ToolGroupEntry(id: row.id, content: .tool(call), depth: 0)
+                                },
+                                isExpanded: isExpanded, isAgentReceipt: true)),
+                            spacingAfter: isExpanded ? 4 : rows[rows.count - 1].spacingAfter))
+                        if isExpanded {
+                            out += rows.map { $0.withDepth($0.depth + 1) }
+                        } else {
+                            for row in rows { groupMap[row.id] = receiptID }
+                        }
+                    } else if running + completed + unsuccessful > 1 {
                         let done = completed + unsuccessful
                         let heading = running > 0
                             ? "\(agentSectionTitle)\(headingSeparator)\(done) of \(done + running) done"
@@ -1414,7 +1459,8 @@ enum ToolGrouper {
                 false
             )
 
-        case .toolGroup(let group) where !group.isNestedGroup && group.runningCount == 0:
+        // Where sub-agents were handed out stays in sight, as a lone sub-agent's row does.
+        case .toolGroup(let group) where !group.isNestedGroup && !group.isAgentReceipt && group.runningCount == 0:
             var end = index + 1
             var settledChildren: [TranscriptItem] = []
             var activeChildren: [TranscriptItem] = []
@@ -1881,6 +1927,8 @@ extension ToolGrouper {
 
     static let commandSectionTitle = "Commands"
     static let agentSectionTitle = "Sub-agents"
+    /// Prefix of the row sub-agents delegated together share (`isAgentReceipt`).
+    static let agentReceiptIDPrefix = "agents-"
     /// What joins a heading's title and counts, as in every row's summary.
     static let headingSeparator = " · "
     /// Room above a section heading that follows another section's rows.
@@ -1898,8 +1946,6 @@ extension ToolGrouper {
         /// step chunks and file into a section when settled) and false for transient regular
         /// tools/workflows (which fold into steps when settled and must not split chunks).
         case live(listed: Bool)
-        /// A `Sub-agents` heading the grouping pass made; the section's replaces it.
-        case heading
     }
 
     private struct StretchBlock {
@@ -1928,15 +1974,14 @@ extension ToolGrouper {
         while end < items.count, items[end].depth > 0 { end += 1 }
         let role: StretchRole
         switch head.payload {
-        case .note(_, .agentHeading):
-            role = .heading
         case .narration:
             // An opened note's own rows follow it at the top level.
             while end < items.count, narrationMap[items[end].id] == head.id { end += 1 }
             role = .step
         case .toolGroup(let group):
             guard !group.isNestedGroup else { return nil }
-            role = .step
+            // Its line stays where it is, whether its agents are running or done.
+            role = group.isAgentReceipt ? .live(listed: true) : .step
         case .tool(let call, _) where call.isDelegate:
             role = call.isRunning || (call.nestedSummary?.runningCount ?? 0) > 0 ? .live(listed: true) : .agent
         case .tool(let call, _) where call.isBackgroundJob:
@@ -1951,7 +1996,7 @@ extension ToolGrouper {
         return StretchBlock(role: role, rows: index..<end)
     }
 
-    /// The ID a stretch's rollup and headings hang off: its first non-heading block's first
+    /// The ID a stretch's rollup and headings hang off: its first block's first
     /// row, which stays the same whether that row starts live or settles and folds into a group.
     private static func stretchAnchorID(for head: TranscriptItem) -> String {
         guard case .toolGroup(let group) = head.payload else { return head.id }
@@ -1989,7 +2034,7 @@ extension ToolGrouper {
             case .command, .agent, .live(listed: true):
                 hasListed = true
                 previousWasStep = false
-            case .live(listed: false), .heading:
+            case .live(listed: false):
                 break
             }
         }
@@ -2139,7 +2184,7 @@ extension ToolGrouper {
                 let stretch = sub.range
 
                 guard needsSections(blocks),
-                      let anchorBlock = blocks.first(where: { $0.role != .heading })
+                      let anchorBlock = blocks.first
                 else {
                     out?.append(contentsOf: items[stretch])
                     continue

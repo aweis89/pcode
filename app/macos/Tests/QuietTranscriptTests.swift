@@ -299,7 +299,7 @@ extension TranscriptTests {
         #expect(settledAttr.string.lowercased().hasPrefix(dCall.detail.lowercased()))
         #expect(settledAttr.string.contains("2 tools"))
         #expect(settledAttr.string.contains("1 failed"))
-        #expect(ToolCardView.countLines(settledAttr.string) == 2)
+        #expect(ToolCardView.countLines(settledAttr.string) == 1)
         // Nested calls map back to their parent sub-agent for reveal/anchoring.
         #expect(collapsed.groupIDByRawItemID["call-c1"] == "call-d1")
         #expect(collapsed.groupIDByRawItemID["call-c2"] == "call-d1")

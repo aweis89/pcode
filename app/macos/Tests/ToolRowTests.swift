@@ -29,7 +29,7 @@ extension TranscriptTests {
                 elapsedSeconds: 1, command: "")
             let text = ToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
             let outcome = ToolCardView.statusLabel(for: call)
-            #expect(text.string == title.prefix(1).uppercased() + title.dropFirst() + "\n" + outcome)
+            #expect(text.string == title.prefix(1).uppercased() + title.dropFirst() + "  " + outcome)
             #expect(ToolCardView.glyphStatus(for: call) == status)
         }
     }
@@ -44,7 +44,7 @@ extension TranscriptTests {
                 elapsedSeconds: nil, command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -3),
                 nestedSummary: .init(totalCount: 1, failedCount: 0, runningCount: 1, activeTicker: ticker))
             let text = ToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-            #expect(ToolCardView.countLines(text.string) == 2)
+            #expect(text.string == "Audit")
             return card.configure(call: call, isExpanded: false, attributedText: text, width: 340,
                                   theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         }
@@ -899,7 +899,7 @@ extension TranscriptTests {
         let runningH = card.configure(
             call: running, isExpanded: false, attributedText: runningAttr, width: 480,
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
-        #expect(runningH == ToolCardView.agentRowHeight(snap))
+        #expect(runningH == ToolRowHeader.height)
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.iconView.image != nil)
         #expect(card.modelBadgeView.iconView.contentTintColor != nil)
@@ -1011,7 +1011,7 @@ extension TranscriptTests {
         let height = render("Reading a")
         let badgeFrame = card.modelBadgeView.frame
         let clockEdge = card.elapsedLabel.frame.maxX
-        #expect(height == ToolCardView.agentRowHeight(snap))
+        #expect(height == ToolRowHeader.height)
         #expect(!card.modelBadgeView.isHidden)
         #expect(badgeFrame.maxX < card.elapsedLabel.frame.minX)
 
@@ -1028,7 +1028,7 @@ extension TranscriptTests {
 
         // Narrow row clamps without overflowing or changing row height.
         let narrowHeight = render("Reading a", width: 210)
-        #expect(narrowHeight == ToolCardView.agentRowHeight(snap))
+        #expect(narrowHeight == ToolRowHeader.height)
         #expect(card.elapsedLabel.frame.maxX <= 210)
         if !card.modelBadgeView.isHidden {
             #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
@@ -1080,7 +1080,7 @@ extension TranscriptTests {
             id: 4, name: "delegate_task", detail: "worker · Audit settings", failed: false, elapsedSeconds: nil,
             command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -2),
             nestedSummary: .init(totalCount: 1, failedCount: 0, runningCount: 1, activeTicker: "Reading a.py")))
-        #expect(worker.string == "Audit settings\nReading a.py")
+        #expect(worker.string == "Audit settings")
         #expect(Self.fonts(in: worker, of: worker.string) == [label])
         let group = ToolGroupCardView.attributedText(
             for: ToolGroupPayload(entries: [Self.entry(1, "shell"), Self.entry(2, "read_file")], isExpanded: false),
@@ -1119,7 +1119,7 @@ extension TranscriptTests {
                 call: call, isExpanded: false,
                 attributedText: ToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
                 width: 480, theme: theme, selectedRange: nil, typography: snap, onToggle: {})
-            #expect(height == (call.isDelegate ? ToolCardView.agentRowHeight(snap) : header.height))
+            #expect(height == header.height)
             baselines.insert(try #require(header.firstBaseline(of: card.textView)))
             glyphFrames.insert(card.glyphView.frame.minY)
             clockTops.insert(card.elapsedLabel.frame.minY)

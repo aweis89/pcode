@@ -183,11 +183,20 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             output.append(row)
         }
+        func isDelegation(_ index: Int?) -> Bool {
+            guard let index, case .tool(let call, _) = items[index].payload else { return false }
+            return call.isDelegate
+        }
+        func hasSibling(_ index: Int) -> Bool {
+            isDelegation(items[..<index].lastIndex { $0.depth == 0 })
+                || isDelegation(items[(index + 1)...].firstIndex { $0.depth == 0 })
+        }
         // A report that came back with nothing said since its delegation: the sub-agent's own
         // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own. An
         // anchor that is gone proves nothing: a line already on screen must not vanish with it.
+        // One delegated along with others has only a tick there (`isAgentReceipt`).
         func isShownByItsRow(_ prompt: WorkerPrompt, at index: Int) -> Bool {
-            guard prompt.source == "worker", items[index].depth == 0 else { return false }
+            guard prompt.source == "worker", items[index].depth == 0, !hasSibling(index) else { return false }
             guard let id = prompt.afterItemID else { return true }
             guard let anchor = indexByID[id] else { return false }
             return anchor <= index || items[(index + 1)...anchor].allSatisfy { item in

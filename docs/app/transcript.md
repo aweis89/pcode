@@ -32,7 +32,7 @@ A work item appears under the answer by itself only when it asks you something o
 
 Commands don't appear there on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
-Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
+Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the list of running sub-agents at the end of the transcript when one has a question.
 
 If you have scrolled up when a turn finishes, the view stays where you are; **Latest ↓**, next to the model name by the editor, takes you to the end of the answer. With the model controls in the title bar, it is an arrow in the transcript's corner. A long answer opens at its first line, right under its **Worked for** row, and one still being written stops scrolling there once it reaches the top, so you can read it from the start. Side threads and sub-agent transcripts do the same.
 
@@ -68,7 +68,9 @@ When the agent ends on a short last word ("already covered above") after a fulle
 
 Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with `⌃⌘T`, the eye in the title bar, the switch in the [**ⓘ** card](sessions.md) (which also has the pin that keeps the eye there), or `/show-thinking` (in Peek, there is a button above the composer); hidden thoughts stay recorded and appear immediately when turned back on.
 
-When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers.
+While sub-agents run, they are listed at the end of the transcript, under the latest text, so you can always see what each one is doing without scrolling back to where it started. A question from one shows in orange on its line. Scroll up and a one-line summary stays at the bottom edge, with **Latest** to take you back.
+
+Click an agent to read its stream and reply, or **All agents** for the [Sub-agent Overview](agents.md#sub-agent-overview). Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers. When an agent finishes, its report takes a line in the transcript. The line where the work was handed out ticks agents off as they finish; click it to see each one.
 
 ## Expandable tool calls, diffs, and hover peek
 

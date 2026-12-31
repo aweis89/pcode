@@ -693,16 +693,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
-        // A sub-agent's second line runs on under its model and clock.
-        let isAgentRow = call.isDelegate && !isExpanded
         let textWidth: CGFloat = if isExpanded {
             max(1, width - textX - Self.expandedTrailingPad)
-        } else if isAgentRow {
-            header.maxTextWidth(rowWidth: width - picturesWidth, durationWidth: nil, controlsWidth: reserveControls)
         } else {
             maxTextWidth
         }
-        let renderedText = isCommand || isAgentRow
+        let renderedText = isCommand
             ? CommandCard.withTitleTrailingReserve(
                 attributedText,
                 reserve: textWidth - maxTextWidth,
@@ -719,7 +715,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // A command's own line closes it again; its window keeps that line in view.
         let showBottomCollapse = canExpand && isExpanded && !isCommand
-        let contentHeight = isAgentRow ? Self.agentRowHeight(typography) : isExpanded
+        let contentHeight = isExpanded
             ? max(header.height, textHeight + topPad + (isCommand
                 ? CommandCard.bottomPad + (showsAll ? Self.bottomCollapseBarHeight : 0)
                 : Self.expandedBottomPad))
@@ -757,9 +753,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: header.height,
-            blockWidth: isAgentRow ? textWidth : nil,
-            blockMaxY: isAgentRow ? contentHeight - 3 : nil)
+            headerHeight: header.height)
         hugRect = layout.hugRect
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's
@@ -1291,6 +1285,10 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     }
 
     static func statusLabel(for payload: ToolGroupPayload) -> String {
+        if payload.isAgentReceipt {
+            return payload.runningCount > 0
+                ? "\(payload.totalCount - payload.runningCount) of \(payload.totalCount) sub-agents done" : "Sub-agents done"
+        }
         if let title = payload.sectionTitle {
             return title + (payload.failedCount > 0 ? " completed with failures" : " completed")
         }

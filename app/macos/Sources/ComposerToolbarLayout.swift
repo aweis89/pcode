@@ -60,7 +60,6 @@ struct ComposerToolbarLayout: Equatable {
         var showsModelChevron = true
         var effort: String?
         /// The Agents pill stays inline while workers run; it is absent when idle.
-        var activeAgentCount = 0
         var badge: Badge = .none
         var context = ""
         /// `Full access` / `Sandbox`; nil in Conductor.
@@ -183,10 +182,6 @@ struct ComposerToolbarLayout: Equatable {
                 logoModel: content.logoModel)
             items.append((layout.tier == .compact ? min(full, compactModelCap) : full)
                 + ComposerModelPillLabel.effortWidth(layout.effortLabel(content.effort)))
-        }
-        if let agents = SessionAgentsPillDisplay.make(activeCount: content.activeAgentCount) {
-            // The wider of the two unscaled status glyphs, gap and horizontal insets.
-            items.append(14 + 3.5 + 2 * 7 + textWidth(agents.label, size: labelSize, monospacedDigits: true))
         }
         if layout.badgeInline {
             switch content.badge {

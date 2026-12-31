@@ -27,7 +27,6 @@ struct NativeActivityStrip: View {
     /// to the main composer's controls.
     var showsThinkingToggle: Bool? = nil
     /// The composer already presents the team in its switcher.
-    var activeAgentsStripEnabled = false
     var viewingWorker = false
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.
@@ -179,27 +178,13 @@ struct NativeActivityStrip: View {
             if status.busy && session.state.isOnlyMCPWork {
                 Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
                     .pcodeIdealWidth(atMost: density.textCap)
-            } else if status.busy, let agentsStore {
+            } else if status.busy, viewingWorker, let agentsStore {
+                // Over Main, the agents section at the transcript's end says it.
                 ActivityStripDetailView(
                     busy: status.busy,
-                    workerActivity: session.workerActivity,
-                    leadModel: session.state.model,
-                    activeAgentsStripEnabled: activeAgentsStripEnabled,
                     agentsStore: agentsStore,
                     isDark: stripColorScheme == .dark,
                     onOpenWaitingWorker: onOpenWaitingWorker)
-            } else if status.busy, let first = session.workerActivity.first {
-                let workers = session.workerActivity
-                let summary = WorkerActivity.label(workers, lead: session.state.model)
-                let palette = AgentModelPresentation.parse(first.identity.model)?.palette
-                Text(summary)
-                    .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
-                    .foregroundStyle(palette?.tint(isDark: stripColorScheme == .dark) ?? Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(workers.map { $0.identity.help }.joined(separator: "\n\n"))
-                    .accessibilityLabel("Delegating: \(summary)")
-                    .pcodeIdealWidth(atMost: density.textCap)
             }
 
             if !status.cacheNote.isEmpty {
@@ -309,9 +294,6 @@ struct NativeActivityStrip: View {
 /// composer tray.
 private struct ActivityStripDetailView: View {
     let busy: Bool
-    let workerActivity: [WorkerActivity]
-    let leadModel: String
-    let activeAgentsStripEnabled: Bool
     @ObservedObject var agentsStore: InspectorAgentsStore
     let isDark: Bool
     let onOpenWaitingWorker: ((String) -> Void)?
@@ -321,11 +303,6 @@ private struct ActivityStripDetailView: View {
         let waitingWorkers = agentsStore.agents.filter {
             $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
-        let stripVisible = activeAgentsStripEnabled
-            && ActiveAgents.hasEntries(
-                agents: agentsStore.agents,
-                currentTurnIndex: agentsStore.currentTurnIndex)
-
         if let text = ActivityStripDetail.workerQuestionsText(
             busy: busy, workerQuestions: waitingWorkers.count
         ) {
@@ -354,23 +331,6 @@ private struct ActivityStripDetailView: View {
             } else {
                 label
             }
-        }
-
-        if ActivityStripDetail.showsWorkerSummary(
-            busy: busy,
-            hasWorkerActivity: !workerActivity.isEmpty,
-            activeAgentsStripVisible: stripVisible
-        ), let first = workerActivity.first {
-            let summary = WorkerActivity.label(workerActivity, lead: leadModel)
-            let palette = AgentModelPresentation.parse(first.identity.model)?.palette
-            Text(summary)
-                .font(.system(size: ComposerToolbarLayout.labelSize, weight: .medium))
-                .foregroundStyle(palette?.tint(isDark: isDark) ?? Color.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(workerActivity.map { $0.identity.help }.joined(separator: "\n\n"))
-                .accessibilityLabel("Delegating: \(summary)")
-                .pcodeIdealWidth(atMost: density.textCap)
         }
     }
 }

@@ -389,11 +389,11 @@ extension TranscriptTests {
         var late = call
         late.workerPrompt?.afterItemID = "note"
         let answer = Self.prose("answer", "Done")
-        // Back before anything else was said, the report is its row's second line.
+        // Back before anything else was said, the report shows on its row.
         doc.setItems([TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), answer], pinToBottom: true)
         #expect(doc.items.map(\.id) == ["call-a", "answer"])
         #expect((doc.mountedRow(forItemID: "call-a") as? ToolCardView)?.textView.textContentStorage.attributedString?.string
-            == "Advise on SVG\nUse one gradient.")
+            == "Advise on SVG  Use one gradient.")
         #expect(doc.menu(for: try Self.rightClick(on: try #require(doc.mountedRow(forItemID: "call-a"))))?
             .item(withTitle: "Copy Message")?.representedObject as? String == "\n## Summary\n\nUse **one** gradient.".trimmingCharacters(in: .newlines))
         // A thought is not something said; an anchor that is gone keeps the report's own line.
@@ -641,9 +641,13 @@ extension TranscriptTests {
         }
         #expect(rows("Review settings").map(\.id) == ["result"])
         #expect(rows("Review settings", expanded: true).map(\.id) == ["result", "retry"])
-        #expect(rows("Review settings", running: true).contains { $0.id == "retry" })
-        #expect(rows("Review settings", outcome: "Returned").contains { $0.id == "retry" })
-        #expect(rows("Review code").contains { $0.id == "retry" })
+        // Otherwise both are listed where they were handed out.
+        for listed in [
+            rows("Review settings", running: true), rows("Review settings", outcome: "Returned"), rows("Review code"),
+        ] {
+            guard case .toolGroup(let receipt)? = listed.first?.payload else { Issue.record("no receipt"); continue }
+            #expect(receipt.isAgentReceipt && receipt.entries.map(\.id) == ["retry", "result"])
+        }
     }
 
     @Test @MainActor func aSubAgentStoppedOnAQuestionSaysSoWithoutMovingAnything() throws {
@@ -672,22 +676,22 @@ extension TranscriptTests {
         view.layoutSubtreeIfNeeded()
         let original = try #require(Self.screenY("answer", doc, view))
         let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
-        #expect(lines() == "Checking totals\nWaiting for an answer")
+        #expect(lines() == "Checking totals  Waiting for an answer")
         #expect(row.glyphView.status == .waiting)
 
         doc.groupTools = false
         view.layoutSubtreeIfNeeded()
-        #expect(lines() == "Checking totals\nWaiting for an answer")
+        #expect(lines() == "Checking totals  Waiting for an answer")
         doc.groupTools = true
         view.layoutSubtreeIfNeeded()
 
         doc.upsertItem(try ask(running: false))
         view.layoutSubtreeIfNeeded()
-        #expect(lines() == "Checking totals\nWorking")
+        #expect(lines() == "Checking totals")
         #expect(row.glyphView.status == .running)
         doc.upsertItem(agent(running: false))
         view.layoutSubtreeIfNeeded()
-        #expect(lines() == "Checking totals\nSub-agent completed")
+        #expect(lines() == "Checking totals  Sub-agent completed")
         #expect(abs(try #require(Self.screenY("answer", doc, view)) - original) < 0.5)
     }
 
@@ -707,8 +711,8 @@ extension TranscriptTests {
         doc.upsertItem(Self.prose("answer", "Here is the result."))
         doc.upsertItem(agent(4, running: true))
         view.layoutSubtreeIfNeeded()
-        #expect(doc.items.map(\.id) == ["before", "agents-agent-1", "agent-1", "agent-2", "agent-3", "answer", "agent-4"])
-        #expect(doc.items[1].plainText == "Sub-agents · 0 of 3 done")
+        #expect(doc.items.map(\.id) == ["before", "agents-agent-1", "answer", "agent-4"])
+        #expect(doc.items[1].plainText == "Handed out 3 · Reviewing changes 1 · Reviewing changes 2 · Reviewing changes 3")
         let original = try #require(Self.screenY("answer", doc, view))
         for id in 1...3 {
             doc.upsertItem(agent(id, running: false, failed: id == 2))
@@ -716,7 +720,7 @@ extension TranscriptTests {
             let current = try #require(Self.screenY("answer", doc, view))
             #expect(abs(original - current) < 1)
         }
-        #expect(doc.items[1].plainText == "Sub-agents · 2 completed · 1 incomplete")
+        #expect(doc.items[1].plainText == "Handed out 3 · ✓ Reviewing changes 1 · ✕ Reviewing changes 2 · ✓ Reviewing changes 3")
     }
 
     @Test @MainActor func streamingThumbTracksTheGlideAndReleasesOnManualScroll() throws {
@@ -2390,7 +2394,7 @@ extension TranscriptTests {
             view.layoutSubtreeIfNeeded()
             #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
             if let idx = doc.indexOfItem(id: "agent-\(id)") {
-                #expect(doc.layoutEngine.entries[idx].height == ToolCardView.agentRowHeight(doc.typography))
+                #expect(doc.layoutEngine.entries[idx].height == ToolRowHeader.height)
             }
             if let card = doc.mountedRow(forItemID: "agent-\(id)") as? ToolCardView {
                 #expect(!card.modelBadgeView.isHidden)

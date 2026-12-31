@@ -62,9 +62,6 @@ struct ComposerStripFitTests {
                     session: session, heading: pane.headingSight, model: model, team: nil, effort: "medium", worker: nil,
                     rateLimitFallbackFrom: "", servedModel: "", auto: nil, interactive: true, aboveEditor: true)
                     .layoutPriority(1)
-                ComposerAgentsButton(
-                    pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
-                    canSwitchAgents: true, accent: .systemBlue, isDark: true, workspace: nil)
                 NativeActivityStrip(
                     pane: pane, hasTitleControls: false, status: status, tasks: tasks, mcp: mcp,
                     mcpPopoverShown: .constant(false),
@@ -176,7 +173,7 @@ struct ComposerStripFitTests {
     /// An open popover hangs from its anchor view: replacing it closes the card and loses
     /// whatever was typed there.
     @Test @MainActor func popoverAnchorsSurviveADensityChange() {
-        let result = layOut(1100, thenResizeTo: 320)
+        let result = layOut(1100, thenResizeTo: 240)
         #expect(result.probe.density == .minimal)
         let kept = result.anchors.filter { anchor in result.resizedAnchors.contains { $0 === anchor } }
         #expect(kept.count == 1)  // model and effort; MCP's moves to the overflow menu
