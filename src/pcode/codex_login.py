@@ -175,7 +175,9 @@ def _credentials(
 
     if data["token_type"].lower() != "bearer" or data["expires_in"] <= 0:
         raise LoginError("Invalid ChatGPT token response.")
-    if previous and "id_token" not in data:
+    if previous:
+        # Refresh never changes the authenticated account. Keep its validated hint
+        # (expiry is fine) rather than risk losing a rotated grant to a JWKS outage.
         token, email = previous.id_token, previous.email
     else:
         token = data["id_token"]

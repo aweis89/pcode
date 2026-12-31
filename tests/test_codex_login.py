@@ -630,7 +630,7 @@ def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key)
 
     monkeypatch.setattr(oauth.httpx2, "post", post)
 
-    async def scenario():
+    async def scenario(**callback_params):
         urls = asyncio.Queue()
         login = asyncio.create_task(
             codex_login.login(path=path, notify=urls.put_nowait, open_browser=False, timeout=5)
@@ -655,6 +655,7 @@ def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key)
             params = dict(code="abc", state=query["state"])
             if query["client_id"] == oauth.DYNAMIC:
                 params["client_id"] = "issued"
+            params.update(callback_params)
             assert (await browser.get(redirect, params=params)).status == 200
         return await login
 
@@ -673,6 +674,11 @@ def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key)
     third = asyncio.run(scenario())
     assert third.ext_agent_host_id == first.ext_agent_host_id
     assert seen[2]["client_id"] == "issued" and "id_token_hint" not in seen[2]
+    with pytest.raises(LoginError, match="Invalid ChatGPT authorization callback"):
+        asyncio.run(scenario(client_id="another"))
+    with pytest.raises(LoginError, match="declined"):
+        asyncio.run(scenario(error="access_denied"))
+    assert codex_login.read_credentials(path) == third
 
 
 def test_login_timeout_preserves_old_store(tmp_path):
@@ -693,7 +699,7 @@ def test_concurrent_refresh_serialized(tmp_path, monkeypatch, rejected):
 
     def post(url, data, **kwargs):
         forms.append(data)
-        return SimpleNamespace(status_code=200, json=grant)
+        return SimpleNamespace(status_code=200, json=lambda: grant(id_token="unused"))
 
     monkeypatch.setattr(oauth.httpx2, "post", post)
 
@@ -712,6 +718,7 @@ def test_concurrent_refresh_serialized(tmp_path, monkeypatch, rejected):
         )
     ]
     assert codex_login.read_credentials(path).refresh_token == "new-refresh"
+    assert codex_login.read_credentials(path).id_token == "identity"
 
 
 @pytest.mark.parametrize("status", [200, 400, 503])
