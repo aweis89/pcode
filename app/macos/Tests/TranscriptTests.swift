@@ -5307,6 +5307,7 @@ struct TranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
+        doc.foldsThoughts = false
         doc.showThinking = true
         let reducer = TranscriptEventReducer(documentView: doc)
 

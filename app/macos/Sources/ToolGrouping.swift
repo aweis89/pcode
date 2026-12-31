@@ -2,6 +2,26 @@ import AppKit
 import Combine
 import Foundation
 
+/// What the reader sees of the model's thinking: `show_thinking` and, where it shows,
+/// `TranscriptPreferences.foldThoughts`. Raw values are `/show-thinking`'s arguments.
+enum ThinkingDisplay: String, CaseIterable {
+    case shown = "on"
+    case autoCollapsed = "auto"
+    case hidden = "off"
+
+    init(shown: Bool, folds: Bool) {
+        self = !shown ? .hidden : folds ? .autoCollapsed : .shown
+    }
+
+    var title: String {
+        switch self {
+        case .shown: "Show"
+        case .autoCollapsed: "Auto-collapse"
+        case .hidden: "Hide"
+        }
+    }
+}
+
 /// pcode's `show_thinking` preference as Pcode.app's transcript reads it: `off` hides
 /// thinking rows, and any other mode (`scrollback`, or the terminal-only `activity-panel`)
 /// shows them. A live session's host reports its own mode; this covers everything else.
@@ -147,6 +167,7 @@ final class TranscriptPreferences: ObservableObject {
         static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldFinishedWork = "PCodeTranscriptFoldFinishedWork"
         static let foldSections = "PCodeTranscriptFoldSections"
+        static let foldThoughts = "PCodeTranscriptFoldThoughts"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -205,6 +226,14 @@ final class TranscriptPreferences: ObservableObject {
     /// there before a transcript exists to ask).
     static func storedDemoteNotes(_ defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: Keys.dimNotes)
+    }
+
+    /// When `true` (default), a thought shrinks to two lines once the model moves on.
+    @Published var foldThoughts: Bool {
+        didSet {
+            guard foldThoughts != oldValue else { return }
+            defaults.set(foldThoughts, forKey: Keys.foldThoughts)
+        }
     }
 
     /// When `true` (default off), a group's summary cross-fades to its new text as a tool
@@ -292,6 +321,7 @@ final class TranscriptPreferences: ObservableObject {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
         self.foldFinishedWork = defaults.object(forKey: Keys.foldFinishedWork) as? Bool ?? true
+        self.foldThoughts = defaults.object(forKey: Keys.foldThoughts) as? Bool ?? true
         self.foldSections = defaults.object(forKey: Keys.foldSections) as? Bool ?? true
         // Only when there: removing nothing still posts a change, and `SettingsChanges` reads on each one.
         if defaults.object(forKey: Keys.legacyDemoteNotes) != nil { defaults.removeObject(forKey: Keys.legacyDemoteNotes) }

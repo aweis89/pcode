@@ -15,7 +15,12 @@ struct SessionInfoCard: View {
     /// More than this and the card turns into a wall of chips.
     static let skillLimit = 12
 
+    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
+
     private var mcp: MCPState { session.mcpState }
+    private var thinkingDisplay: ThinkingDisplay {
+        ThinkingDisplay(shown: pane.showsThinking, folds: transcriptPrefs.foldThoughts)
+    }
 
     var body: some View {
         let context = pane.sessionContext
@@ -47,21 +52,30 @@ struct SessionInfoCard: View {
                 }
                 SessionInfoRow(label: "Thinking", pin: pin(.thinking)) {
                     HStack(spacing: 6) {
-                        value(pane.showsThinking ? "Shown" : "Hidden")
+                        value(thinkingDisplay.title)
                         if let hint = ShortcutAction.toggleThinking.hint {
                             Text(hint).cardFont(.monoCaption).foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
                         }
                     }
                 } action: {
-                    Toggle("", isOn: Binding(
-                        get: { pane.showsThinking },
-                        set: { if $0 != pane.showsThinking { session.toggleThinking() } }))
+                    Menu {
+                        Picker("Thinking", selection: Binding(
+                            get: { thinkingDisplay },
+                            set: { if $0 != thinkingDisplay { session.setThinking($0) } })) {
+                            ForEach(ThinkingDisplay.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
                         .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .help(ShortcutAction.toggleThinking.help("Show thinking in the conversation"))
-                        .accessibilityLabel("Show thinking")
+                    } label: {
+                        CardLinkLabel(title: "Change")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(ShortcutAction.toggleThinking.help("Show, auto-collapse or hide thinking"))
+                    .accessibilityLabel("Change how thinking shows")
                 }
                 if mcp.shouldShowIndicator {
                     SessionInfoRow(label: "MCP", pin: pin(.mcp)) {
@@ -239,7 +253,6 @@ private struct CardLink: View {
     let title: String
     let help: String
     let action: () -> Void
-    @Environment(\.pcodeCardStyle) private var style
 
     init(_ title: String, help: String, action: @escaping () -> Void) {
         self.title = title
@@ -248,11 +261,20 @@ private struct CardLink: View {
     }
 
     var body: some View {
-        Button(title, action: action)
+        Button(action: action) { CardLinkLabel(title: title) }
             .buttonStyle(.plain)
+            .help(help)
+    }
+}
+
+private struct CardLinkLabel: View {
+    let title: String
+    @Environment(\.pcodeCardStyle) private var style
+
+    var body: some View {
+        Text(title)
             .cardFont(.body, weight: .medium)
             .foregroundStyle(style?.palette.accent.color ?? Color.accentColor)
-            .help(help)
     }
 }
 

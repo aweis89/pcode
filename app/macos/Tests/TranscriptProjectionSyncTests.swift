@@ -248,6 +248,7 @@ extension TranscriptTests {
         #expect(doc.textSelection.selection?.anchor.itemIndex == 1)
         #expect(doc.selectedPlainText() == "Some")
         doc.showThinking = true
+        doc.foldsThoughts = false
         #expect(doc.textSelection.selection?.anchor.itemIndex == 2)
         #expect(doc.selectedPlainText() == "Some")
 

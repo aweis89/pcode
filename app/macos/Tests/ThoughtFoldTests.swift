@@ -1,0 +1,158 @@
+import AppKit
+import Testing
+@testable import Pcode
+
+/// Written-out thoughts: open while the model thinks, folded to two lines once it moves on.
+@MainActor struct ThoughtFoldTests {
+    static let long = Array(repeating: "The query matches values rather than labels, so it returns nothing here.", count: 12)
+        .joined(separator: " ")
+
+    let scroll: TranscriptScrollView
+    let window: NSWindow
+    let reducer: TranscriptEventReducer
+    var doc: TranscriptDocumentView { scroll.transcriptDocumentView }
+
+    init() {
+        scroll = TranscriptScrollView(
+            typography: .shared, theme: .make(background: .white, foreground: .black))
+        scroll.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
+        window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        reducer = TranscriptEventReducer(documentView: scroll.transcriptDocumentView)
+        doc.showThinking = true
+        doc.foldsThoughts = true
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+    }
+
+    private var thoughts: [(id: String, payload: ThinkingPayload)] {
+        doc.items.compactMap { item in
+            if case .thinking(let payload) = item.payload { return (item.id, payload) }
+            return nil
+        }
+    }
+
+    private var card: ThinkingCardView? {
+        thoughts.first.flatMap { doc.mountedRow(forItemID: $0.id) as? ThinkingCardView }
+    }
+
+    private var height: CGFloat { card?.frame.height ?? -1 }
+
+    private func call(_ id: String) {
+        reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "a.py", command: "", purpose: ""), reveal: false)
+    }
+
+    @Test func foldsOnceSomethingFollows() throws {
+        reducer.apply(.thinkingDelta(Self.long), reveal: false)
+        #expect(card?.look == .live)
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: false)
+        // Its last lines are still being read, and the model may think on.
+        #expect(card?.look == .live)
+        let open = height
+        call("t1")
+        #expect(card?.look == .folded)
+        #expect(card?.isExpandable == true)
+        #expect(height < open / 3)
+
+        // The reader opens it and folds it again.
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .open)
+        #expect(height == open)
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .folded)
+
+        // The setting overrules both.
+        doc.foldsThoughts = false
+        #expect(card?.look == .open)
+        doc.foldsThoughts = true
+        #expect(card?.look == .folded)
+    }
+
+    @Test func foldsWhenTheTurnEndsAndInHistory() throws {
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.foldsFinishedWork = false
+        #expect(card?.look == .folded)
+        reducer.loadHistory([
+            .turnStarted(prompt: "Go", isSide: false, runID: "r1"),
+            .thinking(text: Self.long, elapsedSeconds: 6),
+        ], showThinking: true)
+        #expect(card?.look == .folded)
+    }
+
+    /// The thought has its final height before the answer is laid out, so nothing pulls it up.
+    @Test func foldsBeforeTheAnswerLands() throws {
+        for paragraph in 0..<6 { reducer.apply(.message(markdown: "Paragraph \(paragraph)."), reveal: false) }
+        reducer.apply(.thinkingDelta(Self.long), reveal: true)
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: true)
+        var highest: CGFloat?
+        for word in ["The ", "answer ", "is ", "here.\n\n", "And ", "more ", "of ", "it.\n\n", "Done."] {
+            reducer.apply(.textDelta(word), reveal: true)
+            scroll.layoutSubtreeIfNeeded()
+            guard let index = doc.items.lastIndex(where: { $0.kind == .prose }), index > doc.items.firstIndex(where: { $0.kind == .thinking })!
+            else { continue }
+            #expect(card?.look == .folded)
+            #expect(!doc.shrinkHolds.isHolding(thoughts[0].id))
+            let first = doc.items.firstIndex(where: { $0.kind == .thinking })! + 1
+            let y = doc.layoutEngine.entries[first].yOffset
+            #expect(y >= (highest ?? y))
+            highest = y
+        }
+        #expect(highest != nil)
+    }
+
+    @Test func aThoughtTheReaderHasSelectedStaysOpen() throws {
+        reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: false)
+        let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
+        doc.textSelection.select(TranscriptSelection(
+            anchor: .init(itemIndex: index, utf16Offset: 4), focus: .init(itemIndex: index, utf16Offset: 40)))
+        call("t1")
+        #expect(card?.look == .open)
+    }
+
+    @Test func aThoughtThatFitsThePreviewHasNothingToOpen() throws {
+        reducer.apply(.thinking(text: "Nothing was sent.", elapsedSeconds: 2), reveal: false)
+        call("t1")
+        #expect(card?.look == .folded)
+        #expect(card?.isExpandable == false)
+        let folded = height
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .folded)
+        // Shown in full, it sits beside its label on one line.
+        doc.foldsThoughts = false
+        #expect(card?.look == .open)
+        #expect(card?.isExpandable == false)
+        #expect(height < folded * 2)
+    }
+
+    @Test func blocksWithNothingBetweenThemAreOneThought() throws {
+        reducer.apply(.thinking(text: "First.", elapsedSeconds: 9), reveal: false)
+        reducer.apply(.thinkingDelta("Sec"), reveal: false)
+        reducer.apply(.thinkingDelta("ond."), reveal: false)
+        #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond."])
+        #expect(thoughts[0].payload.isStreaming)
+        reducer.apply(.thinking(text: "Second.", elapsedSeconds: 5), reveal: false)
+        #expect(thoughts.map(\.payload.elapsedSeconds) == [14])
+        // A title heads the calls below it, and a call parts two thoughts.
+        reducer.apply(.thinking(text: "**Checking pins**", elapsedSeconds: 1), reveal: false)
+        call("t1")
+        reducer.apply(.thinking(text: "Third.", elapsedSeconds: 1), reveal: false)
+        #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond.", "**Checking pins**", "Third."])
+    }
+
+    @Test func foldedTextKeepsEveryCharacterInPlace() {
+        let typography = Typography.shared.snapshot
+        let theme = TranscriptTheme.make(background: .white, foreground: .black)
+        let payload = ThinkingPayload(text: "One **bold** claim.\n\n- a\n- b\n\nThen `code` 👍 done.")
+        let open = ThinkingCardView.attributedText(for: payload, typography: typography, theme: theme).string
+        let folded = ThinkingCardView.attributedText(for: payload, isFolded: true, typography: typography, theme: theme).string
+        #expect(folded.utf16.count == open.utf16.count)
+        let lineBreaks = folded.filter(\.isNewline)
+        #expect(lineBreaks.isEmpty)
+        #expect((folded as NSString).range(of: "code") == (open as NSString).range(of: "code"))
+        let label = ThinkingCardView.labelText(
+            for: ThinkingPayload(text: "x", elapsedSeconds: 65), typography: typography, theme: theme)
+        #expect(label.string == "Thought 1m 5s")
+    }
+}

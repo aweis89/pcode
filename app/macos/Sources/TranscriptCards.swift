@@ -669,17 +669,36 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 
 // MARK: - Thinking Row (Inline Reasoning)
 
-/// Thinking renders as prose in the answer's column, not a card: the full text, a little
-/// smaller and a step back from the answer's colour, behind a rule that pulses while it
-/// streams. No label; the rule and the tone say what it is. It is meant to be read while
-/// the work happens (`dev/session-display.md`), so it is set back from the answer, not
-/// muted. pcode's `show_thinking` decides whether these rows show at all.
+/// Thinking sits in a soft well: the full text, a little smaller and a step back from the
+/// answer's colour, under `Thought 6s`. It is meant to be read while the work happens
+/// (`dev/session-display.md`), so the well sets it apart from the answer, not faint ink.
+/// Folded (`TranscriptPreferences.foldThoughts`), it is a row like the calls around it: no
+/// well, the label run into two lines of preview. Label and text keep their left edge either
+/// way. pcode's `show_thinking` decides whether these rows show at all.
 ///
 /// A thought that is only a title (`ThinkingPayload.caption`) names the calls under it, so it
 /// is set as their heading instead: a label's size, no rule, close to the row below and apart
 /// from the one above. Several of them in a row are one line that opens (`ThinkingSteps`).
 final class ThinkingCardView: NSView, TranscriptRowHosting {
-    static let verticalPadding: CGFloat = 4
+    /// How a written-out thought is drawn.
+    enum Look {
+        /// Arriving, or the last thing the model did: open, and not to be folded yet.
+        case live
+        case open
+        case folded
+    }
+
+    static let maxFoldedLines = 2
+    /// Between the row's edge and the well, and between the well and its text.
+    static let wellMargin: CGFloat = 2
+    static let wellPadding: CGFloat = 7
+    /// How far the well reaches past the prose's column, so its text can stay in line with the rows'.
+    private static let wellOutset: CGFloat = 6
+    private static let wellCornerRadius: CGFloat = 8
+    static let foldedPadding: CGFloat = 2
+    private static let labelGap: CGFloat = 8
+    /// Where the label and the text start: in line with the text of the calls' rows.
+    private static let textX = ToolRowHeader.textX - ToolRowHeader.hang
     static let bodyScale: CGFloat = 0.94
     /// A caption's space above it; it has none below, where its calls start.
     static let captionTopPadding: CGFloat = 3
@@ -688,25 +707,29 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private static let captionAlpha: CGFloat = 0.82
     /// How much of the answer's ink thinking keeps (the secondary colour keeps 0.68).
     static let foregroundAlpha: CGFloat = 0.84
-    /// Matches `ProseRowView`'s left inset so thinking lines up with the answer.
+    /// Matches `ProseRowView`'s left inset so captions line up with the answer.
     private static let leadingInset: CGFloat = 4
-    /// Body text indent past the hairline rule.
-    private static let bodyIndent: CGFloat = 12
     private static let chevronGap: CGFloat = 3
     private static let pulseKey = "thinkingPulse"
 
     let itemKind: TranscriptItem.Kind = .thinking
     let textView = TextKit2BlockView()
-    private let rule = NSView()
+    private let well = NSView()
+    private let label = TextKit2BlockView()
     private var pulseController: RepeatingAnimationController?
-    /// A caption has no rule, so its text pulses.
+    /// A caption has no label, so its text pulses.
     private var captionPulseController: RepeatingAnimationController?
     private var lastTheme: TranscriptTheme?
-    private var lastIsStreaming = false
-    /// Merged steps' chevron, at the end of their line, and its click target.
+    /// The chevron, at the start of a thought and at the end of merged steps' line, and its
+    /// click target.
     private let glyphView = RowDisclosureGlyph()
     let tapButton = DisclosureHeaderButton()
     private var steps: ThinkingSteps?
+    private(set) var look: Look?
+    /// A click folds or unfolds the thought: it is too long for the preview, and settled.
+    private(set) var isExpandable = false
+    /// Where thoughts fold on their own, an open one always shows that it can.
+    private var alwaysShowsChevron = false
     private var isHovered = false
     private var onToggle: (() -> Void)?
 
@@ -717,15 +740,19 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        well.wantsLayer = true
+        well.layer?.cornerRadius = Self.wellCornerRadius
+        well.layer?.cornerCurve = .continuous
+        addSubview(well)
         addSubview(textView)
+        label.wantsLayer = true
+        addSubview(label)
         addSubview(glyphView)
         tapButton.target = self
         tapButton.action = #selector(togglePressed)
         addSubview(tapButton)
-        rule.wantsLayer = true
-        addSubview(rule)
         textView.wantsLayer = true
-        pulseController = rule.layer.map { Self.pulse($0, to: 0.25) }
+        pulseController = label.layer.map { Self.pulse($0, to: 0.45) }
         captionPulseController = textView.layer.map { Self.pulse($0, to: 0.55) }
     }
 
@@ -779,24 +806,61 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     }
 
     /// "Thinking" while streaming, then "Thought for 12s" (or "Thought" when no duration was
-    /// recorded); the row's accessibility label, since nothing on screen names it.
+    /// recorded): the row's accessibility label.
     static func accessibilityTitle(for thinking: ThinkingPayload) -> String {
         if thinking.isStreaming { return "Thinking" }
-        guard let seconds = thinking.elapsedSeconds else { return "Thought" }
+        return ["Thought", elapsedText(for: thinking).map { "for \($0)" }].compactMap(\.self).joined(separator: " ")
+    }
+
+    private static func elapsedText(for thinking: ThinkingPayload) -> String? {
+        guard let seconds = thinking.elapsedSeconds else { return nil }
         let whole = max(1, Int(seconds.rounded()))
-        if whole < 60 { return "Thought for \(whole)s" }
-        let minutes = whole / 60
-        let rest = whole % 60
-        return rest == 0 ? "Thought for \(minutes)m" : "Thought for \(minutes)m \(rest)s"
+        let minutes = whole / 60, rest = whole % 60
+        if minutes == 0 { return "\(whole)s" }
+        return rest == 0 ? "\(minutes)m" : "\(minutes)m \(rest)s"
+    }
+
+    /// `Thinking 4s`, then `Thought 6s`.
+    static func labelText(
+        for thinking: ThinkingPayload, typography: TypographySnapshot, theme: TranscriptTheme
+    ) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            string: thinking.isStreaming ? "Thinking" : "Thought",
+            attributes: [.font: ToolRowHeader.labelFont(typography), .foregroundColor: ToolRowHeader.primaryColor(theme)])
+        if let elapsed = elapsedText(for: thinking) {
+            text.append(NSAttributedString(string: " \(elapsed)", attributes: [
+                .font: ToolRowHeader.labelFont(typography), .foregroundColor: ToolRowHeader.secondaryColor(theme),
+            ]))
+        }
+        return text
     }
 
     /// The selectable body: muted Markdown once settled, plain text while streaming
     /// (re-parsing Markdown on every delta would be quadratic in the block's length).
+    ///
+    /// Folded, the same characters run on as one dim paragraph, so a selection or a match
+    /// found in one is at the same place in the other.
     static func attributedText(
         for thinking: ThinkingPayload,
+        isFolded: Bool = false,
         typography: TypographySnapshot,
         theme: TranscriptTheme
     ) -> NSAttributedString {
+        if isFolded, thinking.caption == nil {
+            let open = attributedText(for: thinking, typography: typography, theme: theme).string
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
+            style.maximumLineHeight = style.minimumLineHeight
+            return NSAttributedString(
+                string: String(String.UnicodeScalarView(open.unicodeScalars.map {
+                    CharacterSet.newlines.contains($0) ? " " : $0
+                })),
+                attributes: [
+                    .font: typography.proseNSFont(scale: ToolRowHeader.lineScale, italic: true),
+                    .foregroundColor: ToolRowHeader.primaryColor(theme),
+                    .paragraphStyle: style,
+                ])
+        }
         let trimmed = thinking.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return NSAttributedString() }
         if let caption = thinking.caption {
@@ -894,34 +958,112 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         typography: TypographySnapshot,
         theme: TranscriptTheme,
         selectedRange: NSRange?,
+        look: Look = .open,
+        alwaysShowsChevron: Bool = false,
         onToggle: (() -> Void)? = nil
     ) -> CGFloat {
         lastTheme = theme
-        lastIsStreaming = thinking.isStreaming
+        let previousLook = self.look
         let turnsChevron = steps != nil && thinking.steps != nil && steps?.isExpanded != thinking.steps?.isExpanded
         steps = thinking.steps
         self.onToggle = onToggle
         let isCaption = thinking.caption != nil
         setPulsing(thinking.isStreaming, isCaption: isCaption)
+        textView.layer?.mask = nil
+        label.isHidden = isCaption
+        well.isHidden = isCaption || look == .folded
+        self.look = isCaption ? nil : look
+        self.alwaysShowsChevron = alwaysShowsChevron
+        guard isCaption else {
+            let height = layoutThought(
+                thinking, attributedText: attributedText, look: look, width: width,
+                typography: typography, theme: theme, animatesChevron: previousLook != nil && previousLook != look)
+            textView.selectedRange = selectedRange
+            applyLayerColors()
+            return height
+        }
+        isExpandable = false
 
         let inset = Self.leadingInset
-        let indent = isCaption ? 0 : Self.bodyIndent
         let chevronRoom = steps == nil ? 0 : Self.chevronGap + ToolRowHeader.chevronSize
-        let textWidth = max(1, width - inset - indent - inset - chevronRoom)
+        let textWidth = max(1, width - inset * 2 - chevronRoom)
         let textHeight = attributedText.length > 0
             ? textView.configure(attributedText: attributedText, width: textWidth)
             : 0
         textView.isHidden = attributedText.length == 0
-        rule.isHidden = textView.isHidden || isCaption
         textView.selectedRange = selectedRange
-        let top = isCaption ? Self.captionTopPadding : Self.verticalPadding
-        textView.frame = CGRect(x: inset + indent, y: top, width: textWidth, height: textHeight)
-        rule.layer?.cornerRadius = 0.75
-        rule.frame = CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
+        let top = Self.captionTopPadding
+        textView.frame = CGRect(x: inset, y: top, width: textWidth, height: textHeight)
         layoutChevron(height: top + textHeight, animated: turnsChevron)
+        return textHeight + top
+    }
 
-        applyLayerColors()
-        return textHeight + (isCaption ? top : Self.verticalPadding * 2)
+    /// Lay out a written-out thought and return its height.
+    private func layoutThought(
+        _ thinking: ThinkingPayload, attributedText: NSAttributedString, look: Look, width: CGFloat,
+        typography: TypographySnapshot, theme: TranscriptTheme, animatesChevron: Bool
+    ) -> CGFloat {
+        let header = ToolRowHeader.self
+        let labelText = Self.labelText(for: thinking, typography: typography, theme: theme)
+        let labelWidth = ceil(labelText.size().width) + 1
+        let labelTextHeight = label.configure(attributedText: labelText, width: labelWidth)
+        let textWidth = max(1, width - Self.textX - Self.leadingInset)
+        let runIn = labelWidth + Self.labelGap
+        // Settled, a thought that fits beside its label takes one line. Not before: the text
+        // still being read would jump up beside it.
+        let fitsBesideLabel = look == .open && !attributedText.string.contains(where: \.isNewline)
+            && ceil(attributedText.size().width) + runIn <= textWidth
+        let runsIn = look == .folded || fitsBesideLabel
+        textView.isHidden = attributedText.length == 0
+        let fullHeight = textView.isHidden ? 0 : textView.configure(
+            attributedText: runsIn ? Self.indentingFirstLine(of: attributedText, by: runIn) : attributedText,
+            width: textWidth)
+
+        let top = look == .folded ? Self.foldedPadding : Self.wellMargin + Self.wellPadding
+        let preview = look == .folded ? textView.lineFrames(limit: Self.maxFoldedLines) : nil
+        let lastPreviewLine = preview?.hasMore == true ? preview?.frames.last : nil
+        let textHeight = lastPreviewLine.map { ceil($0.maxY) } ?? fullHeight
+        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel)
+        let labelHeight = typography.lineHeight(scale: header.lineScale)
+        let textY = runsIn ? top : top + labelHeight
+        textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)
+        if let lastPreviewLine { textView.fadeEnd(ofLine: lastPreviewLine) }
+        let baseline = (runsIn ? header.firstBaseline(of: textView) : nil)
+            ?? top + (labelHeight - header.headerDescent(typography)).rounded(.down)
+        label.frame = CGRect(
+            x: Self.textX, y: (baseline - (label.firstLineBaseline() ?? 0)).rounded(),
+            width: labelWidth, height: labelTextHeight)
+        let height = textY + textHeight + top
+        well.frame = CGRect(
+            x: -Self.wellOutset, y: Self.wellMargin,
+            width: width + Self.wellOutset * 2, height: max(0, height - Self.wellMargin * 2))
+
+        let midY = baseline - header.opticalRise(header.labelFont(typography))
+        glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)
+        // Open, only the label folds it: the text is there to be selected.
+        let tapMaxX = look == .folded ? Self.textX + header.usedWidth(of: textView, lines: Self.maxFoldedLines) : label.frame.maxX
+        let tapHeight = look == .folded ? textHeight + 2 : labelHeight + 2
+        tapButton.frame = CGRect(
+            x: header.hugMinX - header.hang, y: top - 1,
+            width: tapMaxX + header.hugTrailingPad - header.hugMinX + header.hang, height: tapHeight)
+        tapButton.isHidden = !isExpandable
+        glyphView.isHidden = !isExpandable
+        tapButton.setAccessibilityLabel(look == .folded ? "Show the whole thought" : "Fold this thought")
+        configureChevron(animated: animatesChevron)
+        return height
+    }
+
+    /// `text` with its first line starting `indent` points in, after the label.
+    private static func indentingFirstLine(of text: NSAttributedString, by indent: CGFloat) -> NSAttributedString {
+        guard text.length > 0 else { return text }
+        let indented = NSMutableAttributedString(attributedString: text)
+        let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        let current = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle ?? .default
+        let style = NSMutableParagraphStyle()
+        style.setParagraphStyle(current)
+        style.firstLineHeadIndent += indent
+        indented.addAttribute(.paragraphStyle, value: style, range: paragraph)
+        return indented
     }
 
     /// Merged steps say they open right after their text, so the titles keep the prose's edge.
@@ -942,9 +1084,11 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     }
 
     private func configureChevron(animated: Bool) {
-        guard let theme = lastTheme, let steps else { return }
+        guard let theme = lastTheme, steps != nil || isExpandable else { return }
+        let isExpanded = steps?.isExpanded ?? (look != .folded)
+        glyphView.alphaValue = steps != nil || !isExpanded || alwaysShowsChevron || isHovered ? 1 : 0
         glyphView.configure(
-            status: .none, canExpand: true, isExpanded: steps.isExpanded, hovered: isHovered, theme: theme,
+            status: .none, canExpand: true, isExpanded: isExpanded, hovered: isHovered, theme: theme,
             animated: animated)
         tapButton.setHoverTint(
             isHovered ? ToolRowHeader.hoverColor(theme) : nil, cornerRadius: ToolRowHeader.hugCornerRadius,
@@ -957,13 +1101,18 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         configureChevron(animated: true)
     }
 
-    func hoverRegionContains(_ point: CGPoint) -> Bool { steps == nil || tapButton.frame.contains(point) }
+    func hoverRegionContains(_ point: CGPoint) -> Bool {
+        // An open thought shows its chevron from anywhere on it.
+        (steps == nil && look != .folded) || tapButton.frame.contains(point)
+    }
 
     @objc private func togglePressed() { onToggle?() }
 
     func resetForTranscriptReuse() {
-        lastIsStreaming = false
         steps = nil
+        look = nil
+        isExpandable = false
+        textView.layer?.mask = nil
         isHovered = false
         onToggle = nil
         glyphView.reset()
@@ -988,13 +1137,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let ruleColor: NSColor
-            if lastIsStreaming {
-                ruleColor = theme.accent.withAlphaComponent(theme.isDark ? 0.55 : 0.45)
-            } else {
-                ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.24 : 0.2)
-            }
-            rule.layer?.backgroundColor = ruleColor.cgColor
+            well.layer?.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.055 : 0.05).cgColor
         }
     }
 }

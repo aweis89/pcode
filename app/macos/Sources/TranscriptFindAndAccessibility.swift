@@ -623,7 +623,12 @@ extension TranscriptDocumentView {
                 return (.button, "Steps", steps.isExpanded
                     ? "Collapse \(steps.label)" : "\(thinking.caption ?? ""), \(steps.label) (collapsed)", true)
             }
-            return (.group, "Thinking", ThinkingCardView.accessibilityTitle(for: thinking), false)
+            let title = ThinkingCardView.accessibilityTitle(for: thinking)
+            let look = thoughtLook(of: item)
+            guard thinking.caption == nil, look != .live,
+                  (mountedRow(forItemID: item.id) as? ThinkingCardView)?.isExpandable != false
+            else { return (.group, "Thinking", title, false) }
+            return (.group, "Thinking", "\(title) (\(look == .folded ? "collapsed" : "expanded"))", true)
         case .note(let text, let tone):
             switch tone {
             case .agentHeading: return (.staticText, "Sub-agents", text, false)

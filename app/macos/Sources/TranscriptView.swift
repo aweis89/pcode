@@ -275,6 +275,26 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
+    /// When `true` (default), a thought folds to a two-line preview once the model moves on.
+    var foldsThoughts: Bool = TranscriptPreferences.shared.foldThoughts {
+        didSet {
+            guard foldsThoughts != oldValue else { return }
+            folding.forgetToggledThoughts()
+            find.contentWillChange()
+            for (index, item) in items.enumerated() where item.kind == .thinking {
+                removeAttributedCache(for: item.id)
+                shrinkHolds.readerResized(item.id)
+                appliedStates.removeValue(forKey: item.id)
+                layoutEngine.markUnmeasured(at: index)
+            }
+            find.contentDidChange()
+            mountViews(in: pcodeClipViewportRect)
+        }
+    }
+    /// The thought at the end of the transcript, which stays open until something follows it:
+    /// the model may well go on thinking, and the reader finishes the last lines.
+    private var awakeThoughtID: String?
+
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
     private var animateShowThinkingChanges = true
@@ -1011,6 +1031,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         cancelThinkingLayout()
         deferredThinkingID = nil
         shrinkHolds.rowsReplaced()
+        awakeThoughtID = nil
         clearActiveFoldGhostLayers()
         // A wholesale replace projects everything itself.
         projectionPending = false
@@ -1547,6 +1568,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 return rawIdx
             }
             return insertRawItem(item, at: insertAt)
+        }
+        if existingRawIdx == nil, item.depth == 0 { restAwakeThought() }
+        if item.kind == .thinking, existingRawIdx.map({ $0 == rawItems.count - 1 }) ?? (insertAt == nil) {
+            awakeThoughtID = item.id
         }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { ToolGrouper.isActive($0) } ?? false
@@ -2985,6 +3010,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Bring every row above to its final height before text of `messageID` lands below.
     private func settleRowsAbove(messageID: String) {
         textArrived()
+        restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         closeWorkSection(beforeMessage: messageID)
@@ -3172,6 +3198,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         suppressStatusBadge: Bool = false
     ) {
         flushPendingProjection()
+        restAwakeThought()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
@@ -5426,6 +5453,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 typography: typography,
                 theme: theme,
                 selectedRange: localSel,
+                look: thoughtLook(of: item),
+                alwaysShowsChevron: foldsThoughts,
                 onToggle: { [weak self] in self?.toggleLine(id: item.id) })
 
         case (let view as NoteRowView, .note(let text, let tone)):
@@ -5506,7 +5535,53 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    /// Open or close a folded note, or the line titled steps are merged into.
+    // MARK: Thoughts
+
+    func thoughtLook(of item: TranscriptItem) -> ThinkingCardView.Look {
+        guard case .thinking(let thinking) = item.payload, thinking.caption == nil else { return .open }
+        if thinking.isStreaming || item.id == awakeThoughtID { return .live }
+        return foldsThoughts != folding.toggledThoughtIDs.contains(item.id) ? .folded : .open
+    }
+
+    private func toggleThought(id: String) {
+        guard let index = itemIndexByID[id] else { return }
+        let look = thoughtLook(of: items[index])
+        guard look != .live, (mountedViews[id] as? ThinkingCardView)?.isExpandable != false else { return }
+        if look == .folded { unpinFromBottom() }
+        folding.toggleThought(id)
+        shrinkHolds.readerResized(id)
+        relayThought(at: index)
+    }
+
+    /// Something is about to follow the last thought, so it takes the look it keeps. Before
+    /// that lands: folding later would pull it up the screen.
+    private func restAwakeThought() {
+        guard let id = awakeThoughtID else { return }
+        awakeThoughtID = nil
+        guard !isReloadingHistory, let index = itemIndexByID[id], !items[index].isStreamingThought else { return }
+        // Not while the reader has text in it selected, or scrolled back to read it.
+        if foldsThoughts, !folding.toggledThoughtIDs.contains(id),
+           foldContext.isInUse(items[index]) || (!following.followsBottom && isRevealRowInView(id)) {
+            folding.toggleThought(id)
+        }
+        relayThought(at: index)
+    }
+
+    /// Draw the thought at `index` in its current look.
+    private func relayThought(at index: Int) {
+        let id = items[index].id
+        find.contentWillChange()
+        removeAttributedCache(for: id)
+        appliedStates.removeValue(forKey: id)
+        if mountedViews[id] == nil { layoutEngine.markUnmeasured(at: index) }
+        find.contentDidChange()
+        mountViews(in: pcodeClipViewportRect)
+        guard let proxy = accessibilityRowProxies[id] else { return }
+        proxy.setAccessibilityLabel(accessibilityMetadata(for: items[index]).label)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    /// Open or close a folded note, a thought, or the line titled steps are merged into.
     private func toggleLine(id: String) {
         guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
         switch items[index].payload {
@@ -5515,7 +5590,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if !note.isExpanded { unpinFromBottom() }
             note.isExpanded ? folding.closeNote(id) : folding.openNote(id)
         case .thinking(let thinking):
-            guard let steps = thinking.steps else { return }
+            guard let steps = thinking.steps else {
+                toggleThought(id: id)
+                return
+            }
             shrinkHolds.readerResized(id)
             if !steps.isExpanded { unpinFromBottom() }
             steps.isExpanded ? folding.closeGroup(id) : folding.openGroup(id)
@@ -6136,6 +6214,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
            !eventIsExpanded(items[index]) {
             toggleEvent(id: items[index].id)
         }
+        // What was found may be past the preview's end.
+        if localRange != nil, thoughtLook(of: items[index]) == .folded { toggleThought(id: items[index].id) }
 
         let scrollToY: (CGFloat) -> Void = { targetY in
             let viewport = TranscriptViewport(scrollView)
@@ -6498,7 +6578,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             width: bounds.width,
             typography: typography,
             toggledEventIDs: folding.toggledEventIDs,
-            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID)
+            siblingInfoByTurnID: menus.treeSnapshot.siblingInfoByTurnID,
+            thoughtLook: thoughtLook)
     }
 
     func cachedProseAttributedString(
@@ -6631,8 +6712,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if let cached = attributedCache.value(for: id) {
             return cached
         }
+        let isFolded = itemIndexByID[id].map { thoughtLook(of: items[$0]) == .folded } ?? false
         let built = ThinkingCardView.attributedText(
             for: thinking,
+            isFolded: isFolded,
             typography: typography,
             theme: theme)
         attributedCache.store(built, for: id)
