@@ -221,7 +221,7 @@ private struct ChartDrawing: View {
         let length = spec.labels.reduce(0) { $0 + $1.count + 3 } * 7
         let row = max(size(isLarge ? 16 : 14), CGFloat(spec.series.count) * 6)
         // A mark needs time to run along the bottom. Short labels, such as dates, may skip a few.
-        if spec.marks.contains(where: { spec.labels.contains($0.at) }), spec.labels.allSatisfy({ $0.count <= 10 }) {
+        if spec.marks.contains(where: { spec.place(of: $0.at) != nil }), spec.labels.allSatisfy({ $0.count <= 10 }) {
             return false
         }
         return spec.shape == .bar && CGFloat(length) > bottomRoom
@@ -362,9 +362,7 @@ private struct ChartDrawing: View {
                   first < last, first...last ~= at else { return nil }
             return (at - first) / (last - first)
         }
-        return spec.labels.firstIndex(of: mark.at).map { index in
-            (Double(index) + (spec.shape == .bar ? 0 : 0.5)) / Double(spec.labels.count)
-        }
+        return spec.place(of: mark.at).map { ($0 + (spec.shape == .bar ? 0 : 0.5)) / Double(spec.labels.count) }
     }
 
     private var flags: [Flag] {
@@ -451,11 +449,17 @@ private struct ChartDrawing: View {
         .allowsHitTesting(false)
     }
 
-    /// Where a mark's line goes: through a line's point, and just before a bar.
+    /// Where a mark's line goes: through a line's point, just before a bar, or between two.
     private func x(of mark: ChartSpec.Mark, in proxy: ChartProxy) -> CGFloat? {
         if positions != nil { return ChartSpec.number(mark.at).flatMap { proxy.position(forX: $0) } }
-        guard spec.shape == .bar else { return proxy.position(forX: mark.at) }
-        return proxy.positionRange(forX: mark.at)?.lowerBound
+        func edge(_ index: Int) -> CGFloat? {
+            let label = spec.labels[index]
+            return spec.shape == .bar ? proxy.positionRange(forX: label)?.lowerBound : proxy.position(forX: label)
+        }
+        guard let place = spec.place(of: mark.at), let start = edge(Int(place)) else { return nil }
+        let share = place - place.rounded(.down)
+        guard share > 0, let end = edge(Int(place) + 1) else { return start }
+        return start + (end - start) * share
     }
 
     // MARK: Axes

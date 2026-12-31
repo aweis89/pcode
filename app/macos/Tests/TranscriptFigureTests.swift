@@ -151,6 +151,9 @@ import Testing
         #expect(layout(spec, width: 700) == .sideBySide)
         #expect(layout(spec, width: 400) == .stacked)
         #expect(layout(try #require(comparison("view: slider\n" + pages)), width: 700) == .slider)
+        // Phones are narrow, so two fit at the size one would have.
+        let phone = CGSize(width: 390, height: 844)
+        #expect(ComparisonView.layout(for: spec, sizes: [phone, phone], width: 630, chosen: nil) == .sideBySide)
         #expect(layout(try #require(comparison(pages + "\nOption C: /c.html")), width: 400, count: 3) == .slideshow)
     }
 

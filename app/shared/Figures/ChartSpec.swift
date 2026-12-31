@@ -11,7 +11,7 @@ struct ChartSpec: Equatable, Sendable {
         let values: [Double?]
     }
 
-    /// Something that happened at one of the labels, or at a number between them.
+    /// Something that happened at one of the labels, or at a number, time or date between them.
     struct Mark: Equatable, Sendable {
         let at: String
         let text: String
@@ -118,6 +118,50 @@ struct ChartSpec: Equatable, Sendable {
             }
         }
         return cells + [cell.trimmingCharacters(in: .whitespaces)]
+    }
+
+    /// Where `text` falls among the labels: 2 is the third, 2.5 halfway to the next. Nil when it is
+    /// none of them, unless they are times, dates or numbers in order and it lies between two.
+    func place(of text: String) -> Double? {
+        if let index = labels.firstIndex(of: text) { return Double(index) }
+        // Past midnight a clock starts again; nothing else does.
+        for (read, lap) in [(Self.minutes, 24.0 * 60), (Self.days, 0), (Self.number, 0)] {
+            guard let at = read(text) else { continue }
+            var values: [Double] = []
+            for label in labels {
+                guard var value = read(label) else { return nil }
+                if let last = values.last, value <= last { value += lap }
+                guard values.last.map({ $0 < value }) ?? true else { return nil }
+                values.append(value)
+            }
+            for at in [at, at + lap] where values.count > 1 && at > values[0] {
+                guard let next = values.firstIndex(where: { $0 >= at }) else { return nil }
+                return Double(next - 1) + (at - values[next - 1]) / (values[next] - values[next - 1])
+            }
+            return nil
+        }
+        return nil
+    }
+
+    /// `9:05` or `09:05:30`, since midnight.
+    private static func minutes(_ text: String) -> Double? {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map { $0.allSatisfy(\.isNumber) ? Double($0) : nil }
+        guard 2...3 ~= parts.count, let hours = parts[0], hours < 24, let minutes = parts[1], minutes < 60,
+              let seconds = parts.count == 3 ? parts[2] : 0, seconds < 60 else { return nil }
+        return hours * 60 + minutes + seconds / 60
+    }
+
+    /// `2026-03`, `2026-03-14` or `2026-03-14 10:50`.
+    private static func days(_ text: String) -> Double? {
+        let halves = text.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "T" })
+        guard let date = halves.first?.split(separator: "-", omittingEmptySubsequences: false).map({ Int($0) }),
+              2...3 ~= date.count, let year = date[0], year >= 1000, let month = date[1], 1...12 ~= month,
+              let day = date.count == 3 ? date[2] : 1, 1...31 ~= day,
+              let clock = halves.count == 2 ? minutes(String(halves[1])) : 0 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar.date(from: DateComponents(year: year, month: month, day: day))
+            .map { $0.timeIntervalSince1970 / 86400 + clock / 1440 }
     }
 
     static func number(_ text: String) -> Double? {

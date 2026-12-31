@@ -162,7 +162,7 @@ They play without sound. **Open large view** is with the buttons over the pictur
 
 ### Charts
 
-Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
+Numbers with a shape, such as timings before and after a change, can come as a bar or line chart in your theme's colors. Events that explain the numbers, such as a deploy, can be marked on it with a dashed line and a name, also between two of its times or dates. Point at it for exact values, or double-click for a larger one. Right-click to copy the chart, copy its data as CSV, or add it to your message.
 
 Click a column heading in a table to sort by it: smallest first, then largest first, then back to how the agent wrote it. Numbers sort as numbers, with their currency, percent signs and units (`800 KB` comes before `1.5 MB`), and empty cells stay at the end. Sorting only changes what you see: copying the answer or the table copies the written order, while copying selected text copies the rows as they are on screen.
 
