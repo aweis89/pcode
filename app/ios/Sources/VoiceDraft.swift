@@ -1,7 +1,24 @@
 import AVFoundation
 import SwiftUI
 
-/// The preview is separate from the draft. Only a successful finish edits or sends it.
+/// Multiple editors can overlap (e.g. a sheet over a session). Only the last one
+/// to finish should let the display sleep again.
+@MainActor
+final class KeepAwake {
+    private static var count = 0
+
+    init() {
+        Self.count += 1
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    isolated deinit {
+        Self.count -= 1
+        if Self.count == 0 { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+}
+
+/// The preview stays separate until finish or interruption. Cancel discards it.
 @MainActor @Observable
 final class VoiceDraft {
     enum Phase { case idle, preparing, listening, finishing }
@@ -14,6 +31,8 @@ final class VoiceDraft {
 
     private var engine: SpeechTranscribing?
     private var generation = 0
+    private var awake: KeepAwake?
+    private var interruptedDraft: Binding<String>?
 
     func preview(_ draft: String) -> String {
         let words = heard.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -21,7 +40,7 @@ final class VoiceDraft {
         return draft + (draft.last?.isWhitespace == false ? " " : "") + words
     }
 
-    func start() {
+    func start(draft: Binding<String>) {
         guard !active else { return }
         guard SpeechEngine.isAvailable else {
             problem = "On-device dictation isn't available on this device."
@@ -38,15 +57,17 @@ final class VoiceDraft {
                 problem = "Allow microphone access for Pcode in Settings to dictate."
                 return
             }
-            await record { SpeechEngine(events: $0) }
+            await record(draft: draft) { SpeechEngine(events: $0) }
         }
     }
 
-    func record(make: (SpeechEvents) -> SpeechTranscribing) async {
+    func record(draft: Binding<String>? = nil, make: (SpeechEvents) -> SpeechTranscribing) async {
         let id = generation
+        interruptedDraft = draft
         let events = SpeechEvents(
             listening: { [weak self] open in
                 guard let self, self.generation == id, self.phase != .finishing else { return }
+                if open, self.awake == nil { self.awake = KeepAwake() }
                 self.phase = open ? .listening : .preparing
             }, text: { [weak self] final, tail in
                 guard let self, self.generation == id else { return }
@@ -73,14 +94,19 @@ final class VoiceDraft {
 
     func interrupt() {
         guard active else { return }
+        if let draft = interruptedDraft, !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft.wrappedValue = preview(draft.wrappedValue)
+        }
         cancel()
-        problem = "Dictation interrupted. Your original message is unchanged."
+        problem = "Dictation interrupted. Check the message before sending."
     }
 
     func cancel() {
         generation += 1
         if let engine { Task { await engine.cancel() } }
         engine = nil
+        interruptedDraft = nil
+        awake = nil
         phase = .idle
         heard = ""
         levels = []

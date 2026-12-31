@@ -60,7 +60,7 @@ struct DictationControls: View {
                 // A scroll or system gesture can take the touch without delivering onEnded.
                 if !pressing, pressedAt != nil {
                     pressedAt = nil
-                    voice.cancel()
+                    voice.interrupt()
                 }
             }
             .accessibilityElement(children: .ignore)
@@ -71,7 +71,7 @@ struct DictationControls: View {
         .buttonStyle(.borderless)
         .onDisappear { voice.cancel() }
         .onChange(of: scene) { _, phase in
-            if phase == .background { voice.cancel() }
+            if phase == .background { voice.interrupt() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -81,7 +81,7 @@ struct DictationControls: View {
     }
 
     private func toggle() {
-        if !voice.active { voice.start() }
+        if !voice.active { voice.start(draft: $draft) }
         else if voice.listening {
             Task { await voice.finish(cleanup: cleanup) { _ in draft = voice.preview(draft) } }
         }
