@@ -134,8 +134,8 @@ struct WorkerIdentity: Equatable, Sendable {
 struct WorkerPrompt: Equatable {
     let source: String
     let text: String
-    /// Nested questions and delayed reports update a delegate far above the
-    /// current reply. Anchor each one where it arrived in the conversation.
+    /// Nested questions update a delegate far above the
+    /// current reply. Anchor each where it arrived in the conversation.
     var afterItemID: String?
     /// Worker numbers can be reused after a host restart. Remember the delegation at send time.
     var delegateCallID: String?

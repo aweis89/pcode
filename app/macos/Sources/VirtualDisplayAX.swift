@@ -253,6 +253,11 @@ final class AXElement: GUIAXNode {
     }
     func makeMain() { AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) }
 
+    var isFullScreen: Bool { bool("AXFullScreen") ?? false }
+    func leaveFullScreen() { AXUIElementSetAttributeValue(element, "AXFullScreen" as CFString, kCFBooleanFalse) }
+    var isMinimized: Bool { bool(kAXMinimizedAttribute) ?? false }
+    func restore() { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+
     var identifier: String { string(kAXIdentifierAttribute) }
     var placeholder: String { string(kAXPlaceholderValueAttribute) }
 
@@ -507,8 +512,9 @@ enum GUIWindowMover {
         return moved
     }
 
-    /// Bring every one of `windows` that touches `display` onto the main display.
-    static func rescue(_ windows: [AXElement], from display: CGRect?) {
+    /// Bring every one of `windows` that touches `display` back: to its place in `homes`, or
+    /// else onto the main display.
+    static func rescue(_ windows: [AXElement], from display: CGRect?, homes: [CGWindowID: CGRect] = [:]) {
         guard let main = NSScreen.screens.first else { return }
         // Cocoa's main-screen visible frame, flipped into global display space.
         let height = main.frame.height
@@ -518,7 +524,8 @@ enum GUIWindowMover {
             let frame = window.frame
             guard !frame.isNull else { continue }
             if let display, !VirtualDisplayGeometry.overlaps(frame, display) { continue }
-            window.setFrame(VirtualDisplayGeometry.placement(for: frame, on: target, index: index))
+            let home = window.windowID.flatMap { homes[$0] }
+            window.setFrame(home ?? VirtualDisplayGeometry.placement(for: frame, on: target, index: index))
         }
     }
 }

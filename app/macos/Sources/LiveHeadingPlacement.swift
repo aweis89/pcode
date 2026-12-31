@@ -24,13 +24,8 @@ extension TranscriptDocumentView {
         updateFooterLayout()
     }
 
-    var showsLiveHeading: Bool { isTurnLive && !textFlow.isFlowing && !agentsCarryTurn }
+    var showsLiveHeading: Bool { isTurnLive && !textFlow.isFlowing }
 
-    func setAgentsCarryTurn(_ carry: Bool) {
-        guard agentsCarryTurn != carry else { return }
-        agentsCarryTurn = carry
-        refreshLiveHeading()
-    }
 
     func textArrived() {
         if isTurnLive, !isReloadingHistory { textFlow.arrived() }

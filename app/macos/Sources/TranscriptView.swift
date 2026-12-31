@@ -570,8 +570,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
-                // The SwiftUI footer and agents section handle their own controls.
-                if current === resultFooterView || current === agentsTailView { return hit }
+                // The SwiftUI footer handles its own controls.
+                if current === resultFooterView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -3693,7 +3693,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     // MARK: - Live turn and result footers
 
     /// Space the layout keeps below the last row when there is no footer.
-    static let baseBottomPadding: CGFloat = 16
+    private static let baseBottomPadding: CGFloat = 16
     static let baseTopPadding: CGFloat = 16
 
     /// Marks where the latest answer starts when the turn's work is left open above it
@@ -3786,20 +3786,20 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if !isTurnLive { updateFooterLayout() }
     }
 
-    func updateFooterLayout(mayGlide: Bool = false) {
+    func updateFooterLayout() {
         let height = footerHeight
         layoutEngine.setBottomPadding(
-            Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0) + agentsTailRoom)
+            Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: following.followsBottom, allowSmoothGlide: mayGlide)
+            pinIfNeeded: following.followsBottom, allowSmoothGlide: false)
         holdAtResultTopIfNeeded()
         positionResultFooter()
     }
 
     /// Where the result's top edge sits in the document.
     private var resultFooterTopY: CGFloat {
-        layoutEngine.totalHeight - Self.baseBottomPadding - agentsTailRoom - resultFooterHeight
+        layoutEngine.totalHeight - Self.baseBottomPadding - resultFooterHeight
     }
 
     /// A reader following the bottom when the result lands stops with the result's top near
@@ -3818,25 +3818,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func positionResultFooter() {
         positionAnswerRule()
-        positionAgentsTail()
         guard let footer = resultFooterView else { return }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
         // One point tall while empty, so SwiftUI still lays it out and reports a height.
         let frame = CGRect(
             x: column.originX,
-            y: layoutEngine.totalHeight - Self.baseBottomPadding - agentsTailRoom - footerHeight,
+            y: layoutEngine.totalHeight - Self.baseBottomPadding - footerHeight,
             width: column.proseWidth,
             height: max(footerHeight, 1))
         if footer.frame != frame { footer.frame = frame }
     }
-
-    // MARK: The agents section
-
-    /// Where the running sub-agents are laid out (`AgentsTail`).
-    var agentsTailSlot = AgentsTailSlot()
-    /// The section moved, came or went.
-    var onAgentsTailPlaced: (() -> Void)?
 
     // MARK: The live heading
 
@@ -3870,8 +3862,6 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// The thought over the heading whose last lines wait for the scroll.
     weak var concealedThought: ThinkingCardView?
 
-    /// While the lead only waits for its sub-agents, their section has the spinner.
-    var agentsCarryTurn = false
 
     private func positionFooterAndHeading() {
         positionResultFooter()

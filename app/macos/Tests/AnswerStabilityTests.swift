@@ -373,65 +373,41 @@ extension TranscriptTests {
             modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
-    @Test @MainActor func subAgentRowsAndReportsOpenBelowInsteadOfExpanding() throws {
+    @Test @MainActor func subAgentRowsOpenBelowInsteadOfExpanding() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
         let result = "---\nworker_id: w4\n---\n\n## Summary\n\nUse **one** gradient."
         var opened: [String] = []
         var known = true
         doc.onToggleAgentCard = { opened.append($0); return known }
-        doc.onOpenEvent = { source, target, _ in opened.append(source + ":" + target) }
         doc.groupTools = true
         let call = PeekToolCall(
             id: 1, name: "delegate_task", detail: "worker · Advise on SVG → Completed", failed: false,
             elapsedSeconds: 5, command: "", output: result,
             workerPrompt: WorkerPrompt.report(name: "delegate_task", result: result))
-        var late = call
-        late.workerPrompt?.afterItemID = "note"
         let answer = Self.prose("answer", "Done")
-        // Back before anything else was said, the report shows on its row.
+        // The report shows on its row.
         doc.setItems([TranscriptItem(id: "call-a", payload: .tool(call, isExpanded: false)), answer], pinToBottom: true)
         #expect(doc.items.map(\.id) == ["call-a", "answer"])
         #expect((doc.mountedRow(forItemID: "call-a") as? ToolCardView)?.textView.textContentStorage.attributedString?.string
             == "Advise on SVG  Use one gradient.")
         #expect(doc.menu(for: try Self.rightClick(on: try #require(doc.mountedRow(forItemID: "call-a"))))?
             .item(withTitle: "Copy Message")?.representedObject as? String == "\n## Summary\n\nUse **one** gradient.".trimmingCharacters(in: .newlines))
-        // A thought is not something said; an anchor that is gone keeps the report's own line.
-        let thought = TranscriptItem(id: "note", payload: .thinking(ThinkingPayload(text: "Hm")))
-        let delegation = TranscriptItem(id: "call-a", payload: .tool(late, isExpanded: false))
-        #expect(TranscriptItem.projectWorkerPrompts(in: [delegation, thought]).map(\.id) == ["call-a", "note"])
-        #expect(TranscriptItem.projectWorkerPrompts(in: [delegation, answer]).map(\.id)
-            == ["call-a", "worker-report-call-a", "answer"])
-        // One that came back later also has a line where it arrived.
-        doc.setItems([
-            TranscriptItem(id: "call-a", payload: .tool(late, isExpanded: false)), Self.prose("note", "Meanwhile"), answer,
-        ], pinToBottom: true)
         let row = try #require(doc.mountedRow(forItemID: "call-a") as? ToolCardView)
-        let report = try #require(doc.mountedRow(forItemID: "worker-report-call-a") as? PromptRowView)
         let height = doc.layoutEngine.totalHeight
         #expect(row.peekAnchorRect == nil && row.inspectButton.isHidden && !row.headerTapButton.isHidden)
         row.setHovered(true)
         #expect(!row.glyphView.showsChevron)
 
-        // Both of its lines are the button.
         for y in [12, row.frame.height - 12] {
             let point = row.convert(CGPoint(x: ToolRowHeader.textX + 20, y: y), to: doc.superview)
             #expect(doc.hitTest(point) === row.headerTapButton)
         }
         row.headerTapButton.performClick(nil)
-        report.eventDisclosure.performClick(nil)
-        doc.toggleExpansionForAccessibility(id: "worker-report-call-a")
-        #expect(opened == ["a", "worker:a", "worker:a"])
+        #expect(opened == ["a"])
         #expect(doc.layoutEngine.totalHeight == height && !doc.isItemExpanded(id: "call-a"))
-        #expect(doc.threadMessageID(for: doc.items[2]) == "report:a")
-        #expect(report.threadLabel.stringValue == "Report: Advise on SVG · Use one gradient.")
 
-        // The icon is part of the button, and rows say what a press does.
-        report.layoutSubtreeIfNeeded()
-        let icon = report.convert(CGPoint(x: ToolRowHeader.glyphX + 6, y: 12), to: doc)
-        #expect(doc.hitTest(doc.convert(icon, to: doc.superview)) === report.eventDisclosure)
         #expect(doc.accessibilityMetadata(for: doc.items[0]).label.contains("card closed"))
-        #expect(report.frame.minX == row.frame.minX && report.frame.height == ToolRowHeader.height)
 
         // A worker the split knows nothing about still shows what the row has.
         known = false

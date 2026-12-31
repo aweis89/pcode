@@ -836,13 +836,6 @@ struct HostClientState: Equatable {
         return tips.isEmpty || !promptState.isEmpty ? .empty : .tips(tips)
     }
 
-    /// The lead does nothing itself until its sub-agents are done. `activityPhase` can't tell:
-    /// it names the agents while the lead thinks, too.
-    var isWaitingOnAgents: Bool {
-        phase == "Delegating"
-            || phase.hasPrefix("Waiting for ") && (phase.hasSuffix(" sub-agent") || phase.hasSuffix(" sub-agents"))
-    }
-
     /// Only replace generic model phases. A command prompt, retry, failure or more
     /// specific tool phase should still explain what the parent is doing.
     func activityPhase(activeAgents: Int, needsApproval: Bool) -> String {
@@ -852,7 +845,9 @@ struct HostClientState: Equatable {
             return "Waiting for approval"
         }
         guard activeAgents > 0 else { return base }
-        guard isWaitingOnAgents || ["Waiting for model", "Thinking", "Working"].contains(base)
+        let waitingOnAgents = base.hasPrefix("Waiting for ")
+            && (base.hasSuffix(" sub-agent") || base.hasSuffix(" sub-agents"))
+        guard waitingOnAgents || ["Waiting for model", "Thinking", "Working", "Delegating"].contains(base)
         else { return base }
         return "Working with \(activeAgents) agent\(activeAgents == 1 ? "" : "s")"
     }

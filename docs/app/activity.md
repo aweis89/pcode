@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-Activity keeps the history of delegations. For live work, select a worker at the end of the transcript, or click **All agents** there to open the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
+Activity keeps the history of delegations. For live work, select a worker above the editor, or click **All agents** there to open the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
 
 For the session's full history, click **Activity** in the title bar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 

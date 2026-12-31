@@ -22,8 +22,8 @@ struct GUISandboxSweep {
         var asked: Set<pid_t> = []
         /// Device Hub's window is closed or shows something else.
         var lostDeviceHub = false
-        /// How many windows the apps have open.
-        var windows = 0
+        /// How many windows each app has open.
+        var windows: [pid_t: Int] = [:]
         /// The ones that weren't on the display.
         var moved: [AXElement] = []
     }
@@ -48,14 +48,16 @@ struct GUISandboxSweep {
                 continue
             }
             if unasked.contains(pid), app.askForTree() { report.asked.insert(pid) }
+            let own: [AXElement]
             if let deviceHub, deviceHub.pid == pid {
                 report.lostDeviceHub = deviceHub.isLost
-                if let window = deviceHub.window { windows.append(window) }
+                own = [deviceHub.window].compactMap { $0 }
             } else {
-                windows += app.windows
+                own = app.windows
             }
+            report.windows[pid] = own.count
+            windows += own
         }
-        report.windows = windows.count
         if let display { report.moved = GUIWindowMover.gather(windows, onto: display, taken: taken) }
         return report
     }

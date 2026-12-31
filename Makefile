@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report visuals-report harness-src app app-build app-test ios-run ios-device ios-test browser-check app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report compaction-report shell-report visual-prompts harness-src app app-build app-test ios-run ios-device ios-test browser-check app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -72,8 +72,8 @@ cache-report: ## Report prompt-cache behavior from saved sessions (SESSION=lates
 compaction-report: ## Report compactions in saved sessions, or check quality (ARGS='--check MODEL')
 	uv run python scripts/compaction_report.py $(ARGS)
 
-visuals-report: ## Count the charts, diagrams and pages in saved answers, by model (ARGS='--days 7')
-	uv run python scripts/visuals_report.py $(ARGS)
+visual-prompts: ## Ask models a fixed set of prompts and check their visuals; uses your quota (ARGS='--only cron')
+	uv run python scripts/visual_prompts.py $(ARGS)
 
 shell-report: ## Report how the model used the shell tool in saved sessions (SESSION=latest|all|<id>)
 	uv run python scripts/shell_report.py $(or $(SESSION),latest) $(ARGS)

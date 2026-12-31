@@ -289,8 +289,6 @@ extension TranscriptDocumentView {
         if let footer = resultFooterView, footer.isHidden != hidesResult {
             footer.isHidden = hidesResult
             updateFooterLayout()
-        } else if let agentsTailView, agentsTailView.isHidden != (agentsTailRoom == 0) {
-            updateFooterLayout()
         }
         fitEditFoldRoom()
     }

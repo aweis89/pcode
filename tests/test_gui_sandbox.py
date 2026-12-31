@@ -171,6 +171,8 @@ def test_replies_are_worded_from_the_app():
     )
     assert tree.startswith('@g1 AXButton "Save"') and "truncated" in tree
     assert run(Recorder({"ok": True}), "gui_click", ref="@g1") == "Clicked."
+    open_copy = {"ok": True, "pid": 9, "already_open": True, "message": "Slack was open."}
+    assert run(Recorder(open_copy), "gui_launch", "com.example.chat") == "Slack was open."
     assert run(Recorder({"ok": True, "closed": [3, 4]}), "gui_close") == "Closed: 3, 4."
 
 
@@ -217,7 +219,9 @@ def test_failed_reply_comes_back_as_an_error_string():
         ({"code": "paused"}, "wait for them"),
         ({"code": "secure_field"}, "password fields"),
         ({"code": "no_app"}, "`gui_launch` first"),
-        ({"code": "declined"}, "don't retry"),
+        ({"code": "declined"}, "Don't retry"),
+        ({"code": "denied"}, "Settings > Agents > GUI Sandbox"),
+        ({"code": "in_use"}, "try again later"),
         ({"code": "unanswered"}, "answer the GUI Sandbox prompt"),
         ({"code": "locked"}, "ask the user to unlock"),
     ],

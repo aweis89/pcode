@@ -2222,8 +2222,7 @@ final class TranscriptEventReducer {
             }
             let resolvedOutput = result ?? existing?.output ?? ""
             var workerPrompt = existing?.workerPrompt
-            if workerPrompt == nil, var report = WorkerPrompt.report(name: name, result: resolvedOutput) {
-                if existing != nil { report.afterItemID = doc.rawItems.last?.id }
+            if workerPrompt == nil, let report = WorkerPrompt.report(name: name, result: resolvedOutput) {
                 workerPrompt = report
             }
             let resolvedToolKind = toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind

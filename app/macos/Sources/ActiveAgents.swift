@@ -25,7 +25,7 @@ struct ActiveAgents: Equatable {
         let isMain: Bool
         let title: String
         /// What it is doing now, or how it ended.
-        let operation: String
+        var operation: String
         let state: State
         /// Start of a clock that is still running.
         var startedAt: Date? = nil

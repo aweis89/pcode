@@ -1,7 +1,7 @@
-"""The GUI Sandbox's agent tools: dev apps on Pcode.app's virtual display, driven over RPC.
+"""The GUI Sandbox's agent tools: apps on Pcode.app's virtual display, driven over RPC.
 
 Every tool sends one `gui_action` to the attached Pcode.app, which owns the
-display, the per-session allowlist and the user's approval. The protocol
+display, the per-session allowlist and the user's approval of each app. The protocol
 (actions, params, replies, error codes) is `dev/gui-sandbox.md`.
 """
 
@@ -20,13 +20,12 @@ from pcode.models import runs_own_loop
 from pcode.steering import WaitEnded, steering_mark, wait_unless_steered
 
 DESCRIPTION = (
-    "Launch and drive macOS dev apps on a private virtual display "
-    "(screenshots, clicks, typing, video)."
+    "Open and drive macOS apps on a private virtual display (screenshots, clicks, typing, video)."
 )
 
 INSTRUCTIONS = """\
-The GUI Sandbox runs macOS apps you launch on a private virtual display owned by \
-Pcode.app, so you can test them without touching the user's screen. Start an app \
+The GUI Sandbox runs macOS apps you open on a private virtual display owned by \
+Pcode.app, so you can use them without touching the user's screen. Open an app \
 with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
 element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press`, `gui_paste` or \
 `gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
@@ -41,8 +40,11 @@ For an animation or transition, record with `smooth`, the same steps before and 
 the change, and show the two in a `compare` block, each with what to notice. Every \
 capture says where it is saved: look at it before you put it in your final answer. \
 Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
-apps you launched in this session can be targeted; never try to reach other apps. \
-Close your apps with `gui_close` when you are done."""
+apps you opened in this session can be targeted, and Pcode asks the user about each; never \
+try to reach other apps. An app the user already has open may allow no second copy: \
+`gui_launch` then gives you theirs and says so. It holds their real accounts and unfinished \
+work, so change nothing they didn't ask for. Close your apps with `gui_close` when you are \
+done; theirs goes back to their screen and stays open."""
 
 GUI_SANDBOX_NEEDS_APP = "The GUI Sandbox requires an attached Pcode.app window."
 
@@ -154,7 +156,12 @@ def format_gui_error(result: dict[str, Any]) -> str:
             "disabled": (
                 "The user can allow it in Pcode.app under Settings > Agents > GUI Sandbox."
             ),
-            "declined": "The user declined the GUI Sandbox for this session; don't retry.",
+            "declined": "Don't retry, and don't reach the app another way.",
+            "denied": (
+                "Don't reach it another way. The user can change it in Pcode.app under "
+                "Settings > Agents > GUI Sandbox."
+            ),
+            "in_use": "Carry on without it, or try again later.",
             "not_allowed": "Only apps launched with `gui_launch` in this session can be targeted.",
             "stale_ref": "Call `gui_tree` again for fresh refs.",
             "paused": "The user paused you or took over the app; stop and wait for them.",
@@ -263,7 +270,9 @@ def gui_sandbox_capability(pcode: Any):
     async def gui_launch(
         ctx: RunContext, app_path_or_bundle: str, args: list[str] | None = None
     ) -> str:
-        """Launch an app on the GUI Sandbox's virtual display (always a new instance).
+        """Open an app on the GUI Sandbox's virtual display.
+
+        Starts a new copy. If the app is open and allows only one, you get the open one.
 
         Args:
             app_path_or_bundle: An `.app` path, an executable path, a bundle id, or
@@ -279,6 +288,8 @@ def gui_sandbox_capability(pcode: Any):
             return result
         name = sanitize_agent_text(str(result.get("name") or app_path_or_bundle))
         message = sanitize_agent_text(str(result.get("message") or ""))
+        if result.get("already_open"):
+            return message
         line = (
             f"Launched {name} (pid {result.get('pid', '?')}, {result.get('windows', 0)} windows)."
         )
@@ -432,7 +443,10 @@ def gui_sandbox_capability(pcode: Any):
         return await _message(ctx, "scroll", "Scrolled.", x=x, y=y, dx=dx, dy=dy)
 
     async def gui_close(ctx: RunContext, pid: int | None = None) -> str:
-        """Quit an app you launched, or all of this session's apps when pid is omitted."""
+        """Close an app, or all of this session's apps when pid is omitted.
+
+        One the user already had open is given back instead of quit.
+        """
         result = await _call(ctx, "close", pid=pid)
         if isinstance(result, str):
             return result

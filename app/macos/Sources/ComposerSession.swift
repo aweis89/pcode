@@ -18,27 +18,6 @@ enum SandboxGrantScope: String, CaseIterable, Identifiable {
     }
 }
 
-/// MCP distinguishes an explicit decline from dismissal. Ordinary approvals deny both.
-struct PendingApproval: Identifiable {
-    enum Choice: String { case accept, decline, cancel }
-
-    var mcpServer: String? = nil
-    var mcpToken: String? = nil
-    let id = UUID()
-    let title: String
-    /// Prose: why the agent is asking.
-    let message: String
-    /// A short secondary note under everything else.
-    let detail: String
-    let allowLabel: String
-    let denyLabel: String
-    /// Text to show verbatim in monospace (the command that runs on Allow), or empty.
-    var code: String = ""
-    /// A `SettingsSearch` entry id; adds a "Change in Settings…" link that opens it.
-    var settingsEntry: String? = nil
-    let resolve: (Choice) -> Void
-}
-
 /// One native-composer pane's connection to its session host, and everything the composer
 /// shows of it.
 ///

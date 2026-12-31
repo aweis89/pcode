@@ -244,10 +244,15 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   place in the same screen, with whatever was typed. The first message is this device's own bubble
   until the prompt's row comes: the Mac's copy of it, queued and then briefly in neither place, would
   make it blink. One that fails stays in the list, to edit or try again.
-- **Only the screen that opened a session last can close it** (`Gateway.close(_:on:)`). SwiftUI can
-  make the conversation's screen twice while a sheet closes over it. The first one's `onDisappear`
-  then came after the second's `onAppear`, and left it on "Loading conversation" for good. In
-  `mobile.log` that is a `Started a session` with no `Sent session` after it.
+- **The list's selection says which conversation is open** (`Gateway.show`), never its screen's
+  `onAppear` and `onDisappear`. SwiftUI can call those in any order while a sheet closes over the
+  screen. That closed a new session's conversation while it was on screen, which left it on
+  "Loading conversation" for good: in `mobile.log`, a `Started a session` with no `Sent session`
+  after it. For the same reason the screen resets nothing when it is said to disappear.
+- **What is at hand shows first, and the Mac's copy takes its place** (`Gateway.atHand`): a new
+  session's message, or the conversation as it was when last left. The last 20 are kept, in memory
+  only. One with a later answer since (`Session.mark`) is waited for instead, as it would open at
+  the old answer and then jump. "Updating" shows only once the Mac takes over a second.
 - **Forking copies lock-free and works even while a turn is running** (`fork` message,
   advertised as `"fork": true` in `hello`). Finished answers carry their `turn` ID
   (`run_id`) so each response's `⋯` menu can fork right after that turn (`--fork-turn`);

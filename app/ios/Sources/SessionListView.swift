@@ -224,7 +224,11 @@ struct SessionListView: View {
             if overlays { makeWay() } else if madeWay { visibility = .all }
             if !overlays { madeWay = false }
         }
-        .onChange(of: selection) { opened() }
+        // Not at first, with none: another window can have one open.
+        .onChange(of: selection) {
+            gateway.show(selection)
+            opened()
+        }
         .onChange(of: openReadSession, initial: true) { _, id in
             guard let id else { return }
             lastRead = id

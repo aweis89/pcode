@@ -117,6 +117,8 @@ final class InspectorAgentsStore: ObservableObject {
     /// The main turn the session is on (1-based, 0 before the first). `agents` holds every
     /// turn's workers; this tells the current turn's apart (`ActiveAgents`).
     private(set) var currentTurnIndex: Int = 0
+    /// The latest turn something other than finished background work started (`AgentsPanelState`).
+    private(set) var readerTurnIndex = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
 
@@ -447,7 +449,7 @@ final class InspectorAgentsStore: ObservableObject {
 
     private func applyInternal(_ event: HostEvent, now: Date, replayingHistory: Bool) {
         switch event {
-        case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
             guard !isSide else { return }
             // Still open from a turn with no recorded end (its host died): settle it now, or
             // this turn's end would settle it as its own.
@@ -460,12 +462,14 @@ final class InspectorAgentsStore: ObservableObject {
             }
             if !replayingHistory, rebuildBatchDepth == 0, activeCount == 0 { overview.dismiss() }
             currentTurnIndex += 1
+            if !["job", "handback"].contains(PromptOrigin(source).kind) { readerTurnIndex = currentTurnIndex }
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
 
         case .user(let text, _):
             if currentTurnIndex == 0 {
                 currentTurnIndex = 1
+                readerTurnIndex = 1
             }
             if currentTurnTitle == nil || currentTurnTitle?.isEmpty == true {
                 currentTurnTitle = Self.firstLineSnippet(text)
@@ -785,6 +789,7 @@ final class InspectorAgentsStore: ObservableObject {
         syntheticAgentCounter = 0
         sequence = 0
         currentTurnIndex = 0
+        readerTurnIndex = 0
         currentTurnID = nil
         currentTurnTitle = nil
         streamLogs.removeAll()

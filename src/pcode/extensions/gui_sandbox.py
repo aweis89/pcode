@@ -1,9 +1,10 @@
-"""GUI Sandbox tools: launch and drive dev apps on Pcode.app's virtual display.
+"""GUI Sandbox tools: open and drive apps on Pcode.app's virtual display.
 
 macOS only, and only for the main conversation. The tools are deferred, so
-they cost nothing until loaded; Pcode.app asks the user before each session's
-first use, unless Settings > Agents > GUI Sandbox allows it outright or is off. It
-quits a session's apps when the session closes, so there is no close hook.
+they cost nothing until loaded; Pcode.app asks the user before a session
+first uses an app, unless Settings > Agents > GUI Sandbox has decided. It quits what a
+session launched when the session closes, and gives back what was already open, so there
+is no close hook.
 Antigravity and Grok Build get the tools through pcode's MCP bridge.
 """
 

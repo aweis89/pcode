@@ -591,7 +591,7 @@ final class ComparisonView: NSView, FigureContent {
         }
         // Designs to choose from, whose parts don't line up under a divider.
         if spec.hasPages {
-            return whole.width * beside >= leastPaneWidth ? .sideBySide : spec.isPair ? .stacked : .slideshow
+            return isNearlyAsBig || whole.width * beside >= leastPaneWidth ? .sideBySide : spec.isPair ? .stacked : .slideshow
         }
         if spec.isPair {
             return isNearlyAsBig ? .sideBySide : fallback
@@ -842,7 +842,10 @@ final class ComparisonView: NSView, FigureContent {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            ComparisonCanvas.load(allCanvases, maxPixels: 2400)
+            ComparisonCanvas.load(allCanvases, maxPixels: 2400) { [weak self] pictures in
+                // The strip only finds a page's picture once there is one.
+                if self?.spec.hasPages == true { self?.filmstrip.setPictures(pictures) }
+            }
         }
     }
 

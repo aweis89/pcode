@@ -2,11 +2,11 @@ import AppKit
 import ApplicationServices
 import Combine
 
-/// The GUI Sandbox: agents launch dev apps onto Pcode's virtual display and drive them
+/// The GUI Sandbox: agents open apps on Pcode's virtual display and drive them
 /// there, without touching the user's screens. Protocol: `dev/gui-sandbox.md`.
 ///
-/// By default each session asks once in its composer before its first launch; Settings >
-/// Agents can allow it without asking, or turn it off (`Access`). Every action is scoped
+/// By default a session asks in its composer before it first uses an app; Settings > Agents
+/// can decide for every app (`Access`) or for one (`appRules`). Every action is scoped
 /// to the asking session's own apps (`GUISandboxSession`); the virtual display exists
 /// only while some session has apps on it.
 @MainActor
@@ -21,7 +21,7 @@ final class GUISandbox: ObservableObject {
 
         var label: String {
             switch self {
-            case .ask: "Ask Each Session"
+            case .ask: "Ask for Each App"
             case .allow: "Allow Without Asking"
             case .off: "Off"
             }
@@ -36,11 +36,19 @@ final class GUISandbox: ObservableObject {
     @Published var access: Access {
         didSet {
             defaults.set(access.rawValue, forKey: Self.accessKey)
-            switch access {
-            case .ask: break
-            case .allow: settlePrompts(true)
-            case .off: turnOff()
-            }
+            settlePrompts()
+            if access == .off { turnOff() }
+        }
+    }
+
+    static let appRulesKey = "guiSandbox.apps"
+    /// What the user decided for single apps, whatever `access` says for the rest.
+    @Published var appRules: [GUISandboxAppRule] {
+        didSet {
+            guard appRules != oldValue else { return }
+            defaults.set(try? JSONEncoder().encode(appRules), forKey: Self.appRulesKey)
+            settlePrompts()
+            applyDenied()
         }
     }
 
@@ -60,12 +68,14 @@ final class GUISandbox: ObservableObject {
     private let defaults: UserDefaults
     private var sweep: Timer?
     private var terminateObserver: NSObjectProtocol?
+    private var activateObserver: NSObjectProtocol?
 
     init(display: VirtualDisplay = .shared, defaults: UserDefaults = .standard) {
         self.display = display
         self.defaults = defaults
         access = Self.savedAccess(defaults)
         allowSimulator = defaults.bool(forKey: Self.simulatorKey)
+        appRules = Self.savedAppRules(defaults)
         display.addRescuer("gui-sandbox") { [weak self] _ in
             MainActor.assumeIsolated { self?.rescueAll() }
         }
@@ -75,6 +85,13 @@ final class GUISandbox: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closeAll() }
         }
+        activateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let pid = app?.processIdentifier else { return }
+            MainActor.assumeIsolated { self?.activated(pid) }
+        }
     }
 
     /// Only an explicit "off" from the old toggle carries over: having it on still meant asking.
@@ -83,9 +100,27 @@ final class GUISandbox: ObservableObject {
         return defaults.object(forKey: legacyEnabledKey) as? Bool == false ? .off : .ask
     }
 
-    /// The setting changed under prompts still showing: answer them and take them down.
-    private func settlePrompts(_ answer: Bool?) {
-        for session in sessions.values where session.activation == .asking { session.settlePrompt?(answer) }
+    private var denied: Set<String> { Set(appRules.filter { $0.choice == .deny }.map(\.id)) }
+
+    /// Apps were denied, or no longer are: sessions that have a denied one lose it.
+    private func applyDenied() {
+        for session in sessions.values {
+            // One started through another program (`npm start`) isn't among `apps`.
+            let lost = session.runningPIDs().filter { pid in
+                NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map { denied.contains(GUISandboxApp.key($0)) } ?? false
+            }
+            rescue(session.windows(of: lost), homes: homes(of: session))
+            for pid in lost {
+                if session.apps.contains(where: { $0.pid == pid }) {
+                    end(pid, session: session)
+                } else {
+                    NSRunningApplication(processIdentifier: pid)?.terminate()
+                }
+            }
+            session.denied = denied
+            releaseIfUnused(session)
+        }
+        updateSweep()
     }
 
     /// Whether `session` is still the live one for its pane, with the sandbox on: an
@@ -159,6 +194,7 @@ final class GUISandbox: ObservableObject {
         }
         let made = GUISandboxSession(id: id, directory: directory)
         made.recorder = uncollected.removeValue(forKey: id)
+        made.denied = denied
         sessions[id] = made
         return made
     }
@@ -183,23 +219,22 @@ final class GUISandbox: ObservableObject {
 
     // MARK: Session lifecycle
 
-    /// The session closed: quit what it launched (rescuing anything that won't quit),
-    /// and give up the display if nobody else is on it.
+    /// The session closed: quit what it launched (rescuing anything that won't quit), give
+    /// back what was already open, and give up the display if nobody else is on it.
     func endSession(_ id: String) {
         uncollected[id] = nil
         guard let session = sessions.removeValue(forKey: id) else { return }
         session.onUserControl = nil  // Its apps closing is not the user's doing.
         session.recorder?.finish()
         // Anything still waiting on the approval prompt gets no answer.
-        let waiters = session.activationWaiters
-        session.activationWaiters.removeAll()
-        session.activation = .unasked
+        let waiters = session.prompt?.waiters ?? []
+        session.prompt = nil
         for waiter in waiters { waiter.resume(returning: nil) }
         // Drop exited roots first: a reused PID must never be terminated.
         session.pruneExited()
-        if let pid = session.allowlist.simulator { letGo(ofSimulator: pid, session: session) }
-        rescue(session.windows())
-        for pid in session.apps.map(\.pid) { quit(pid, session: session) }
+        // One may stay open to ask about unsaved changes.
+        rescue(session.windows(of: session.runningPIDs().filter { !session.isSimulator($0) }), homes: homes(of: session))
+        for pid in session.apps.map(\.pid) { end(pid, session: session) }
         display.release(session.holderKey)
         updateSweep()
     }
@@ -210,7 +245,6 @@ final class GUISandbox: ObservableObject {
 
     /// The setting went off. The coding sessions live on, so what they recorded is kept.
     private func turnOff() {
-        settlePrompts(nil)
         let recorders = sessions.compactMapValues(\.recorder)
         for recorder in recorders.values { recorder.finish(note: "The GUI Sandbox was turned off.") }
         closeAll()
@@ -219,14 +253,15 @@ final class GUISandbox: ObservableObject {
 
     /// Bring every sandboxed window to the main display (the manual "Rescue Windows").
     func rescueAll() {
-        for session in sessions.values { rescue(session.windows()) }
+        for session in sessions.values { rescue(session.windows(), homes: homes(of: session)) }
+        for pid in givenBack.keys { bringBack(pid) }
     }
 
     /// The user takes `session`'s apps back: windows to the main display, agent paused.
     func takeOver(_ session: GUISandboxSession) {
         session.takenOver = true
         session.paused = true
-        rescue(session.windows())
+        rescue(session.windows(), homes: homes(of: session))
         if let pid = session.apps.last?.pid { NSRunningApplication(processIdentifier: pid)?.activate() }
     }
 
@@ -234,12 +269,63 @@ final class GUISandbox: ObservableObject {
     func handBack(_ session: GUISandboxSession) {
         session.takenOver = false
         session.paused = false
-        if let bounds = display.bounds { GUIWindowMover.gather(session.windows(), onto: bounds, taken: othersWindows(than: session)) }
+        guard let bounds = display.bounds else { return }
+        session.rememberHomes(display: bounds)
+        GUIWindowMover.gather(session.windows(), onto: bounds, taken: othersWindows(than: session))
     }
 
-    private func rescue(_ windows: [AXElement]) {
+    private func rescue(_ windows: [AXElement], homes: [CGWindowID: CGRect] = [:]) {
         guard !windows.isEmpty, Self.controlsAnyApp else { return }
-        GUIWindowMover.rescue(windows, from: display.bounds)
+        GUIWindowMover.rescue(windows, from: display.bounds, homes: homes)
+    }
+
+    /// Where the user's own windows were, unless that screen is gone.
+    private func homes(of session: GUISandboxSession) -> [CGWindowID: CGRect] {
+        let screens = display.physicalBounds
+        return session.homes.filter { home in screens.contains { VirtualDisplayGeometry.overlaps(home.value, $0) } }
+    }
+
+    /// `session` is done with an app. What was already open stays open.
+    private func end(_ pid: pid_t, session: GUISandboxSession) {
+        session.closedPIDs.insert(pid)
+        if session.isSimulator(pid) { return letGo(ofSimulator: pid, session: session) }
+        guard session.isBorrowed(pid) else { return quit(pid, session: session) }
+        let windows = session.windows(of: [pid]), homes = homes(of: session)
+        // Forgetting ends a recording, which must happen before its windows move away.
+        session.forget(pid)
+        rescue(windows, homes: homes)
+        givenBack[pid] = homes
+        Task { [weak self] in
+            for wait in [1, 4, 15] {
+                try? await Task.sleep(for: .seconds(wait))
+                self?.bringBack(pid)
+            }
+        }
+    }
+
+    /// The user's apps that were given back, and where their windows go. One that was busy just
+    /// then, or had closed a window it opens again later, still has it on the hidden display.
+    private var givenBack: [pid_t: [CGWindowID: CGRect]] = [:]
+
+    private func bringBack(_ pid: pid_t) {
+        guard let homes = givenBack[pid] else { return }
+        // Without the display macOS moves its windows itself.
+        guard display.isActive, GUISandboxSession.isAlive(pid), !sessions.values.contains(where: { $0.allows(pid) }) else {
+            givenBack[pid] = nil
+            return
+        }
+        rescue(AXElement.application(pid).windows, homes: homes)
+    }
+
+    /// The user went to an app: if it was given back, a window may only be opening now.
+    private func activated(_ pid: pid_t) {
+        guard givenBack[pid] != nil else { return }
+        Task { [weak self] in
+            for wait in [200, 1000] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                self?.bringBack(pid)
+            }
+        }
     }
 
     /// Quit a root the session launched and the apps it started (Electron under
@@ -305,17 +391,18 @@ final class GUISandbox: ObservableObject {
     /// Asks the apps, off the main thread. Replaced in tests.
     var runSweep: (GUISandboxSweep) async -> GUISandboxSweep.Report = GUISandboxSweep.runInBackground
 
-    /// Put `session`'s windows on the display, unless the user has them. Returns how many it has.
+    /// Put `session`'s windows on the display, unless the user has them. Returns how many each app has.
     /// Without `all`, apps that haven't been answering are left out until their wait is over.
     @discardableResult
-    private func gather(_ session: GUISandboxSession, all: Bool = false) async -> Int {
-        guard let bounds = display.bounds else { return 0 }
+    private func gather(_ session: GUISandboxSession, all: Bool = false) async -> [pid_t: Int] {
+        guard let bounds = display.bounds else { return [:] }
         let sweep = session.nextSweep(onto: session.takenOver ? nil : bounds, taken: othersWindows(than: session), all: all)
+        let homes = homes(of: session)
         let report = await runSweep(sweep)
         session.record(report, of: sweep)
         // Meanwhile the user may have taken the apps back, or the session let go of them.
-        GUIWindowMover.rescue(strays(among: report.moved, display: bounds), from: bounds)
-        guard isLive(session) else { return 0 }
+        GUIWindowMover.rescue(strays(among: report.moved, display: bounds), from: bounds, homes: homes)
+        guard isLive(session) else { return [:] }
         if report.lostDeviceHub, let hub = sweep.deviceHub, session.deviceHub?.id == hub.id {
             session.forget(hub.pid)
             releaseIfUnused(session)
@@ -377,9 +464,7 @@ final class GUISandbox: ObservableObject {
         session.agentActed()
         if action == "launch" { return await launch(params, session: session) }
         pruneExited(session)
-        guard !session.apps.isEmpty else {
-            return Self.failure(.noApp, "Nothing is running in this session's GUI Sandbox.")
-        }
+        guard !session.apps.isEmpty else { return Self.noApp() }
         guard let id = display.displayID, let bounds = display.bounds else {
             return Self.failure(.noDisplay, "The virtual display is gone; launch the app again.")
         }
@@ -433,46 +518,23 @@ final class GUISandbox: ObservableObject {
         ]
     }
 
-    /// Settings, per-session approval and permissions, in the order the user fixes them.
+    /// Settings and permissions, in the order the user fixes them.
     private func gate(_ action: String, session: GUISandboxSession) async -> [String: Any]? {
         guard enabled else {
             return Self.failure(.disabled, "The GUI Sandbox is off in Pcode.app.")
         }
-        if action == "close" { return nil }
-        switch session.activation {
-        case _ where access == .allow:
-            break
-        case .declined:
-            return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
-        case .granted:
-            break
-        case .unasked, .asking:
-            switch await askActivation(session) {
-            case true?: break
-            case false?:
-                return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
-            case nil where !enabled:
-                return Self.failure(.disabled, "The GUI Sandbox is off in Pcode.app.")
-            case nil:
-                return Self.failure(.unanswered, "The user hasn't allowed the GUI Sandbox for this session yet.")
-            }
-            // The answer may have come long after the sandbox was turned off or the pane closed.
-            guard isLive(session) else {
-                return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
-            }
-        }
         // A launch asks for its own app, once it knows which that is.
-        if action != "launch", let app = session.apps.first(where: { $0.pid == session.lastPID }) ?? session.apps.last {
-            let bundleID = NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier
-            if let refusal = await require(Self.control(bundleID, name: app.name), session: session) { return refusal }
-        }
+        if ["close", "launch"].contains(action) { return nil }
+        guard let app = session.apps.first(where: { $0.pid == session.lastPID }) ?? session.apps.last else { return Self.noApp() }
+        let bundleID = NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier
+        if let refusal = await require(Self.control(bundleID, name: app.name), session: session) { return refusal }
         if ["screenshot", "record"].contains(action) { return await require(.screenRecording, session: session) }
         return nil
     }
 
     /// What it takes to control an app. Before 27.3 it's all or nothing, and a plain executable
     /// has no bundle ID to allow it by.
-    private static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
+    static func control(_ bundleID: String?, name: String) -> GUISandboxPermission {
         guard #available(macOS 27.3, *), let bundleID else { return .accessibility }
         return .app(bundleID: bundleID, name: name)
     }
@@ -533,30 +595,6 @@ final class GUISandbox: ObservableObject {
         // Granted in System Settings while the prompt still showed, or the sandbox went off.
         takeDown?(nil)
         return !stopped && isGranted(permission)
-    }
-
-    /// Ask once, however many actions arrive while the prompt shows: later callers wait
-    /// for the same answer. Only an explicit "Don't Allow" sticks; a dismissed or
-    /// replaced prompt (nil) asks again next time.
-    private func askActivation(_ session: GUISandboxSession) async -> Bool? {
-        guard let request = session.requestActivation else {
-            session.activation = .granted
-            return true
-        }
-        let first = session.activation != .asking
-        session.activation = .asking
-        let answer: Bool? = await withCheckedContinuation { continuation in
-            session.activationWaiters.append(continuation)
-            guard first else { return }
-            request { [weak session] answer in
-                guard let session, session.activation == .asking else { return }
-                session.activation = answer.map { $0 ? .granted : .declined } ?? .unasked
-                let waiters = session.activationWaiters
-                session.activationWaiters.removeAll()
-                for waiter in waiters { waiter.resume(returning: answer) }
-            }
-        }
-        return answer
     }
 
     // MARK: Recording
@@ -636,23 +674,23 @@ final class GUISandbox: ObservableObject {
         var pids = session.apps.map(\.pid)
         if let raw = params["pid"] {
             guard let pid = (raw as? NSNumber).map({ pid_t($0.int32Value) }), pids.contains(pid) else {
-                return Self.failure(.notAllowed, "PID \(raw) isn't an app this session launched.")
+                return Self.failure(.notAllowed, "PID \(raw) isn't an app this session has.")
             }
             pids = [pid]
         }
         guard !pids.isEmpty else {
             return ["ok": true, "closed": [Int](), "message": "Nothing to close."]
         }
-        for pid in pids {
-            if session.isSimulator(pid) {
-                letGo(ofSimulator: pid, session: session)
-            } else {
-                quit(pid, session: session)
-            }
-        }
+        let stay = session.apps.filter { pids.contains($0.pid) && session.isBorrowed($0.pid) }
+        for pid in pids { end(pid, session: session) }
         releaseIfUnused(session)
         updateSweep()
-        return ["ok": true, "closed": pids.map(Int.init), "message": "Closed \(pids.count) app(s)."]
+        let closed = pids.filter { pid in !stay.contains { $0.pid == pid } }
+        var message = closed.isEmpty ? [] : ["Closed \(closed.count) app(s)."]
+        if !stay.isEmpty {
+            message.append("\(stay.map(\.name).formatted(.list(type: .and))) was open before you used it, so it stays open, back on the user's screen.")
+        }
+        return ["ok": true, "closed": closed.map(Int.init), "message": message.joined(separator: " ")]
     }
 
     private func launch(_ params: [String: Any], session: GUISandboxSession) async -> [String: Any] {
@@ -664,61 +702,95 @@ final class GUISandbox: ObservableObject {
         case .failure(let failure): return failure.reply
         case .success(let value): resolved = value
         }
-        if let refusal = await require(Self.control(resolved.bundleID, name: resolved.name), session: session) { return refusal }
+        let app = GUISandboxApp(resolved)
+        if let refusal = await approve(app, session: session) { return refusal }
+        if let refusal = await require(Self.control(resolved.bundleID, name: app.name), session: session) { return refusal }
         // Settings may have changed while the user was granting it.
-        guard !session.paused, !resolved.isSimulator || allowSimulator else {
-            return Self.failure(.paused, "The user paused the sandbox or turned off iOS Simulator meanwhile.")
+        guard mayOpen(resolved, session: session) else {
+            return Self.failure(.paused, "The user paused the sandbox, or no longer allows \(app.name).")
         }
-        switch display.acquire(session.holderKey) {
-        case .failure(let error): return Self.failure(.noDisplay, error.description)
-        case .success: break
+        if case .failure(let error) = display.acquire(session.holderKey) { return Self.failure(.noDisplay, error.description) }
+        // Keeps the display while no app is admitted, as between two copies of one.
+        session.pendingLaunches += 1
+        let reply = await open(resolved, args: args, session: session)
+        session.pendingLaunches -= 1
+        releaseIfUnused(session)
+        updateSweep()
+        return reply
+    }
+
+    /// Whether a launch may go on, after a wait in which the user may have changed anything.
+    private func mayOpen(_ target: GUILauncher.Target, session: GUISandboxSession) -> Bool {
+        isLive(session) && !session.paused && (!target.isSimulator || allowSimulator)
+            && decision(on: GUISandboxApp(target), session: session) == .allowed
+    }
+
+    /// Replaced in tests, which can't start real apps twice.
+    var start: @MainActor (GUILauncher.Target, [String], String) async throws -> GUILauncher.Launched = {
+        try await GUILauncher.launch($0, args: $1, directory: $2)
+    }
+    var runningCopies: @MainActor (GUILauncher.Target) -> [GUILauncher.RunningCopy] = { GUILauncher.runningCopies(of: $0) }
+    /// Builds whose new copy quit in favour of the open one: another try would only pull the
+    /// open one to the front of the user's screen again.
+    private var oneCopyOnly: Set<String> = []
+
+    /// Start `target`, or use the copy that's open if it allows no other.
+    private func open(_ target: GUILauncher.Target, args: [String], session: GUISandboxSession) async -> [String: Any] {
+        // Only the very app that was asked for: a build that fails to start must not be mistaken
+        // for another one that happens to be open.
+        let running = runningCopies(target)
+        let path = target.appURL.map(GUILauncher.realPath)
+        let copies = running.filter { $0.path == path }
+        if !copies.isEmpty, target.allowsOneCopyOnly || oneCopyOnly.contains(target.buildKey) {
+            return await useOpenCopy(copies, of: target, session: session)
         }
+        let front = NSWorkspace.shared.frontmostApplication
         let launched: GUILauncher.Launched
         var deviceHub: DeviceHubWindow?
         do {
-            session.pendingLaunches += 1
-            defer { session.pendingLaunches -= 1 }
-            if case .deviceHub(let app) = resolved.kind {
+            if case .deviceHub(let app) = target.kind {
                 let window = try await DeviceHub.open(args, app: app).get()
                 deviceHub = window
-                launched = GUILauncher.Launched(pid: window.pid, name: resolved.name, process: nil)
+                launched = GUILauncher.Launched(pid: window.pid, name: target.name, process: nil)
             } else {
-                launched = try await GUILauncher.launch(resolved, args: args, directory: session.directory)
+                launched = try await start(target, args, session.directory)
             }
         } catch let refusal as GUIRefusal {
-            releaseIfUnused(session)
             return refusal.reply
+        } catch is GUILauncher.NotRunning where !copies.isEmpty {
+            return await useOpenCopy(copies, of: target, session: session, front: front)
         } catch {
-            releaseIfUnused(session)
-            return Self.failure(.launchFailed, "\(target) did not start: \(error.localizedDescription)")
+            return Self.failure(.launchFailed, "\(target.name) did not start: \(error.localizedDescription)")
         }
-        let interrupted = Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
-        if let deviceHub, !adopt(deviceHub, session: session) {
-            releaseIfUnused(session)
-            return interrupted
+        // macOS can answer with the open copy instead of a new one.
+        if copies.contains(where: { $0.pid == launched.pid }) {
+            return await useOpenCopy(copies, of: target, session: session, front: front)
         }
-        session.admit(launched.pid, name: launched.name, simulator: resolved.isSimulator)
+        // Never take over, and later quit, one that was open somewhere else.
+        if let other = running.first(where: { $0.pid == launched.pid }) { return Self.quitAtOnce(target.name, other: other) }
+        if let deviceHub, !adopt(deviceHub, session: session) { return Self.interrupted(target.name) }
+        session.closedPIDs.remove(launched.pid)
+        session.admit(launched.pid, name: launched.name, simulator: target.isSimulator)
         if let process = launched.process { session.processes[launched.pid] = process }
         // The pane closed or the sandbox went off while the app started: don't leave it
         // running, unowned.
-        guard isLive(session), !session.paused, !resolved.isSimulator || allowSimulator else {
-            if !resolved.isSimulator { quit(launched.pid, session: session) } else { letGo(ofSimulator: launched.pid, session: session) }
-            releaseIfUnused(session)
-            return interrupted
+        guard mayOpen(target, session: session) else {
+            end(launched.pid, session: session)
+            return Self.interrupted(target.name)
         }
         updateSweep()
-        // Give the app a moment to open its first window, then put it on the display.
-        var windows = 0
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard isLive(session), !session.takenOver, session.apps.contains(where: { $0.pid == launched.pid }),
-                  display.bounds != nil else { break }
-            windows = await gather(session, all: true)
-            if windows > 0, session.deviceHub?.isReady != false { break }
+        // One that defers to an open copy can take longer to quit than others to open a window.
+        let windows = await waitForWindows(of: launched.pid, session: session, tries: copies.isEmpty ? 20 : 40)
+        guard session.apps.contains(where: { $0.pid == launched.pid }) else {
+            guard mayOpen(target, session: session), !session.closedPIDs.contains(launched.pid) else { return Self.interrupted(target.name) }
+            if windows == 0, !copies.isEmpty, launched.mayHaveHandedOver {
+                oneCopyOnly.insert(target.buildKey)
+                return await useOpenCopy(copies, of: target, session: session, front: front)
+            }
+            return Self.quitAtOnce(launched.name, other: running.first { $0.path != path })
         }
         var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
-        if !session.apps.contains(where: { $0.pid == launched.pid }) { note = "it has already quit" }
-        if resolved.isSimulator, session.deviceHub?.isReady == false {
+        if target.isSimulator, session.deviceHub?.isReady == false {
             note += ". \(DeviceHubWindow.unreadable)"
         }
         return [
@@ -727,17 +799,110 @@ final class GUISandbox: ObservableObject {
         ]
     }
 
+    /// Use one of `copies`, which the user has open, since the app allows no other. `front` is
+    /// the app the user was in: a new copy brings the open one forward before it quits.
+    private func useOpenCopy(
+        _ copies: [GUILauncher.RunningCopy], of target: GUILauncher.Target, session: GUISandboxSession,
+        front: NSRunningApplication? = nil
+    ) async -> [String: Any] {
+        guard mayOpen(target, session: session), let bounds = display.bounds else { return Self.interrupted(target.name) }
+        let copies = copies.filter { GUISandboxSession.isAlive($0.pid) }
+        guard !copies.isEmpty else {
+            return Self.failure(.launchFailed, "The open copy of \(target.name) quit meanwhile. Launch it again for a new one.")
+        }
+        // On every way out: the new copy may have brought the open one forward.
+        defer { for copy in copies { leave(copy.pid, for: front) } }
+        let own = copies.first { session.allows($0.pid) }
+        guard let copy = own ?? copies.first(where: { copy in
+            !sessions.values.contains { $0 !== session && $0.allows(copy.pid) }
+        }) else {
+            return Self.failure(.inUse, "\(target.name) allows only one copy, and another session is using it.")
+        }
+        if own == nil {
+            session.borrow(copy.pid, name: copy.name)
+            givenBack[copy.pid] = nil
+            session.rememberHomes(display: bounds)
+            updateSweep()
+            await makeReady(copy, target)
+        }
+        let windows = await waitForWindows(of: copy.pid, session: session, tries: 20)
+        guard mayOpen(target, session: session), session.apps.contains(where: { $0.pid == copy.pid }) || session.allows(copy.pid) else {
+            if session.isBorrowed(copy.pid) { end(copy.pid, session: session) }
+            return Self.interrupted(target.name)
+        }
+        session.lastPID = copy.pid
+        return [
+            "ok": true, "pid": Int(copy.pid), "name": copy.name, "windows": windows, "already_open": true,
+            "message": "\(copy.name) (pid \(copy.pid)) was already open and allows only one copy, so this is that one, not a fresh start: "
+                + "it is as it was left, and arguments may not have applied. "
+                + (own == nil ? "It is the user's own, with what they have open in it, and stays open when you close it. " : "")
+                + (windows > 0 ? "\(windows) window(s) on the GUI Sandbox." : "It has no window yet; one is moved to the GUI Sandbox when it opens."),
+        ]
+    }
+
+    /// Replaced in tests: bring the windows of an app that was already open where they can be moved.
+    var makeReady: @MainActor (GUILauncher.RunningCopy, GUILauncher.Target) async -> Void = { copy, target in
+        if let app = NSRunningApplication(processIdentifier: copy.pid), app.isHidden { app.unhide() }
+        let windows = AXElement.application(copy.pid).windows
+        for window in windows where window.isFullScreen { window.leaveFullScreen() }
+        if windows.isEmpty, let url = target.appURL {
+            // As a click in the Dock does, but without coming forward.
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.addsToRecentItems = false
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
+        } else if windows.allSatisfy(\.isMinimized) {
+            windows.first?.restore()
+        }
+    }
+
+    /// The user's keys must not go to an app whose windows are out of sight.
+    private func leave(_ pid: pid_t, for front: NSRunningApplication?) {
+        guard sessions.values.contains(where: { $0.allows(pid) && !$0.takenOver }), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        if let front, front.processIdentifier != pid, !front.isTerminated, front != .current { front.activate() } else { NSApp.activate() }
+    }
+
+    /// Give an app a moment to open its first window, and put it on the display. Returns how
+    /// many it has, or had before it quit.
+    private func waitForWindows(of root: pid_t, session: GUISandboxSession, tries: Int) async -> Int {
+        // Not the windows of the session's other apps.
+        var tree = GUIAllowlist()
+        tree.admit(root)
+        var windows = 0
+        for _ in 0..<tries {
+            try? await Task.sleep(for: windowPoll)
+            pruneExited(session)
+            guard isLive(session), !session.takenOver, session.allows(root), display.bounds != nil else { break }
+            windows = await gather(session, all: true).filter { tree.allows($0.key) }.values.reduce(0, +)
+            if windows > 0, !session.isSimulator(root) || session.deviceHub?.isReady != false { break }
+        }
+        return windows
+    }
+    var windowPoll: Duration = .milliseconds(250)
+
     // MARK: Replies
 
     enum Code: String {
-        case disabled, declined, permission, paused, unanswered
+        case disabled, denied, declined, permission, paused, unanswered
         case notAllowed = "not_allowed", staleRef = "stale_ref", secureField = "secure_field"
         case locked
+        case inUse = "in_use"
         case noDisplay = "no_display", noApp = "no_app", badArgs = "bad_args", launchFailed = "launch_failed"
     }
 
     static func failure(_ code: Code, _ error: String) -> [String: Any] {
         ["ok": false, "code": code.rawValue, "error": error]
+    }
+
+    private static func noApp() -> [String: Any] { failure(.noApp, "Nothing is running in this session's GUI Sandbox.") }
+
+    private static func quitAtOnce(_ name: String, other: GUILauncher.RunningCopy?) -> [String: Any] {
+        let hint = other.map { " Another copy is open, from \($0.path), which may be why: launch that path to use it." }
+        return failure(.launchFailed, "\(name) quit right after it started.\(hint ?? "")")
+    }
+
+    private static func interrupted(_ name: String) -> [String: Any] {
+        failure(.disabled, "The session closed, the user paused it, or the sandbox or app was turned off while \(name) opened.")
     }
 
     /// An action that can't be done by pressing a control or filling in a field.

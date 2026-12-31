@@ -437,6 +437,12 @@ enum SettingsChanges {
                 defaults.removeObject(forKey: GUISandbox.accessKey)
                 defaults.removeObject(forKey: GUISandbox.legacyEnabledKey)
             }
+        case "agents.guiSandbox.apps":
+            if isLive {
+                GUISandbox.shared.appRules = []
+            } else {
+                defaults.removeObject(forKey: GUISandbox.appRulesKey)
+            }
         case "agents.guiSandbox.simulator":
             if isLive {
                 GUISandbox.shared.allowSimulator = false
@@ -757,6 +763,8 @@ enum SettingsChanges {
         list.add(
             "agents.guiSandbox.access", GUISandbox.savedAccess(saved.defaults).label,
             default: GUISandbox.savedAccess(untouched).label)
+        let apps = GUISandbox.savedAppRules(saved.defaults).map { "\($0.name): \($0.choice.label)" }
+        list.add("agents.guiSandbox.apps", apps.isEmpty ? "None" : apps.joined(separator: ", "), default: "None")
         list.add("agents.guiSandbox.simulator", saved.defaults.bool(forKey: GUISandbox.simulatorKey), default: false)
     }
 

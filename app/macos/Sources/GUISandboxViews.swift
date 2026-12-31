@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Apps segment of the title bar's panel switcher, shown only while this pane's session has apps on the
 /// GUI Sandbox.
@@ -52,9 +53,9 @@ struct GUISandboxInspectorView: View {
         var body: some View {
             if !session.apps.isEmpty {
                 GUISandboxSessionView(session: session, fit: fit, refit: refit)
-            } else if let name = session.lastClosed {
+            } else if let closed = session.lastClosed {
                 // The panel is about to go (`SessionPane.appsChanged`).
-                Text("\(name) closed").font(.callout).foregroundStyle(.secondary)
+                Text(closed).font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 empty()
@@ -67,7 +68,7 @@ struct GUISandboxInspectorView: View {
             VStack(spacing: 8) {
                 Image(systemName: "macwindow.on.rectangle").font(.title2).foregroundStyle(.secondary)
                 Text("No apps on the GUI Sandbox").font(.callout)
-                Text("Apps the agent starts with gui_launch show here.")
+                Text("Apps the agent opens with gui_launch show here.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Rescue Windows") { sandbox.rescueAll() }
                     .controlSize(.small)
@@ -346,7 +347,93 @@ private struct GUIRecordingControl: View {
     }
 }
 
-/// Settings > Agents > GUI Sandbox: who may use it, the Simulator toggle, and the two
+/// The apps the user decided about: each allowed, asked for or denied, whatever the setting
+/// above says for the rest.
+private struct GUISandboxAppRules: View {
+    @ObservedObject var sandbox: GUISandbox
+    @State private var refusal: String?
+    /// Kept, not asked for at every redraw: each is a question to macOS.
+    @State private var missing: [GUISandboxAppRule.ID: GUISandboxPermission] = [:]
+    /// Some apps are chosen in System Settings already, so it is one more to add.
+    @State private var limited = false
+
+    var body: some View {
+        LabeledContent {
+            Button("Add App…", action: add)
+        } label: {
+            SettingLabel(
+                "Apps", detail: refusal ?? "Allow or deny single apps. Always Allow in a session adds one here.",
+                detailColor: refusal == nil ? .secondary : .red)
+        }
+        .disabled(!sandbox.enabled)
+        .settingsAnchor("agents.guiSandbox.apps")
+        .onAppear(perform: check)
+        .onChange(of: sandbox.appRules) { check() }
+        .onChange(of: sandbox.access) { check() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in check() }
+        ForEach(sandbox.appRules.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { rule in
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if let permission = missing[rule.id] {
+                        Button("Grant…") { sandbox.openSettings(permission) }
+                            .help("Open \(permission.paneTitle) in System Settings")
+                            .accessibilityLabel("Grant macOS permission for \(rule.name)")
+                    }
+                    Picker("\(rule.name)", selection: Binding(
+                        get: { rule.choice },
+                        set: { sandbox.setRule($0, bundleID: rule.bundleID, name: rule.name) }
+                    )) {
+                        ForEach(GUISandboxAppRule.Choice.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                    Button { sandbox.removeRule(rule.id) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Remove \(rule.name), so the setting for every app applies")
+                        .accessibilityLabel("Remove \(rule.name)")
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(nsImage: Self.icon(rule)).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
+                    if let permission = missing[rule.id] {
+                        SettingLabel(rule.name, detail: "Needs macOS permission. \(permission.shortSteps(limited: limited))", detailColor: .orange)
+                    } else {
+                        Text(rule.name)
+                    }
+                }
+                .help(rule.bundleID)
+            }
+            .disabled(!sandbox.enabled)
+        }
+    }
+
+    private func check() {
+        missing = sandbox.appsMissingPermission()
+        limited = missing.values.contains { sandbox.isLimitedToChosenApps($0) }
+    }
+
+    private static func icon(_ rule: GUISandboxAppRule) -> NSImage {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: rule.bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSWorkspace.shared.icon(for: .application)
+    }
+
+    private func add() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let name = url.deletingPathExtension().lastPathComponent
+        guard let id = Bundle(url: url)?.bundleIdentifier else { return refusal = "\(name) has no bundle ID to know it by." }
+        guard !GUIRefusals.isRefused(bundleID: id) else { return refusal = "Agents can never use \(name)." }
+        guard !GUIRefusals.showsSimulators(id) else { return refusal = "Use Allow iOS Simulator below for \(name)." }
+        refusal = nil
+        if !sandbox.appRules.contains(where: { $0.id == GUISandboxApp.key(id) }) {
+            sandbox.setRule(.allow, bundleID: id, name: name)
+        }
+    }
+}
+
+/// Settings > Agents > GUI Sandbox: who may use it and with which apps, the Simulator toggle, and the two
 /// permissions with buttons to grant them. Never prompts on its own.
 struct GUISandboxSettingsSection: View {
     @ObservedObject private var sandbox = GUISandbox.shared
@@ -360,11 +447,12 @@ struct GUISandboxSettingsSection: View {
             } label: {
                 SettingLabel(
                     "Let agents use the GUI Sandbox",
-                    detail: "Agents can launch dev apps on a hidden virtual display and click, type and take "
-                        + "screenshots in the apps they launched, and nothing else.")
+                    detail: "Agents can open apps on a hidden virtual display, and see, click and type in those apps. "
+                        + "If an app you have open allows only one copy, its windows move there until the agent is done.")
             }
             .pickerStyle(.menu)
             .settingsAnchor("agents.guiSandbox.access")
+            GUISandboxAppRules(sandbox: sandbox)
             Toggle(isOn: $sandbox.allowSimulator) {
                 SettingLabel(
                     "Allow iOS Simulator",
@@ -375,7 +463,7 @@ struct GUISandboxSettingsSection: View {
             if sandbox.enabled {
                 permissionRow(
                     .accessibility, granted: accessibility,
-                    detail: "Lets agents click, type and scroll in the apps they launch. On macOS 27.3 and later you can allow only chosen apps instead: agents can then press buttons and fill in fields there.")
+                    detail: "Lets agents click, type and scroll in the apps they use. On macOS 27.3 and later you can allow only chosen apps instead: agents can then press buttons and fill in fields there.")
                 permissionRow(
                     .screenRecording, granted: screenRecording,
                     detail: "Needed for screenshots, recordings and showing apps in the Inspector. Only the virtual display is captured.")

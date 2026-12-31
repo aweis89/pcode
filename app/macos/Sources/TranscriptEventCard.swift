@@ -110,17 +110,15 @@ struct TranscriptEventCard {
             symbol = "arrow.turn.down.right"
             role = .sideThread
             action = "Open side thread"
-        case "worker", "worker_message", "worker_question":
+        case "worker_message", "worker_question":
             target = first
             let question = source == "worker_question"
-            let report = source == "worker"
-            quiet = report
             let body = lines.dropFirst().first ?? ""
-            preview = report ? Self.reportPreview(body) : String(body.drop(while: { $0.isWhitespace }).prefix { !$0.isNewline })
+            preview = String(body.drop(while: { $0.isWhitespace }).prefix { !$0.isNewline })
             neutral = true
             expanded = false
-            title = report ? "Agent report" : Self.workerTitle(source, "Agent")
-            symbol = question || report ? "arrow.left" : "arrow.right"
+            title = Self.workerTitle(source, "Agent")
+            symbol = question ? "arrow.left" : "arrow.right"
             action = "Open thread"
         case "event_group":
             title = text
@@ -141,14 +139,7 @@ struct TranscriptEventCard {
     var directionPrefix: String { source == "worker_message" ? "To " : "" }
 
     /// An exchange only unfolds in place where there is no thread to open, or for a search match.
-    var isThreadLine: Bool { !expanded && (source == "worker" || source == "worker_message" || source == "worker_question") }
-
-    /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.
-    mutating func nameReporter(_ name: String) {
-        guard source == "worker", !name.isEmpty else { return }
-        title = "Report: " + name
-        target = ""
-    }
+    var isThreadLine: Bool { !expanded && (source == "worker_message" || source == "worker_question") }
 
     /// The report's first words, past a heading like `## Summary` that says nothing by itself.
     static func reportPreview(_ body: Substring) -> String {

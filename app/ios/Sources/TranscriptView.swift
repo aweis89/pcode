@@ -48,8 +48,6 @@ struct TranscriptView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(Gateway.self) private var gateway
     @Environment(ServerStore.self) private var store
-    /// This screen, to the gateway.
-    @State private var viewer = UUID()
     @State private var isTyping = false
     @State private var isDictating = false
     @State private var inspector = SessionInspector()
@@ -65,6 +63,8 @@ struct TranscriptView: View {
     @State private var isScrolling = false
     @State private var hasLanded = false
     @State private var landing: Task<Void, Never>?
+    /// The Mac is taking long enough over the conversation to say so.
+    @State private var isSlow = false
     /// Laying out a long conversation takes seconds, so the turns where reading starts come
     /// first, and the older ones after that.
     private enum LaidOut: Equatable { case latest, from(String), all }
@@ -85,7 +85,7 @@ struct TranscriptView: View {
     @State private var lastResize: ContinuousClock.Instant?
 
     private var transcript: Transcript? {
-        // One just started is all here, also before `onAppear` opens it.
+        // One just started is all here, also before the selection opens it.
         gateway.transcript?.session == session ? gateway.transcript : launch.map(Transcript.init(of:))
     }
 
@@ -158,16 +158,10 @@ struct TranscriptView: View {
             isTyping = true
         }
         .task(id: canLayOutOlder) { await layOutOlder() }
-        .onAppear { gateway.open(session, on: viewer) }
-        .onDisappear {
-            landing?.cancel()
-            hasLanded = false
-            laidOut = .latest
-            below = nil
-            isStopping = false
-            place.wait(for: nil)
-            place.wantsTop = false
-            gateway.close(session, on: viewer)
+        .task(id: gateway.isTranscriptCurrent) {
+            isSlow = false
+            guard !gateway.isTranscriptCurrent, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            isSlow = true
         }
     }
 
@@ -367,7 +361,7 @@ struct TranscriptView: View {
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             guard isLoaded, !hasLanded else { return }
             laidOut = tail(of: items)
-            land(on: items)
+            land()
         }
         .onChange(of: isTailGone(from: items)) { _, isGone in
             // Another conversation took its place, or its rows have other names now.
@@ -408,7 +402,7 @@ struct TranscriptView: View {
         .overlay(alignment: .top) {
             // Over the text, not above it: the reader's place must not move.
             if transcript?.isLoaded == true, !gateway.isTranscriptCurrent,
-               transcript?.preview == nil || gateway.status != .connected { staleNotice }
+               gateway.status != .connected || transcript?.preview == nil && isSlow { staleNotice }
         }
         // A bar, so text fades out behind it. Keep one structurally stable `Composer` when
         // folded or with no question so arriving/clearing questions never interrupt typing or dictation.
@@ -585,16 +579,20 @@ struct TranscriptView: View {
 
     /// Where to start reading: a finished answer, under its line of work, else what is
     /// happening now.
-    private func land(on items: [TranscriptItem]) {
+    private func land() {
         landing?.cancel()
         landing = Task {
             // Once it is laid out: scrolling to what has no place yet does nothing.
             guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-            // A screenful at least, or what shows would move down as older turns come in.
-            while laidOut != .all, let extent = place.extent, extent.text < extent.room {
+            // A screenful at least, or what shows would move down as older turns come in. Not for
+            // ever: nothing stops this if the screen goes, and it can be told so while it stays.
+            for _ in 0..<40 {
+                guard laidOut != .all, let extent = place.extent, extent.text < extent.room else { break }
                 addOlder()
                 guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
             }
+            // As they are by now: the Mac's rows can have taken the place of a copy's.
+            let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
             if transcript?.isWorking != true, let reading = TranscriptItem.reading(of: items) {
                 isFollowing = false
                 position.scrollTo(id: reading.start, anchor: .top)

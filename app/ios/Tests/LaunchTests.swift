@@ -1,7 +1,15 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import PcodeMobile
+
+/// As the list shows it: the same screen while the session gets its own name.
+private struct LaunchedScreen: View {
+    let id: String
+    @Environment(Gateway.self) private var gateway
+    var body: some View { TranscriptView(session: gateway.name(of: id)).id(id) }
+}
 
 @MainActor struct LaunchTests {
     private func gateway() throws -> Gateway {
@@ -45,15 +53,91 @@ import Testing
 
     private let launch = Launch(source: .new(Project(path: "/p", name: "p")), text: "Fix the login")
 
-    /// What left the app on "Loading conversation" for good: SwiftUI made the screen twice.
-    @Test func aScreenThatWasReplacedDoesNotCloseTheSession() throws {
-        let gateway = try gateway(), first = UUID(), second = UUID()
-        gateway.open("s", on: first)
-        gateway.open("s", on: second)
-        gateway.close("s", on: first)
-        #expect(gateway.transcript?.session == "s")
-        gateway.close("s", on: second)
+    /// What left the app on "Loading conversation" for good: SwiftUI said that the screen had gone
+    /// while it was still there, and the conversation was closed under it.
+    @Test func aScreenSaidToBeGoneStillGetsTheConversation() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.rows = [["id": "r0", "kind": "prompt", "text": "Fix the login"]]
+        let gateway = try await connected(to: mac)
+        defer { gateway.disconnect() }
+        gateway.launch(launch)
+        gateway.show(launch.id)
+
+        let suite = "launch-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = UIHostingController(rootView: NavigationStack { LaunchedScreen(id: launch.id) }
+            .environment(gateway)
+            .environment(ServerStore(defaults: defaults, keychain: Keychain(service: suite))))
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(50))
+        window.rootViewController = UIViewController()
+        try await Task.sleep(for: .milliseconds(100))
+        window.rootViewController = host
+
+        let asked = try await request("start", to: mac)
+        mac.push(["type": "done", "tag": try #require(asked["tag"]), "error": "", "session": "host"])
+        #expect(try await request("open", to: mac)["session"] as? String == "host")
+        try await until { gateway.trail.lines.contains { $0.contains(" shown host") } }
+        #expect(gateway.transcript?.rows.map(\.text) == ["Fix the login"])
+        gateway.show(nil)
         #expect(gateway.transcript == nil)
+    }
+
+    @Test func aConversationReadBeforeShowsAtOnceUnlessItWentOn() throws {
+        let gateway = try gateway()
+        func list(_ mark: String, state: String = "idle") -> ServerMessage {
+            .sessions([Session(
+                id: "s", title: "S", project: "p", model: "", state: state, unseen: false, updated: 1,
+                host: nil, group: "read", mark: mark)])
+        }
+        gateway.receive(list("1"))
+        gateway.show("s")
+        #expect(gateway.transcript?.isLoaded == false)
+        gateway.receive(.transcript(session: "s", rows: [row("1", "answer", "A")], truncated: false))
+        gateway.receive(.status(session: "s", working: false, queued: ["Gone by then"]))
+        gateway.show(nil)
+
+        gateway.receive(list("1", state: "working"))
+        gateway.show("s")
+        #expect(gateway.transcript?.rows.map(\.text) == ["A"] && !gateway.isTranscriptCurrent)
+        #expect(gateway.transcript?.isWorking == true && gateway.transcript?.queued == [])
+        // The Mac has the last word.
+        gateway.receive(.transcript(session: "s", rows: [row("1", "answer", "B")], truncated: false))
+        #expect(gateway.transcript?.rows.map(\.text) == ["B"] && gateway.isTranscriptCurrent)
+        gateway.show(nil)
+
+        gateway.receive(list("2"))
+        gateway.show("s")
+        #expect(gateway.transcript?.isLoaded == false)
+        // Nothing of one computer is shown for another.
+        gateway.forget()
+        gateway.receive(list("1"))
+        gateway.show("s")
+        #expect(gateway.transcript?.isLoaded == false)
+    }
+
+    /// Left before the Mac had shown its message, and opened again from the list.
+    @Test func aStartedSessionOpensOnItsMessage() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        let gateway = try await connected(to: mac)
+        defer { gateway.disconnect() }
+        gateway.launch(launch)
+        gateway.show(launch.id)
+        gateway.show(nil)
+        let asked = try await request("start", to: mac)
+        mac.push(["type": "done", "tag": try #require(asked["tag"]), "error": "", "session": "host"])
+        try await until { gateway.launches.isEmpty }
+        gateway.show("host")
+        #expect(gateway.transcript?.session == "host" && gateway.transcript?.isLoaded == true)
+        #expect(gateway.opening(of: "host")?.text == "Fix the login")
+        #expect(try await request("open", to: mac)["session"] as? String == "host")
     }
 
     @Test func theConversationOfANewSessionIsThereAtOnceAndBecomesItsOwn() async throws {

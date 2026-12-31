@@ -145,6 +145,12 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(isShown)
         XCTAssertTrue(isAtWork)
         XCTAssertTrue(hasReply)
+        // Read before, so it is there as it opens again.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(transcriptText(matching: "Ready to go\\.?").firstMatch.waitForExistence(timeout: 5))
+        attach("opened again")
     }
 
     /// Use a full-size iPad simulator and a throwaway server with two saved sessions.

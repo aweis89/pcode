@@ -418,6 +418,18 @@ struct Transcript: Equatable {
         isWorking = launch.problem == nil
     }
 
+    /// This one, kept from earlier, as `session` until the Mac sends it again. What only holds for
+    /// a moment is left out.
+    func asCopy(of session: String, isWorking: Bool) -> Transcript {
+        var copy = self
+        copy.session = session
+        copy.isWorking = isWorking
+        copy.queued = []
+        copy.question = nil
+        copy.hasQuestionSync = false
+        return copy
+    }
+
     mutating func apply(_ message: ServerMessage) {
         switch message {
         case .transcript(session, let rows, let truncated):

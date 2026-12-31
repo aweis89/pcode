@@ -92,8 +92,16 @@ final class Gateway {
     private(set) var frequentModels: [String] = []
     private(set) var efforts: [String] = []
     private(set) var transcript: Transcript?
-    /// The screen that opened it last.
-    private var viewer: UUID?
+    /// Conversations left earlier, the last one first, to show while the Mac sends them again.
+    @ObservationIgnored private var copies: [Copy] = []
+    private struct Copy {
+        var transcript: Transcript
+        /// The turn it ends with (`Session.mark`).
+        var mark: String?
+    }
+    private static let copiesKept = 20
+    /// Whether `transcript` is one of them, until the Mac has sent it.
+    @ObservationIgnored private var isCopy = false
     /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
     private(set) var usageProfiles: [UsageProfile] = []
     /// The profile currently shown in Usage, or nil before the Mac has named any.
@@ -383,31 +391,66 @@ final class Gateway {
         pendingDone = [:]
         uploadLimit = nil
         transcript = nil
+        copies = []
         media.leave()
     }
 
-    /// Show the conversation of `session` on the screen `viewer`.
-    func open(_ session: String, on viewer: UUID) {
-        self.viewer = viewer
-        open(session)
+    /// Have the conversation of the selected session open, and no other. By the selection, not by
+    /// its screen's `onAppear` and `onDisappear`: SwiftUI calls those in any order as a sheet
+    /// closes over it, which closed a conversation that was on screen.
+    func show(_ selected: String?) {
+        if let selected {
+            open(name(of: selected))
+        } else if let transcript {
+            close(transcript.session)
+        }
     }
 
     func open(_ session: String) {
-        let launch = launches.first { $0.id == session }
         if transcript?.session != session {
+            keepCopy()
             media.leave()
             leaveReading()
-            transcript = launch.map(Transcript.init(of:)) ?? Transcript(session: session)
+            let known = atHand(session)
+            isCopy = known?.isLoaded == true && known?.preview == nil
+            transcript = known ?? Transcript(session: session)
         }
         isTranscriptCurrent = false
         updateReading()
         // The Mac doesn't know it yet.
-        guard launch == nil else { return }
+        guard !launches.contains(where: { $0.id == session }) else { return }
         // After a drop, with the conversation still on screen: it isn't laid out from nothing.
-        let isBack = transcript?.isLoaded == true && transcript?.preview == nil
-        trail.note("\(isBack ? "reopen" : "open") \(session)")
+        let isBack = !isCopy && transcript?.isLoaded == true && transcript?.preview == nil
+        trail.note("\(isBack ? "reopen" : "open") \(session)\(isCopy ? " from a copy" : "")")
         opened = isBack ? nil : .now
         send(["type": "open", "session": session, "appends": true])
+    }
+
+    /// What this device can show of `session` before the Mac sends it.
+    private func atHand(_ session: String) -> Transcript? {
+        // Until the Mac shows the message it was started with.
+        if let launch = origin(of: session), launch.id == session || opening(of: session) != nil {
+            var transcript = Transcript(of: launch)
+            transcript.session = session
+            return transcript
+        }
+        let id = key(session)
+        guard let copy = copies.first(where: { key($0.transcript.session) == id }),
+              let listed = sessions.first(where: { $0.id == id }),
+              // With a later answer it would open at the wrong one, and jump.
+              copy.mark == listed.mark else { return nil }
+        return copy.transcript.asCopy(
+            of: session, isWorking: ["starting", "working", "waiting"].contains(listed.state))
+    }
+
+    /// Before leaving the open conversation. Not one that missed something since a drop.
+    private func keepCopy() {
+        guard let transcript, transcript.isLoaded, transcript.preview == nil, transcript.ended == nil,
+              isTranscriptCurrent else { return }
+        let id = key(transcript.session)
+        copies.removeAll { key($0.transcript.session) == id }
+        copies.insert(Copy(transcript: transcript, mark: sessions.first { $0.id == id }?.mark), at: 0)
+        copies = Array(copies.prefix(Self.copiesKept))
     }
 
     /// Whether `session` is pinned, including optimistic in-flight changes.
@@ -691,18 +734,12 @@ final class Gateway {
         (ContinuousClock.now - start).formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 2)))
     }
 
-    /// The screen `viewer` went away. SwiftUI can make a second one for the same session, as when
-    /// a sheet closes over it, and the first goes after the second has come: closing it then would
-    /// leave the second waiting for a conversation nobody asks for.
-    func close(_ session: String, on viewer: UUID) {
-        guard viewer == self.viewer else { return }
-        close(session)
-    }
-
     func close(_ session: String) {
         // A session opened since must not be closed by the screen going away.
         // It can have got its own name since the screen was made.
         guard let transcript, key(transcript.session) == key(session) else { return }
+        trail.note("close \(transcript.session)")
+        keepCopy()
         leaveReading()
         self.transcript = nil
         media.leave()
@@ -1005,7 +1042,8 @@ final class Gateway {
             return update(item.id) { $0.state = .failed(problem ?? "") }
         }
         var shown: Int?
-        if let transcript, transcript.isLoaded, key(transcript.session) == key(session) {
+        // A copy can lack some that say the same.
+        if let transcript, transcript.isLoaded, !isCopy, key(transcript.session) == key(session) {
             shown = transcript.count(of: message)
         }
         update(item.id) { item in
@@ -1662,6 +1700,7 @@ final class Gateway {
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }
                 isTranscriptCurrent = true
+                isCopy = false
                 // One started here is laid out already.
                 if transcript?.preview != nil { shown(session) }
             } else if case .ended(let session, _) = message, session == transcript?.session {

@@ -87,7 +87,7 @@ Above the editor, the context meter tracks input tokens against the model's work
 
 ## Session Agents override
 
-While [sub-agents](../subagents.md) run, they are [listed at the end of the transcript](transcript.md). Click one to switch the transcript and editor to it, or **All agents** to open the [Sub-agent Overview](agents.md#sub-agent-overview). The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
+While [sub-agents](../subagents.md) run, they are [listed on top of the editor](transcript.md). Click one to switch the transcript and editor to it, or **All agents** to open the [Sub-agent Overview](agents.md#sub-agent-overview). The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
 
 To change delegation for just this session without touching your global defaults, use `/agents`:
 
@@ -128,6 +128,8 @@ The first file is highlighted automatically. Press `Return` or `Tab` to insert i
 ## Dictation
 
 On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup.
+
+Pcode keeps your iPhone awake while its microphone is listening. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
 
 Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
 

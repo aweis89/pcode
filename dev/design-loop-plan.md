@@ -45,9 +45,8 @@ beyond the library hosts, no files, and nothing reaches the agent until the user
 - [x] Give pages Pcode's theme colours, so a mockup can match the window it is shown in.
 - [x] Sort a Markdown table by clicking a column heading.
 - [x] Click a box in a diagram to ask about it.
-- [x] Keep a small set of prompts to judge visuals by, and a way to count them in real sessions:
-      [visual-prompts.md](visual-prompts.md) and `make visuals-report`.
-- [ ] Count again after a week of use, against the numbers there from before.
+- [x] Check that models use the visuals when they help, with a fixed set of prompts from several
+      kinds of work, not one person's sessions: [visual-prompts](visual-prompts/README.md).
 
 ## Finishing
 
@@ -64,7 +63,7 @@ beyond the library hosts, no files, and nothing reaches the agent until the user
 
 ## Decided against
 
-Not to be built unless real use shows a need:
+Not to be built unless people using Pcode ask for it, in feedback or issues:
 
 - A `timeline` fence: layout tags and tables cover it.
 - A `mockup` wireframe language: raw SVG for still ones, HTML for clickable ones.

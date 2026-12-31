@@ -104,6 +104,17 @@ struct GUISandboxAllowlistTests {
         #expect(list.isEmpty)
     }
 
+    @Test func anAppThatWasOpenIsAllowedWithoutWhatItStarted() {
+        var list = GUIAllowlist()
+        list.borrow(200)
+        let table = processes(parents: [201: 200], bundles: [200: "com.example.Editor"])
+        #expect(list.allows(200, process: table) && !list.allows(201, process: table))
+        list.denied = ["com.example.editor"]
+        #expect(!list.allows(200, process: table))
+        list.remove(200)
+        #expect(list.isEmpty)
+    }
+
     @Test func parentCyclesTerminate() {
         var list = GUIAllowlist()
         list.admit(5)
@@ -663,21 +674,6 @@ struct GUISandboxLifecycleTests {
         #expect(refused["code"] as? String == "disabled")
     }
 
-    @Test @MainActor func declinedActivationSticksForTheSession() async {
-        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
-        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.isLocked = { false }
-        sandbox.access = .ask
-        let session = sandbox.session("s", directory: "/tmp")
-        var asked = 0
-        session.requestActivation = { decide in asked += 1; decide(false) }
-        let first = await sandbox.perform("tree", params: [:], session: session)
-        let second = await sandbox.perform("tree", params: [:], session: session)
-        #expect(first["code"] as? String == "declined")
-        #expect(second["code"] as? String == "declined")
-        #expect(asked == 1)
-    }
-
     @Test @MainActor func accessAsksByDefaultAndKeepsAnOldExplicitOff() {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         func access() -> GUISandbox.Access {
@@ -690,65 +686,6 @@ struct GUISandboxLifecycleTests {
         #expect(access() == .off)
         GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite).access = .allow
         #expect(access() == .allow)
-    }
-
-    @Test @MainActor func allowingWithoutAskingNeverPromptsEvenAfterADecline() async {
-        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
-        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.isLocked = { false }
-        let session = sandbox.session("s", directory: "/tmp")
-        var asked = 0
-        session.requestActivation = { decide in asked += 1; decide(false) }
-        _ = await sandbox.perform("tree", params: [:], session: session)
-        #expect(asked == 1)
-        sandbox.access = .allow
-        // Past the approval: what's refused next (a permission, or no app yet) depends on the Mac.
-        let reply = await sandbox.perform("tree", params: [:], session: session)
-        #expect(["permission", "no_app"].contains(reply["code"] as? String))
-        #expect(asked == 1)
-    }
-
-    @Test(arguments: [(GUISandbox.Access.allow, true), (.off, nil)] as [(GUISandbox.Access, Bool?)])
-    @MainActor func changingTheSettingSettlesAShowingPrompt(
-        access: GUISandbox.Access, expected: Bool?
-    ) async {
-        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
-        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.isLocked = { false }
-        let session = sandbox.session("s", directory: "/tmp")
-        var settled: [Bool?] = []
-        session.requestActivation = { [weak session] decide in
-            session?.settlePrompt = { settled.append($0); decide($0) }
-        }
-        async let reply = sandbox.perform("tree", params: [:], session: session)
-        for _ in 0..<50 where session.activationWaiters.isEmpty { await Task.yield() }
-        sandbox.access = access
-        let code = await reply["code"] as? String
-        #expect(settled == [expected])
-        #expect(access == .off ? code == "disabled" : ["permission", "no_app"].contains(code))
-    }
-
-    @Test @MainActor func concurrentActionsShareOnePromptAndADismissalIsNotADecline() async {
-        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
-        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.isLocked = { false }
-        sandbox.access = .ask
-        let session = sandbox.session("s", directory: "/tmp")
-        var pending: [(Bool?) -> Void] = []
-        session.requestActivation = { pending.append($0) }
-        async let first = sandbox.perform("tree", params: [:], session: session)
-        async let second = sandbox.perform("tree", params: [:], session: session)
-        // Let both reach the prompt before answering it.
-        for _ in 0..<50 where session.activationWaiters.count < 2 { await Task.yield() }
-        #expect(pending.count == 1)
-        pending.first?(nil)
-        let replies = await [first, second]
-        #expect(replies.allSatisfy { $0["code"] as? String == "unanswered" })
-        #expect(session.activation == .unasked)
-        // Asked again next time; an explicit refusal then sticks.
-        session.requestActivation = { $0(false) }
-        _ = await sandbox.perform("tree", params: [:], session: session)
-        #expect(session.activation == .declined)
     }
 
     @MainActor private func sandboxMissing(_ missing: GUISandboxPermission) -> GUISandbox {
@@ -898,19 +835,6 @@ struct GUISandboxLifecycleTests {
         sandbox.access = .off
         #expect(await reply["code"] as? String == "disabled")
         #expect(settled == 1)
-    }
-
-    @Test @MainActor func endingASessionReleasesWaitersOnItsPrompt() async {
-        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
-        let sandbox = GUISandbox(display: VirtualDisplay(backend: FakeBackend()), defaults: suite)
-        sandbox.isLocked = { false }
-        sandbox.access = .ask
-        let session = sandbox.session("s", directory: "/tmp")
-        session.requestActivation = { _ in }  // Never answered.
-        async let reply = sandbox.perform("tree", params: [:], session: session)
-        for _ in 0..<50 where session.activationWaiters.isEmpty { await Task.yield() }
-        sandbox.endSession("s")
-        #expect(await reply["code"] as? String == "unanswered")
     }
 
     @Test @MainActor func unreadableFocusRefusesTextUnlessARefWasChecked() {

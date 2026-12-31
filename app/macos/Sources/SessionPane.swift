@@ -363,6 +363,8 @@ final class SessionPane: ObservableObject, Identifiable {
     let treeStore: ConversationTreeStore
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = ActiveAgentsUIState()
+    /// The sub-agents listed on top of the editor.
+    @MainActor private(set) lazy var agentsPanel = AgentsPanelState(pane: self)
     weak var workerEditor: ComposerTextView?
     /// The agent no longer waits for the user in the live browser.
     var onLiveHandedBack: (@MainActor () -> Void)?
@@ -576,7 +578,7 @@ final class SessionPane: ObservableObject, Identifiable {
             if case .turnStarted(_, let isSide, _, _, _) = event, !isSide {
                 commandsStore.clearPostTurnFailedJobs()
             }
-            if Self.requiresImmediateInspectorUpdate(event) {
+            if Self.startsTurn(event) && !agentsStore.agents.isEmpty || Self.requiresImmediateInspectorUpdate(event) {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
                 agentsStore.apply(event, now: now)
@@ -593,6 +595,13 @@ final class SessionPane: ObservableObject, Identifiable {
                 pendingDeferredInspectorEvents?.append((event, now))
             }
         }
+    }
+
+    /// A new turn clears the finished sub-agents over the editor (`AgentsPanelState`), so a store
+    /// that holds any hears of it at once.
+    private static func startsTurn(_ event: HostEvent) -> Bool {
+        if case .turnStarted(_, let isSide, _, _, _) = event { return !isSide }
+        return false
     }
 
     /// Whether `events` ends inside an open main turn that delegated to a sub-agent, or has

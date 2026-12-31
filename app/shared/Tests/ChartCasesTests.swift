@@ -76,6 +76,35 @@ struct ChartCasesTests {
         }
     }
 
+    @Test func placesWhatHappenedBetweenLabels() {
+        func place(_ at: String, _ labels: [String]) -> Double? {
+            ChartSpec(shape: .line, title: "", unit: "", axis: "", labels: labels, series: []).place(of: at)
+        }
+        let hours = ["09:00", "10:00", "11:00"]
+        #expect(place("10:00", hours) == 1)
+        #expect(place("10:30", hours) == 1.5)
+        #expect(place("9:15", hours) == 0.25)
+        #expect(place("08:59", hours) == nil && place("11:01", hours) == nil && place("Deploy", hours) == nil)
+        // Past midnight.
+        let night = ["22:00", "23:00", "00:00", "01:00"]
+        #expect(place("23:30", night) == 1.5)
+        #expect(place("00:30", night) == 2.5)
+        #expect(place("12:00", night) == nil)
+        #expect(place("2026-03-02 12:00", ["2026-03-01", "2026-03-02", "2026-03-03"]) == 1.5)
+        #expect(place("2026-02-15", ["2026-01", "2026-02", "2026-03"]) == 1.5)
+        #expect(place("15", ["10", "20"]) == 0.5)
+        // The same moment, written another way.
+        #expect(place("9:00", hours) == 0 && place("9:00", ["08:00", "09:00"]) == 1)
+        #expect(place("2026-01-01", ["2026-01", "2026-02"]) == 0)
+        // Before the start is not a day later, except on a clock.
+        #expect(place("2019-01", ["2020-01", "2022-01", "2026-01"]) == nil)
+        #expect(place("-100", ["0", "1000", "2000"]) == nil)
+        // Names, and times out of order, have nothing between them.
+        #expect(place("10:30", ["login", "search"]) == nil)
+        #expect(place("2026-03-02", ["2026-03-03", "2026-03-01"]) == nil)
+        #expect(place("b", ["a", "c"]) == nil)
+    }
+
     @Test(arguments: fixture.tables)
     func chartsATable(_ table: Table) {
         #expect(ChartSpec(headers: table.headers, rows: table.rows) == table.chart?.spec)
