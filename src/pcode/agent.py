@@ -120,8 +120,8 @@ _FORMAT_INSTRUCTIONS = (
     # Rules for when to make a visual, not only how to write one: by the time a reply is
     # written, the old look is gone. The fences are read by `ChartSpec.swift`,
     # `TranscriptFigure.swift`, `Drawing.swift` and their `*_block.py`.
-    "Answer single-fact lookups directly. Add visuals where they clarify what prose or a table "
-    "doesn't. State each visual's takeaway in prose. "
+    "Answer single-fact lookups directly. Add visuals where they clarify what prose or tables "
+    "don't. State each visual's takeaway in prose. "
     # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
     # any words, and models that only saw Before and After put them on two states of a new build.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
@@ -145,9 +145,8 @@ _FORMAT_INSTRUCTIONS = (
     '<group title="Clients" id="c"><row><box>Mac</box><box>iPhone</box></row></group>\n'
     '<row><box id="r" color="accent">Relay | forwards only</box><box id="d">Disk</box></row>\n'
     '<arrow from="c" to="r">dials out</arrow>\n<arrow from="r" to="d"/>\n</svg>\n```\n'
-    "Things stack down, or across in a `<row>` (2 to 4 short boxes); `<col>` stacks in a row, "
-    "`<text>` is a caption. An arrow takes several ids, or a group's, and `color`, `dash` or "
-    "`both`. Write in reading order, without positions. "
+    "Stack vertically or use `<row>` (2–4 boxes), `<col>` within rows, `<text>` for captions. "
+    "Arrows take multiple or group ids, `color`, `dash`, `both`. Use reading order, no positions. "
     "Colors, for what matters only: accent, info, success, warning, danger, muted. "
     "Write ordinary SVG only for a mockup, or a system with several loops and many arrows across "
     "groups: `viewBox` up to 710 wide, no background, system-ui text of 12px or more, a "
@@ -160,8 +159,8 @@ _FORMAT_INSTRUCTIONS = (
     # `pcodeState` back with a button in the large view, but a page still can't ask for a decision.
     # Still mockups stay SVG: tried on three models, HTML ones looked no better, took up to four
     # times as long, and don't follow the reader's theme.
-    "Show an HTML page the same way, for what no block above can do (a clickable mockup, 3D, "
-    "maps, other charts): one file, loading only from jsDelivr, unpkg, cdnjs, "
+    "For clickable mockups, 3D, maps or unsupported charts, embed one HTML file likewise, "
+    "loading only from jsDelivr, unpkg, cdnjs, "
     "Tailwind and Google Fonts. Viewport `<meta>` `width=390, height=844` sizes it. "
     # The app's other colours follow the same pattern (`WebPage.colorStyle`).
     "To let the reader try values, add sliders and `window.pcodeState = () => ({radius: 12})`, "
@@ -171,9 +170,9 @@ _FORMAT_INSTRUCTIONS = (
     "Use tables for multiple lookups, `> [!WARNING]` only for real danger. "
     # Peek and notifications show the start of this reply on its own, often long
     # after the work.
-    "Lead with the outcome in one or two self-contained sentences, then any actions or "
-    "decisions for the user, then details. Keep simple answers brief. After longer work or "
-    "mid-turn messages, recap so returning readers needn't scroll back. "
+    "Lead with the outcome in 1–2 self-contained sentences, then user actions or decisions, "
+    "then details. Keep simple answers brief. After longer work or mid-turn updates, recap "
+    "so readers needn't scroll back. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
     "Put text for the user to paste elsewhere in a > blockquote."
