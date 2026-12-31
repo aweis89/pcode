@@ -202,6 +202,8 @@ Select text with the mouse and click **Add to Message**, or right-click the sele
 
 When the agent asks you something in its answer, click the question to quote it. Questions look like the rest of the text until you point at one, which highlights it. With several in one answer, click each one you want to reply to. Dragging and double-clicking still select text.
 
+Click a box in a diagram to ask about it, such as a service in a flow, a participant in a sequence or an entity in a schema. Pointing at one outlines it. The quote names the box, what it says and what it is linked to, so “why does this need a queue?” is enough. Mockups and other drawings made of plain shapes have no boxes to click.
+
 Quotes go with messages and `/btw` questions. Other commands and `!` shell lines leave them above the editor for the next message.
 
 ## Edit a prompt

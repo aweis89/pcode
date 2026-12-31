@@ -69,6 +69,14 @@ enum Drawing: Equatable, Sendable {
         }
     }
 
+    /// The boxes whose place is known.
+    var boxes: [DrawingBox] {
+        switch self {
+        case .svg(let drawing): drawing.boxes
+        case .mermaid(let drawing): drawing.boxes
+        }
+    }
+
     /// What to call its text in a menu.
     var format: String {
         switch self {

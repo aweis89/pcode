@@ -54,7 +54,11 @@ extension TranscriptDocumentView {
                 if let heading = tableHeading(at: point), event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]) {
                     sortTable(by: heading)
                 }
-                if pressMayAsk, let question = answerQuestion(at: point) { askAfterClick(about: question) }
+                if pressMayAsk, let question = answerQuestion(at: point) {
+                    askAfterClick { [weak self] in self?.ask(about: question) }
+                } else if pressMayAsk, let found = drawingBox(at: point) {
+                    askAfterClick { [weak self] in self?.ask(about: found) }
+                }
             }
         }
     }

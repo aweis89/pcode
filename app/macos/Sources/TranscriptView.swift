@@ -389,6 +389,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var tableSorts: [String: TableSort] = [:]
     /// The table with a heading under the pointer.
     weak var headingHover: TableBlockView?
+    /// The drawing with a box under the pointer.
+    weak var boxHover: DrawingView?
     /// Two-image comparisons auto-promoted from slider to side-by-side on inline expand.
     var autoSideBySideOnExpand: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
@@ -696,8 +698,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     override func mouseMoved(with event: NSEvent) {
-        var question: AnswerQuestion?, heading: TableHeading?
+        var question: AnswerQuestion?, heading: TableHeading?, box: BoxInDrawing?
         defer {
+            hoverBox(box)
             hoverQuestion(question)
             hoverHeading(heading)
         }
@@ -729,6 +732,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             NSCursor.pointingHand.set()
         } else if let found = tableHeading(at: point) {
             heading = found
+            NSCursor.pointingHand.set()
+        } else if let found = drawingBox(at: point) {
+            box = found
             NSCursor.pointingHand.set()
         } else if let idx = layoutEngine.itemIndex(atY: point.y),
                   items.indices.contains(idx),
@@ -772,6 +778,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func clearRowHover() {
         hoverQuestion(nil)
         hoverHeading(nil)
+        hoverBox(nil)
         setHoveredItemID(nil)
     }
 
@@ -915,6 +922,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
         case .codeBlock where item.figure != nil:
             actions += (mountedViews[item.id] as? FigureRowView)?.namedActions.map(action) ?? []
+            actions += drawingBoxes(inRow: item.id).map { box in
+                action("Add “\(box.box.name)” to message") { [weak self] in self?.ask(about: box) }
+            }
         case .codeBlock(_, _, _, let showHeader, _, _):
             let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
             let column = columnMetrics(forAvailableWidth: availableWidth)
