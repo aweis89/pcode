@@ -631,6 +631,12 @@ struct GUISandboxLifecycleTests {
         #expect(next["code"] as? String == "bad_args")
     }
 
+    /// Catalyst apps in the background ignore a click that says it is the first.
+    @Test func onlyAFirstClickIsRenumbered() {
+        #expect([0, 1, 2, 3].map { GUIInput.clickState($0, renumbered: true) } == [0, 3, 2, 3])
+        #expect([0, 1, 2, 3].map { GUIInput.clickState($0, renumbered: false) } == [0, 1, 2, 3])
+    }
+
     @Test func theAgentsClicksIgnoreTheKeysTheUserHolds() throws {
         let event = try #require(GUIInput.mouse(.leftMouseDown, at: .zero, button: .left, pid: .max))
         #expect(event.flags.rawValue == 0)

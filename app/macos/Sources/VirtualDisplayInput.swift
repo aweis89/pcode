@@ -31,15 +31,61 @@ enum GUIInput {
         }
     }
 
+    /// The click count to send for the `count`th click in a row. A Catalyst app in the background
+    /// ignores a first left click and whatever is dragged from it: to AppKit it only brings the
+    /// window forward. A third is let through, and UIKit, which counts for itself, takes it as one
+    /// tap. (A second would be made up to a whole double click.)
+    static func clickState(_ count: Int, renumbered: Bool) -> Int64 { count == 1 && renumbered ? 3 : Int64(count) }
+
+    /// Buttons that went down renumbered: the drag and the release are too.
+    private static var renumbered: Set<Grip> = []
+    /// Catalyst apps last clicked in a part that is AppKit's. UIKit is deaf after that, until a first
+    /// click in its own part, which it ignores as ever.
+    private static var deafened: Set<pid_t> = []
+
+    private enum Part { case appKit, uiKit }
+
+    /// Whose a point of a Catalyst app in the background is; nil for any other app. The toolbar, the
+    /// window's buttons and menus are AppKit's own: they take a first click, and a toolbar button
+    /// ignores a third.
+    private static func part(at point: CGPoint, pid: pid_t) -> Part? {
+        guard AXElement.application(pid).isBackgroundCatalyst else { return nil }
+        if GUIWindow.onScreen(of: pid).first(where: { $0.frame.contains(point) })?.isTransient == true { return .appKit }
+        return AXElement.hit(at: point, pid: pid)?.isInWindowFrame == true ? .appKit : .uiKit
+    }
+
+    /// Send one press, drag or release, with the click count that the app will act on.
+    private static func send(
+        _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags = []
+    ) {
+        func post(_ type: CGEventType, _ state: Int64) {
+            let event = mouse(type, at: point, button: button.cg, pid: pid)
+            event?.setIntegerValueField(.mouseEventClickState, value: state)
+            event?.flags = flags
+            self.post(event, to: pid)
+        }
+        let grip = Grip(pid: pid, button: Int64(button.cg.rawValue))
+        if type == .leftMouseDown {
+            renumbered.remove(grip)
+            if clicks == 1 {
+                switch part(at: point, pid: pid) {
+                case .appKit: deafened.insert(pid)
+                case .uiKit:
+                    if deafened.remove(pid) != nil { [.leftMouseDown, .leftMouseUp].forEach { post($0, 1) } }
+                    renumbered.insert(grip)
+                case nil: deafened.remove(pid)
+                }
+            }
+        }
+        post(type, clickState(clicks, renumbered: renumbered.contains(grip)))
+        if type == .leftMouseUp { renumbered.remove(grip) }
+    }
+
     static func click(at point: CGPoint, pid: pid_t, button: Button = .left, clicks: Int = 1) {
         let types = button.events
         post(mouse(.mouseMoved, at: point, button: button.cg, pid: pid), to: pid)
         for state in 1...max(1, min(clicks, 3)) {
-            for type in [types.down, types.up] {
-                let event = mouse(type, at: point, button: button.cg, pid: pid)
-                event?.setIntegerValueField(.mouseEventClickState, value: Int64(state))
-                post(event, to: pid)
-            }
+            for type in [types.down, types.up] { send(type, at: point, pid: pid, button: button, clicks: state) }
         }
     }
 
@@ -47,10 +93,7 @@ enum GUIInput {
     static func pointer(
         _ type: CGEventType, at point: CGPoint, pid: pid_t, button: Button, clicks: Int, flags: CGEventFlags
     ) {
-        let event = mouse(type, at: point, button: button.cg, pid: pid)
-        event?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
-        event?.flags = flags
-        post(event, to: pid)
+        send(type, at: point, pid: pid, button: button, clicks: clicks, flags: flags)
     }
 
     /// One of the user's own key events: repeats, modifiers and layout included.

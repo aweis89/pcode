@@ -186,10 +186,14 @@ Catalyst apps (Messages) in the background have traps of their own, measured on 
   from the app while ⌘ is down, so UIKit takes it as still held. Typed text goes as key 0, which
   is A, so after ⌘A its first event (20 characters) vanished every time. `GUIInput.letGo` posts
   the release again without ⌘.
-- **Posted left clicks are ignored** on rows, buttons and unfocused fields. Pauses, pressure, event
-  numbers, another event source and telling the app its window is key (`SLPSPostEventRecordTo`)
-  made no difference. So a click at a point presses the control there (`AXElement.control`). The
-  user's own clicks in the Apps tab are still posted.
+- **A posted single left click, or a drag, is ignored**: AppKit takes a first click on a background
+  window as only bringing it forward. Pauses, pressure, event numbers, another event source and
+  telling the app its window is key (`SLPSPostEventRecordTo`) made no difference; the click count
+  does. `GUIInput.clickState` sends 3 for 1, for the agent and the user's clicks in the Apps tab.
+  UIKit counts taps itself, so it is one tap, and a real double click after it is still two. With 2
+  it adds the tap it missed, a double click. The toolbar, window buttons and menus are AppKit's and
+  keep 1: a toolbar button ignores 3. After a click there UIKit ignores every click, until a first
+  one in its own part, so `send` posts that extra click then. Measured with taps, drags, carets and buttons.
 - **`AXPress` on a row can add it to the selection** (Messages' conversations) instead of opening
   it. `press` compares the list's `AXSelectedChildren` and presses the one other row to deselect
   it. With several selected already it leaves them.

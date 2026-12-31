@@ -431,6 +431,25 @@ final class AXElement: GUIAXNode {
         return Bundle(url: url)?.object(forInfoDictionaryKey: "UIDeviceFamily") != nil
     }
 
+    var isBackgroundCatalyst: Bool {
+        isCatalyst && NSRunningApplication(processIdentifier: pid)?.isActive == false
+    }
+
+    /// Whether this is in a Catalyst window's toolbar or one of its buttons. All that UIKit draws is
+    /// in one group of the window.
+    var isInWindowFrame: Bool {
+        var current = self
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        while deadline > .now {
+            let role = current.role
+            if role == "AXToolbar" { return true }
+            guard role != "AXWindow", let parent = current.parent else { return false }
+            if parent.role == "AXWindow" { return role != "AXGroup" }
+            current = parent
+        }
+        return false
+    }
+
     var isInWebPage: Bool {
         var current: AXElement? = self
         let deadline = Date(timeIntervalSinceNow: 0.5)
