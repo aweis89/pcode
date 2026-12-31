@@ -334,14 +334,15 @@ struct GUIActionTarget {
         guard let list, before.count == 1, let old = before.first, !CFEqual(old.element, element.element) else { return "" }
         for _ in 0..<6 {
             try? await Task.sleep(for: .milliseconds(100))
-            guard isOurs(element.pid) else { return "" }
+            guard isOurs(element.pid) else { return " Then the user began to use the app. Look again before you act." }
             let now = list.selectedChildren
+            if now.count == 1, CFEqual(now[0].element, element.element) { return "" }
             guard GUIGuards.added(element, to: old, in: now) else { continue }
             return old.perform(kAXPressAction as String)
                 ? " That selected it beside the row that was selected, so that one was deselected."
                 : " It is now selected beside the row that was: check before you act on the selection."
         }
-        return ""
+        return " Check with gui_screenshot that it did what you meant: the selection beside it didn't change as expected."
     }
 
     func click(_ params: [String: Any]) async -> [String: Any] {
@@ -408,8 +409,8 @@ struct GUIActionTarget {
         if posts {
             // In the background a Catalyst app ignores a posted click, so press what is there.
             // Text that has the keyboard is left to the click, which places the caret.
-            let isCatalyst = button == .left && clicks == 1 && AXElement.application(pid).isCatalyst
-            if isCatalyst, let control = AXElement.control(at: point, pid: pid), !(control.takesText && control.isFocused),
+            let isCatalyst = AXElement.application(pid).isCatalyst
+            if isCatalyst, button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid), !(control.takesText && control.isFocused),
                let pressed = await press(control) {
                 did = "Pressed the control at"
                 also = pressed
@@ -419,10 +420,17 @@ struct GUIActionTarget {
                 if isCatalyst { also = " This app may ignore a click there while in the background: check with gui_screenshot." }
             }
         } else {
-            guard button == .left, clicks == 1, let pressed = AXElement.press(at: point, pid: pid) else {
+            guard button == .left, clicks == 1, let control = AXElement.control(at: point, pid: pid) else {
                 return GUISandbox.inputFailure()
             }
-            did = pressed
+            if control.takesText, !control.isCatalyst {
+                guard control.pressOrFocus() else { return GUISandbox.inputFailure() }
+                did = "Focused the field at"
+            } else {
+                guard let pressed = await press(control) else { return GUISandbox.inputFailure() }
+                did = "Pressed the control at"
+                also = pressed
+            }
         }
         mark(point) { .click($0) }
         session.lastPID = pid
