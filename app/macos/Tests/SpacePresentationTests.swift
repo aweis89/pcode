@@ -282,18 +282,23 @@ struct SpacePresentationTests {
         window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
         window.orderBack(nil)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(500))
         let content = try #require(window.contentView)
 
-        // The sidebar button comes first after the traffic lights.
+        // The sidebar button comes after the traffic lights and any tabs.
         let icon = NSPoint(
-            x: WindowTitleBar.windowInset(for: workspace) + WindowTitleBarMetrics.toggleWidth / 2,
+            x: WindowTitleBar.windowInset(for: workspace)
+                + DestinationLayout.compactWidth(sidebarVisible: false, tabCount: workspace.tabs().count)
+                + WindowTitleBarMetrics.toggleWidth / 2,
             y: content.bounds.height - workspace.titlebarHeight / 2)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try #require(NSEvent.mouseEvent(
-                with: type, location: icon, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
-            try await Task.sleep(for: .milliseconds(50))
+        // The first clicks may come before the window has laid out.
+        for _ in 0..<20 where workspace.sidebar.autoHide {
+            try await Task.sleep(for: .milliseconds(100))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: icon, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+                try await Task.sleep(for: .milliseconds(50))
+            }
         }
         #expect(!workspace.sidebar.autoHide)
     }

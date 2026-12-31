@@ -646,7 +646,6 @@ struct InspectorSplit<MainContent: View>: View {
                 ZStack(alignment: .trailing) {
                     if isOverlay {
                         Color.black.opacity(colorScheme == .dark ? 0.34 : 0.18)
-                            .ignoresSafeArea()
                             .onTapGesture {
                                 closePanel()
                                 pane.focusInput()
@@ -692,7 +691,6 @@ struct InspectorSplit<MainContent: View>: View {
                 ZStack(alignment: .trailing) {
                     if btwIsFloatingOverlay {
                         Color.black.opacity(colorScheme == .dark ? 0.24 : 0.10)
-                            .ignoresSafeArea()
                             .onTapGesture {
                                 btwSession?.closeBtw()
                                 btwSession?.focus()
