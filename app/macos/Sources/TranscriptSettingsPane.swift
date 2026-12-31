@@ -46,8 +46,8 @@ struct TranscriptSettingsPane: View {
                 Toggle(isOn: $transcriptPrefs.foldThoughts) {
                     SettingLabel(
                         "Collapse finished thoughts",
-                        detail: "Shrinks the model's thinking to two lines once it moves on. Click a thought "
-                            + "to open it. The session info card can also hide thinking.")
+                        detail: "Folds a thought and its commands away once the next thought starts. Click them "
+                            + "to open them. The session info card can also hide thinking.")
                 }
                 .settingsAnchor("transcript.foldThoughts")
                 Toggle(isOn: $transcriptPrefs.foldFinishedWork) {

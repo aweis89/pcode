@@ -726,6 +726,9 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     let tapButton = DisclosureHeaderButton()
     private var steps: ThinkingSteps?
     private(set) var look: Look?
+    private var wellHeight: CGFloat = 0
+    /// How much of its end is not shown yet (`concealTail`).
+    private(set) var concealedTail: CGFloat = 0
     /// A click folds or unfolds the thought: it is too long for the preview, and settled.
     private(set) var isExpandable = false
     /// Where thoughts fold on their own, an open one always shows that it can.
@@ -1044,9 +1047,11 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
             x: Self.textX, y: (baseline - (label.firstLineBaseline() ?? 0)).rounded(),
             width: labelWidth, height: labelTextHeight)
         let height = textY + textHeight + top
+        wellHeight = max(0, height - Self.wellMargin * 2)
         well.frame = CGRect(
-            x: -Self.wellOutset, y: Self.wellMargin,
-            width: width + Self.wellOutset * 2, height: max(0, height - Self.wellMargin * 2))
+            x: -Self.wellOutset, y: Self.wellMargin, width: width + Self.wellOutset * 2, height: wellHeight)
+        concealedTail = 0
+        textView.layer?.mask = nil
 
         let midY = baseline - header.opticalRise(header.labelFont(typography))
         glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)
@@ -1061,6 +1066,28 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         tapButton.setAccessibilityLabel(look == .folded ? "Show the whole thought" : "Fold this thought")
         configureChevron(animated: animatesChevron)
         return height
+    }
+
+    /// End the well `tail` points early, hiding the text past it. What just arrived shows as
+    /// the view scrolls to it, while the spinner under the well stays where it is.
+    func concealTail(_ tail: CGFloat) {
+        // The label's line always shows.
+        let tail = look == .live ? min(max(0, tail), max(0, wellHeight - textView.frame.minY)) : 0
+        guard abs(tail - concealedTail) > 0.01 else { return }
+        concealedTail = tail
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        well.frame.size.height = wellHeight - tail
+        if tail > 0 {
+            let mask = textView.layer?.mask ?? CALayer()
+            mask.backgroundColor = .black
+            mask.frame = CGRect(
+                x: 0, y: 0, width: textView.bounds.width, height: max(0, well.frame.maxY - textView.frame.minY))
+            textView.layer?.mask = mask
+        } else {
+            textView.layer?.mask = nil
+        }
+        CATransaction.commit()
     }
 
     /// `text` with its first line starting `indent` points in, after the label.

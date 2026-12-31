@@ -7,7 +7,8 @@ import SwiftUI
 /// It heads the work in progress, right after the last text and above the running calls, so
 /// what changes is below it: calls fold in under it and it stays where it is. It is the first
 /// group of that work when there is one, whose counts it shows, and a row of its own until
-/// then. While text streams there is none, since the text is what is live. Calls that don't
+/// then. Under a thought that is streaming it is only the spinner and the clock. While the
+/// answer streams there is none, since the text is what is live. Calls that don't
 /// fold (grouping is off) would push it off screen, so there it comes last instead.
 enum LiveHeading {
     /// The heading's own row, while the work in progress has no group to head it.
@@ -19,14 +20,12 @@ enum LiveHeading {
 
     static func isOwnRow(_ item: TranscriptItem) -> Bool { item.id == rowID }
 
-    /// Make a row of `rows` the heading, returning its ID; nil while a thought streams, or
-    /// with nothing said yet. `folds` is whether finished calls fold into groups.
+    /// Make a row of `rows` the heading, returning its ID; nil with nothing said yet. `folds` is whether finished calls fold into groups.
     static func place(in rows: inout [TranscriptItem], folds: Bool) -> String? {
         guard !rows.isEmpty else { return nil }
         var start = rows.count
         while folds, start > 0, isWork(rows[start - 1]) { start -= 1 }
         guard start < rows.count else {
-            if rows.last?.isStreamingThought == true { return nil }
             rows.append(ownRow(spacingAfter: spacingAfter(isLast: true)))
             return rowID
         }
@@ -88,6 +87,8 @@ final class LiveHeadingSight: ObservableObject {
 @MainActor
 final class LiveHeadingModel: ObservableObject {
     struct Row: Equatable {
+        /// Whether the line under the spinner shows. Its room is kept, so nothing moves.
+        var showsPhase = true
         /// The group's counts, empty for the heading's own row.
         var summary = ""
         var canExpand = false
@@ -206,6 +207,8 @@ struct LiveHeadingView: View {
                     .transition(leavesFirst)
                 line(row)
                     .frame(height: ToolRowHeader.height)
+                    // Silence is news even under a thought.
+                    .opacity(row.showsPhase || session.quietSince != nil ? 1 : 0)
                     .transition(leavesFirst)
             }
         }

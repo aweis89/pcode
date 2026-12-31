@@ -631,7 +631,7 @@ struct ToolGroupPayload: Equatable {
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
         if let section {
             // Open, the note itself follows; collapsed, the counts are at the row's end.
-            parts.append(SummaryPart(text: isExpanded ? "Show less" : section.title, role: .head))
+            parts.append(SummaryPart(text: isExpanded ? section.openTitle : section.title, role: .head))
             guard !capped else { return parts }
             parts.append(SummaryPart(text: toolCountText, role: .category))
             parts += categories.map { SummaryPart(text: label($0), role: .category) }

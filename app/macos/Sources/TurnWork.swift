@@ -85,9 +85,7 @@ extension ToolGrouper.Projection {
             while end < items.count, !Self.startsSegment(items[end]) { end += 1 }
             defer { start = end }
             let turn = items[start]
-            guard TurnWork.opensTurn(turn), !itemized.contains(turn.id),
-                  let answer = Self.finishedAnswerStart(in: items, start + 1..<end),
-                  !items[start + 1..<answer].contains(where: Self.isLive)
+            guard !itemized.contains(turn.id), let answer = Self.foldableAnswerStart(in: items, turn: start..<end)
             else { continue }
 
             var foldCount = 0
@@ -136,6 +134,15 @@ extension ToolGrouper.Projection {
     static func startsSegment(_ item: TranscriptItem) -> Bool {
         if case .prompt(_, _, true) = item.payload { return true }
         return TurnWork.opensTurn(item)
+    }
+
+    /// Where the answer of `turn` starts, once everything above it can fold.
+    static func foldableAnswerStart(in items: [TranscriptItem], turn: Range<Int>) -> Int? {
+        let rows = turn.lowerBound + 1..<turn.upperBound
+        guard TurnWork.opensTurn(items[turn.lowerBound]), let answer = finishedAnswerStart(in: items, rows),
+              !items[rows.lowerBound..<answer].contains(where: isLive)
+        else { return nil }
+        return answer
     }
 
     /// The first row of the last message in `range` that carries the copy action.

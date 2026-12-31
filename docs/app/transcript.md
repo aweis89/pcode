@@ -66,14 +66,14 @@ Once a turn finishes, everything between your prompt and the answer folds into o
 
 When the agent ends on a short last word ("already covered above") after a fuller write-up, the **Answer** heading sits on the write-up, and `/copy` offers both.
 
-The model's reasoning sits in a soft box under a label such as `Thought 6s`, so you can tell it from the answer at a glance. It is open while the model thinks. Once the model moves on, it folds to a two-line preview, so a long turn stays easy to scan; click it to read the rest, and click its label to fold it again. A thought you have selected text in, or scrolled back to read, stays open.
+The model's reasoning sits in a soft box under a label such as `Thought 6s`, so you can tell it from the answer at a glance. It stays open while the commands it led to run, so you can see why they are running. When the next thought starts, the finished step folds into one row above it, such as `3 earlier steps`; click that row to see each thought with its commands, in order. Before a message or the answer, a thought folds to a two-line preview; click it to read the rest, and click its label to fold it again. A thought you have selected text in, or scrolled back to read, stays open.
 
 Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or `/show-thinking`:
 
 | Choice | Command | What you see |
 |---|---|---|
 | **Show** | `/show-thinking on` | Every thought in full |
-| **Auto-collapse** (default) | `/show-thinking auto` | Finished thoughts as two-line previews |
+| **Auto-collapse** (default) | `/show-thinking auto` | The current thought in full, earlier steps in one row |
 | **Hide** | `/show-thinking off` | No thoughts |
 
 `⌃⌘T` and the eye in the title bar hide thinking and bring it back (in Peek, there is a button above the composer). Hidden thoughts stay recorded and appear immediately when turned back on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.

@@ -261,6 +261,7 @@ final class TranscriptFolding {
             foldFinishedWork: settings.foldsFinishedWork && !settings.isFinding,
             itemizedTurnIDs: Set(itemizedTurnRows.keys),
             turnElapsed: turnElapsed,
+            foldSteps: settings.foldsStepsNow,
             foldSections: settings.foldsSectionsNow,
             heldSectionIDs: Set(heldSectionRows.keys))
     }
@@ -432,12 +433,53 @@ final class TranscriptFolding {
         }
         let projection = projectHoldingTurnFolds(
             in: context, turnFolds: turnFolds, bypassCommandSectionHolds: bypassCommandSectionHolds, run: run)
-        guard context.settings.foldsSectionsNow, turnFolds != .all else { return projection }
-        let held = sectionFoldsToHold(projection, turnFolds: turnFolds, in: context)
+        guard turnFolds != .all else { return projection }
+        var held: [String: [String]] = [:]
+        if context.settings.foldsSectionsNow {
+            held = sectionFoldsToHold(projection, turnFolds: turnFolds, in: context)
+        }
+        if context.settings.foldsStepsNow {
+            held.merge(stepFoldsToHold(projection, turnFolds: turnFolds, in: context)) { section, _ in section }
+        }
         guard !held.isEmpty else { return projection }
         heldSectionRows.merge(held) { _, new in new }
         return projectHoldingTurnFolds(
             in: context, turnFolds: turnFolds, bypassCommandSectionHolds: bypassCommandSectionHolds, run: run)
+    }
+
+    /// The steps of the turn on display that `projection` newly folds and that have to wait, by
+    /// their thought's ID, with the rows on display each would take.
+    private func stepFoldsToHold(
+        _ projection: ToolGrouper.Projection, turnFolds: TurnFolds, in context: FoldContext
+    ) -> [String: [String]] {
+        let rows = context.rows
+        var held: [String: [String]] = [:]
+        var newIDs: Set<String>?
+        var end = rows.count
+        for index in rows.indices.reversed() {
+            let row = rows[index]
+            if ToolGrouper.Projection.startsSegment(row) { break }
+            guard EarlierSteps.belongsToRun(row) || LiveHeading.isOwnRow(row), !EarlierSteps.isRow(row) else {
+                end = index
+                continue
+            }
+            guard EarlierSteps.startsStep(row) else { continue }
+            defer { end = index }
+            guard let owner = projection.groupIDByRawItemID[row.id], owner.hasPrefix(EarlierSteps.idPrefix)
+            else { continue }
+            // The reader closing the row takes its steps with it.
+            if let group = context.indexByID[owner], case .toolGroup(let payload) = rows[group].payload,
+               payload.isExpanded { continue }
+            let surviving = newIDs ?? Set(projection.items.map(\.id))
+            newIDs = surviving
+            let leaving = (index..<end).filter { !surviving.contains(rows[$0].id) }
+            let rowIDs = leaving.map { rows[$0].id }
+            let waits = turnFolds == .clearOfReader || context.isScrolledBack
+                ? turnFoldDisturbsReader(rowIDs, in: context)
+                : leaving.contains { isRowInUse(at: $0, in: context) } || rowIDs.contains(where: context.wouldMoveVisibleAnswer)
+            if waits { held[row.id] = rowIDs }
+        }
+        return held
     }
 
     /// The sections `projection` newly folds that have to wait, with the rows on display each

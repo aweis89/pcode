@@ -132,6 +132,15 @@ struct TranscriptLayoutEngine {
         }
     }
 
+    /// Keep at least `height` for a row, however short its content, until it is released
+    /// (`setTailRatchet`) or outgrows it.
+    mutating func reserveHeight(at index: Int, _ height: CGFloat) {
+        guard entries.indices.contains(index), height > entries[index].height else { return }
+        entries[index].minHeight = roundToPixel(height)
+        entries[index].isMeasured = false
+        mayHaveUnmeasured = true
+    }
+
     /// Update an entry's `spacingAfter`, shifting trailing `yOffset`s and recomputing `totalHeight`.
     mutating func updateSpacingAfter(at index: Int, spacingAfter: CGFloat) {
         guard entries.indices.contains(index) else { return }

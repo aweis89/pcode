@@ -2,7 +2,8 @@ import AppKit
 import Testing
 @testable import Pcode
 
-/// Written-out thoughts: open while the model thinks, folded to two lines once it moves on.
+/// Written-out thoughts: open while the model thinks and runs the calls they led to, folded to
+/// two lines once it moves on.
 @MainActor struct ThoughtFoldTests {
     static let long = Array(repeating: "The query matches values rather than labels, so it returns nothing here.", count: 12)
         .joined(separator: " ")
@@ -23,6 +24,8 @@ import Testing
         reducer = TranscriptEventReducer(documentView: scroll.transcriptDocumentView)
         doc.showThinking = true
         doc.foldsThoughts = true
+        doc.groupTools = true
+        doc.foldsFinishedWork = true
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
     }
 
@@ -43,6 +46,8 @@ import Testing
         reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "a.py", command: "", purpose: ""), reveal: false)
     }
 
+    private func note(_ text: String = "Next.") { reducer.apply(.message(markdown: text), reveal: false) }
+
     @Test func foldsOnceSomethingFollows() throws {
         reducer.apply(.thinkingDelta(Self.long), reveal: false)
         #expect(card?.look == .live)
@@ -50,7 +55,11 @@ import Testing
         // Its last lines are still being read, and the model may think on.
         #expect(card?.look == .live)
         let open = height
+        // The calls it led to run under it.
         call("t1")
+        #expect(card?.look == .live)
+        #expect(height == open)
+        note()
         #expect(card?.look == .folded)
         #expect(card?.isExpandable == true)
         #expect(height < open / 3)
@@ -107,13 +116,13 @@ import Testing
         let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
         doc.textSelection.select(TranscriptSelection(
             anchor: .init(itemIndex: index, utf16Offset: 4), focus: .init(itemIndex: index, utf16Offset: 40)))
-        call("t1")
+        note()
         #expect(card?.look == .open)
     }
 
     @Test func aThoughtThatFitsThePreviewHasNothingToOpen() throws {
         reducer.apply(.thinking(text: "Nothing was sent.", elapsedSeconds: 2), reveal: false)
-        call("t1")
+        note()
         #expect(card?.look == .folded)
         #expect(card?.isExpandable == false)
         let folded = height
@@ -146,7 +155,7 @@ import Testing
         reducer.apply(.thinkingDelta(Self.long), reveal: true)
         doc.setPaneActive(false)
         reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: true)
-        call("t1")
+        note()
         doc.setPaneActive(true)
         #expect(card?.look == .folded)
     }
@@ -159,14 +168,14 @@ import Testing
         let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
         doc.textSelection.select(TranscriptSelection(
             anchor: .init(itemIndex: index, utf16Offset: 4), focus: .init(itemIndex: index, utf16Offset: 40)))
-        call("t1")
+        note()
         #expect(card?.look == .open)
     }
 
     @Test func aThoughtTheReaderFoldedOpensAgainAndCopiesWithItsLineBreaks() throws {
         doc.foldsThoughts = false
         reducer.apply(.thinking(text: "First.\n\nSecond.", elapsedSeconds: 2), reveal: false)
-        call("t1")
+        note()
         let index = try #require(doc.items.firstIndex { $0.kind == .thinking })
         let open = doc.plainTextForCopy(at: index)
         #expect(open.contains("\n"))
@@ -189,6 +198,8 @@ import Testing
         reducer.apply(.thinking(text: "**Checking pins**", elapsedSeconds: 1), reveal: false)
         call("t1")
         reducer.apply(.thinking(text: "Third.", elapsedSeconds: 1), reveal: false)
+        #expect(thoughts.map(\.payload.text) == ["Third."])
+        doc.toggleExpansionForAccessibility(id: try #require(doc.items.first(where: EarlierSteps.isRow)?.id))
         #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond.", "**Checking pins**", "Third."])
     }
 

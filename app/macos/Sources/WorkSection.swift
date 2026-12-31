@@ -4,8 +4,10 @@ import Foundation
 /// the work that followed it, shown as the note's opening words. See "Sections of a running
 /// turn" in `dev/quiet-transcript.md`.
 struct WorkSection: Equatable {
-    /// The note's opening paragraph as plain text.
+    /// The note's opening paragraph as plain text, or what else the row stands for.
     let title: String
+    /// What the row says once it is open and the note itself follows.
+    var openTitle = "Show less"
 
     static let idPrefix = "work-section-"
 

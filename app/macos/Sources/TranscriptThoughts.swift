@@ -18,20 +18,35 @@ extension TranscriptDocumentView {
         relayThought(at: index)
     }
 
-    /// Something is about to follow the last thought, so it takes the look it keeps. Not when
-    /// it settles: the model may well go on thinking, and the reader finishes the last lines.
-    /// But before what follows lands: folding later would pull that up the screen.
-    func restAwakeThought() {
+    /// Whether `item`, arriving at the end, moves on from the thought before it. The calls that
+    /// thought led to don't: it stays open over them, to say what they are for.
+    static func movesOnFromThought(_ item: TranscriptItem) -> Bool {
+        if case .note = item.payload { return false }
+        return item.depth == 0 && !Narration.isToolLike(item)
+    }
+
+    /// The model is about to move on from the last thought and its calls, so the thought takes
+    /// the look it keeps. Before what follows lands: folding later would pull that up the
+    /// screen. `redraws` is false when its step is about to fold away (`EarlierSteps`).
+    /// Returns the thought.
+    @discardableResult
+    func restAwakeThought(redraws: Bool = true) -> String? {
         // A note can land in the middle of one; it rests once it has settled.
         guard let id = awakeThoughtID, indexOfRawItem(id: id).map({ rawItems[$0].isStreamingThought }) != true
-        else { return }
+        else { return nil }
         awakeThoughtID = nil
-        guard !isReloadingHistory, let index = itemIndexByID[id] else { return }
+        guard !isReloadingHistory, let index = itemIndexByID[id] else { return nil }
         // Not while the reader has text in it selected, or scrolled back to read it.
         let isScrolledBackTo = following.mode == .userScrolledUp && !following.isHoldingAnswer && isRevealRowInView(id)
         if foldsThoughts, !folding.toggledThoughtIDs.contains(id), foldContext.isInUse(items[index]) || isScrolledBackTo {
             folding.toggleThought(id)
         }
+        if redraws { relayRestedThought(at: index) }
+        return id
+    }
+
+    func relayRestedThought(at index: Int) {
+        layoutEngine.setTailRatchet(at: index, active: false)
         // Folded with its top above the viewport, it would leave a following reader on blank
         // space, with what comes next landing out of sight above.
         if following.followsBottom, let scrollView = enclosingScrollView,
