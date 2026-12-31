@@ -1918,6 +1918,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if let existingIdx = itemIndexByID[item.id] {
             let existing = items[existingIdx]
             removeAttributedCache(for: item.id)
+            dropSelection(inSortedTable: existing, at: existingIdx, becoming: item)
             if existing.kind == item.kind {
                 // In grouped mode, projection may have assigned this row a stretch's trailing
                 // spacing or stacked 0pt gap; preserve that across in-place content updates.

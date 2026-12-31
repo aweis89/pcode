@@ -20,7 +20,8 @@ import Testing
         ["900 KiB", "1 MiB"],
         ["450 ms", "1.2 s", "3 min", "2 h"],
         ["950", "1.2k", "3M"],
-        ["$900K", "$1.2M"],
+        ["$900K", "$1.2M", "$3B"],
+        ["4K", "3M", "1.2G"],
         ["9 MB/s", "1 GB/s"],
         // Nothing needs no unit.
         ["0", "5 ms", "1 s"],
@@ -48,7 +49,7 @@ import Testing
     /// Sizes that can't be told apart for sure are never compared as numbers.
     @Test func unclearNumbersAreText() {
         // A comma that may be a decimal point, two currencies, and units of different things.
-        for cells in [["1,5", "1,25"], ["$5", "€3"], ["5 ms", "3 MB"], ["5 MB", "3 MB/s"], ["5", "3 ms"]] {
+        for cells in [["1,5", "1,25"], ["$5", "€3"], ["5 ms", "3 MB"], ["5 MB", "3 MB/s"], ["5", "3 ms"], ["4K", "512B"]] {
             #expect(sorted(cells) == cells.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, "\(cells)")
         }
         #expect(ColumnAlignment.figure("1,5") == nil && ColumnAlignment.figure("1,234")?.amount == 1234)
@@ -213,6 +214,36 @@ import Testing
         try fixture.send(.leftMouseUp, point)
         #expect(try fixture.grid.sort == TableSort(column: 1))
         #expect(fixture.doc.visibleRect.minY == top)
+    }
+
+    /// A row that streams in lands among the others, so a selection's places no longer hold.
+    @Test func aRowArrivingInASortedTableDropsTheSelection() throws {
+        func table(_ rows: String...) throws -> TranscriptItem {
+            let text = (["| A | B |", "|---|---|"] + rows).joined(separator: "\n")
+            guard case .table(let parsed)? = TranscriptMarkdown.parseBlocks(text).first else { throw CancellationError() }
+            return TranscriptItem(id: "t", payload: .table(parsed))
+        }
+        let fixture = try Fixture("| A | B |\n|---|---|\n| m | 1 |\n| z | 2 |")
+        try fixture.click(0)
+        let cell = NSRange(location: 4, length: 1)
+        fixture.doc.textSelection.select(TranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: cell.location), focus: .init(itemIndex: 0, utf16Offset: NSMaxRange(cell))))
+        #expect(fixture.doc.selectedPlainText() == "m")
+        // One that lands last changes nothing before it.
+        fixture.doc.upsertItem(try table("| m | 1 |", "| z | 2 |", "| zz | 3 |"))
+        #expect(fixture.doc.selectedPlainText() == "m")
+        fixture.doc.upsertItem(try table("| m | 1 |", "| z | 2 |", "| zz | 3 |", "| a | 4 |"))
+        #expect(fixture.doc.selectedPlainText().isEmpty)
+        #expect(try fixture.names == ["a", "m", "z", "zz"])
+    }
+
+    @Test func aClickBesideAClippedTableSortsNothing() throws {
+        let words = String(repeating: "wide", count: 12)
+        let fixture = try Fixture("| \(words)1 | \(words)2 | \(words)3 | \(words)4 |\n|---|---|---|---|\n| a | b | c | d |\n| e | f | g | h |", width: 420)
+        let view = try fixture.view
+        #expect(try fixture.grid.frame.width > view.scrollView.frame.width)
+        #expect(view.heading(at: CGPoint(x: view.scrollView.frame.maxX - 4, y: 8)) != nil)
+        #expect(view.heading(at: CGPoint(x: view.scrollView.frame.maxX + 4, y: 8)) == nil)
     }
 
     @Test func aTableOfOneRowHasNothingToSort() throws {

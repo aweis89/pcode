@@ -1126,7 +1126,8 @@ final class TableBlockView: NSView, TranscriptRowHosting {
 
     /// The column whose heading is under `point`, to sort by.
     func heading(at point: CGPoint) -> Int? {
-        gridView.heading(at: gridPoint(point))
+        // Past the scroll view, the grid goes on unseen.
+        scrollView.frame.contains(point) ? gridView.heading(at: gridPoint(point)) : nil
     }
 
     func setHoveredHeading(_ column: Int?) {

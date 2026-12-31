@@ -36,6 +36,16 @@ extension TranscriptDocumentView {
         }
     }
 
+    /// A row that arrives in a sorted table lands among the others, and what was selected is no
+    /// longer where it was.
+    func dropSelection(inSortedTable old: TranscriptItem, at index: Int, becoming new: TranscriptItem) {
+        guard let sort = tableSorts[old.id], let selection = textSelection.selection,
+              [selection.lower.itemIndex, selection.upper.itemIndex].contains(index),
+              case .table(let before) = old.payload, case .table(let after) = new.payload, before != after,
+              !after.sorted(by: sort).plainText.hasPrefix(before.sorted(by: sort).plainText) else { return }
+        textSelection.select(nil)
+    }
+
     /// What a click on each heading would do, for VoiceOver.
     func tableSortActions(for table: MarkdownTable, row id: String) -> [(String, () -> Void)] {
         guard table.isSortable else { return [] }
