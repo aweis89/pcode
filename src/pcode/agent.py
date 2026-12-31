@@ -21,7 +21,6 @@ from pydantic_ai.capabilities import (
 from pydantic_ai.exceptions import ModelRetry, ToolFailed, UnexpectedModelBehavior
 from pydantic_ai.messages import Authority
 from pydantic_ai.models import Model
-from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.toolsets import CombinedToolset
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
@@ -68,9 +67,8 @@ from pcode.workspace import WorkspaceGuard
 apply_upstream_patches()
 
 if TYPE_CHECKING:
-    from pydantic_ai.models.openai_codex import OpenAICodexModel
-
     from pcode.advisor import AdvisorChoice
+    from pcode.llm_proxy import ChatGPTModel
 
 # Harness gives a child its own usage counter only when its `SubAgent` carries
 # `usage_limits`; without one the child shares the parent's counter and silently
@@ -784,23 +782,12 @@ def _create_worker(
     )
 
 
-def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
-    """Build a Codex model on pcode's stored login, else the CLI's `auth.json`.
-
-    Supports both `openai-codex:MODEL` (default profile) and
-    `openai-codex@PROFILE:MODEL` (named account profile). Without a pcode store
-    on the default profile, the provider reads the CLI file at construction time
-    and keeps refreshed tokens in memory only.
-    """
-    # Imported here, not at module level: `openai_codex` loads the whole OpenAI
-    # SDK (about 0.3 s), which a session on any other provider never uses.
-    from pydantic_ai.models.openai_codex import OpenAICodexModel
-    from pydantic_ai.providers.openai_codex import OpenAICodexProvider
-
+def codex_model(model: str, *, profile: str | None = None) -> ChatGPTModel:
+    """Use only the selected pcode ChatGPT registration, never CLI or API credentials."""
     from pcode.accounts import DEFAULT_PROFILE, parse_model_spec, profile_credentials_path
     from pcode.auth import LoginError
-    from pcode.codex_login import CredentialStore, credential_source, have_credentials
-    from pcode.llm_proxy import ProxiedCodexProvider
+    from pcode.codex_login import have_credentials
+    from pcode.llm_proxy import ChatGPTModel, ChatGPTProvider
 
     parsed = parse_model_spec(model)
     effective_profile = profile if profile is not None else parsed.profile
@@ -812,7 +799,7 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
 
     proxy = os.environ.get("PCODE_LLM_PROXY", "").strip()
     if effective_profile in (None, DEFAULT_PROFILE):
-        source = credential_source()
+        path = None
     else:
         path = profile_credentials_path("openai-codex", effective_profile)
         if not have_credentials(path):
@@ -820,31 +807,17 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
                 f"No stored OpenAI Codex login for profile '{effective_profile}'. "
                 f"Run /login openai-codex@{effective_profile} to sign in."
             )
-        source = CredentialStore(path)
-    if proxy:
-        provider = ProxiedCodexProvider(proxy, credential_source=source)
-    elif source is not None:
-        provider = OpenAICodexProvider(credential_source=source)
-    else:
-        provider = None
-    # Subscription endpoints reject the explicit cache markers that Harness
-    # Planning adds after write_plan. Keep the native provider/auth/model name;
-    # override only this advertised capability (verified against AI 2.43.0).
-    # The tool-search deferral and addition modes come from the provider's
-    # profile, which layers `OpenAIProvider.model_profile` under the Codex
-    # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
     from pcode.preferences import supports_persistent
 
-    model_type = OpenAICodexModel
+    model_type = ChatGPTModel
     if supports_persistent(model):
         from pcode.persistent import AstraCodexModel
 
         model_type = AstraCodexModel
-    return model_type(
-        model_id,
-        profile=OpenAIModelProfile(openai_supports_prompt_cache_breakpoints=False),
-        **({"provider": provider} if provider is not None else {}),
-    )
+    result = model_type(model_id, provider=ChatGPTProvider(proxy, path=path))
+    account = f"@{effective_profile}" if path else ""
+    result._pcode_model_spec = f"openai-codex{account}:{model_id}"
+    return result
 
 
 def openai_model(model: str, provider_factory=None) -> Model | str:

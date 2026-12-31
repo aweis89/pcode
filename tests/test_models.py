@@ -41,8 +41,8 @@ def test_provider_filter_matches_exact_names(monkeypatch, tmp_path, allowed):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
-    (tmp_path / ".codex").mkdir()
-    (tmp_path / ".codex" / "auth.json").touch()
+    monkeypatch.setenv("PCODE_CODEX_CREDENTIALS_FILE", str(tmp_path / "plan.json"))
+    (tmp_path / "plan.json").touch()
     save_preferences(model_providers=allowed)
     providers = active_providers("openai:custom")
     assert providers == {"openai-codex", "anthropic"}
@@ -94,6 +94,8 @@ def test_codex_presence_not_contents(monkeypatch, tmp_path):
     auth = directory / "auth.json"
     auth.write_text("synthetic-not-even-json")
     monkeypatch.setenv("CODEX_HOME", str(directory))
+    assert "openai-codex" not in active_providers("anthropic:custom")
+    monkeypatch.setenv("PCODE_CODEX_CREDENTIALS_FILE", str(auth))
     # Reading pcode's own preferences is allowed; the provider's credential is not.
     read_text = Path.read_text
     forbidden = Mock(side_effect=AssertionError("must not read"))

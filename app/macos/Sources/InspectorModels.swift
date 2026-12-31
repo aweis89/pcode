@@ -643,6 +643,7 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
     let mcpServer: String
     let mcpTool: String
     let command: String
+    let purpose: String
     let detail: String
     /// Bounded raw JSON arguments for non-shell tools (formatted lazily on expand).
     let arguments: String
@@ -671,6 +672,7 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
         mcpServer: String = "",
         mcpTool: String = "",
         command: String,
+        purpose: String = "",
         detail: String = "",
         arguments: String = "",
         output: String = "",
@@ -694,6 +696,7 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
         self.mcpServer = mcpServer
         self.mcpTool = mcpTool
         self.command = command
+        self.purpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
         self.detail = detail
         self.arguments = arguments
         self.output = output
@@ -727,9 +730,14 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
         toolKind == .mcp && unwrappedToolName.lowercased() == "mcp_call"
     }
 
+    private var hasShellPurpose: Bool {
+        isShell && !purpose.isEmpty && !command.isEmpty && purpose != command
+    }
+
     var displayTitle: String {
         switch toolKind {
         case .shell:
+            if hasShellPurpose { return purpose }
             if !detail.isEmpty { return detail }
             return command
         case .mcp:
@@ -761,11 +769,11 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Secondary one-line summary shown under `displayTitle` for non-shell tools when distinct.
+    /// Secondary one-line summary shown under `displayTitle` when distinct.
     var displaySubtitle: String? {
         switch toolKind {
         case .shell:
-            return nil
+            return hasShellPurpose ? command : nil
         case .mcp:
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { return nil }
@@ -795,7 +803,7 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
     var titleIsCode: Bool {
         switch toolKind {
         case .shell:
-            return true
+            return !hasShellPurpose
         case .mcp:
             return !isMCPSearch
         case .other:

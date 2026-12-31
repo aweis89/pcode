@@ -342,7 +342,7 @@ def test_codex_uses_local_budget_instead_of_hosted_clock():
             for body in bodies:
                 assert body["reasoning"]["effort"] == "disabled"
                 assert "experimental" not in body["reasoning"]
-                assert {"type": "clock"} not in body["tools"]
+                assert {"type": "clock"} not in body.get("tools", [])
                 assert state.codex_deadline in body["input"][-1]["content"]
             assert any(i.get("type") == "function_call_output" for i in bodies[1]["input"])
             state.codex_deadline = "2020-01-01T00:00:00Z"

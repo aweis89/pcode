@@ -25,6 +25,7 @@ from pcode.fallback_chains import (
     FailoverModel,
     chains_path,
     expand_failover_plan,
+    expand_profile_fallbacks,
     get_chain,
     list_chains,
     remove_chain,
@@ -32,6 +33,41 @@ from pcode.fallback_chains import (
 )
 from pcode.live import AgentRuntime
 from pcode.runtime import Message, TextDelta
+
+
+def test_chatgpt_account_pinned_across_nested_chains_and_backups():
+    primary = "openai-codex@work:gpt-5"
+    other = "openai-codex:gpt-5"
+    same = "openai-codex@work:gpt-5-mini"
+    api = "openai:gpt-5"
+    chains = {
+        "outer": [primary, "chain:inner"],
+        "inner": ["openai-codex@*:gpt-5", other, api, same],
+        "only": [primary],
+    }
+    plan = expand_failover_plan("chain:outer", chains=chains)
+    assert [c.spec for c in plan] == [primary, api, same]
+    for tried in ([primary], ["chain:only"]):
+        backups = expand_profile_fallbacks(["chain:inner"], exclude_specs=tried, chains=chains)
+        assert [c.spec for c in backups] == [api, same]
+    backups = expand_profile_fallbacks(["chain:inner"], chains=chains)
+    assert [c.spec for c in backups] == [other, api]
+    backups = expand_profile_fallbacks(
+        [primary, "openai-codex@default:gpt-5-mini"], exclude_specs=[other], chains=chains
+    )
+    assert [c.spec for c in backups] == ["openai-codex@default:gpt-5-mini"]
+
+
+def test_chatgpt_wildcard_and_prebound_rotation_rejected(tmp_path):
+    with pytest.raises(ValueError, match="ChatGPT"):
+        expand_failover_plan("openai-codex@*:gpt-5", chains={})
+    with pytest.raises(ValueError, match="ChatGPT"):
+        save_chain("bad", ["openai-codex@*:gpt-5", "openai:gpt-5"], path=tmp_path / "chains.json")
+    model = FunctionModel(lambda *_: None)
+    with pytest.raises(ValueError, match="ChatGPT"):
+        FailoverModel.from_models(
+            "chain:bad", [("openai-codex:gpt-5", model), ("openai-codex@work:gpt-5", model)]
+        )
 
 
 def _make_app(model: str | None = "openai:gpt-5"):
@@ -1756,10 +1792,10 @@ def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_mode
     work_m = FunctionModel(stream_function=ok_work, model_name="gpt-5.4")
     work_m._system = "openai"
     rotated_chain = FailoverModel.from_models(
-        "openai-codex@*:gpt-5.4",
+        "openai@*:gpt-5.4",
         [
-            ("openai-codex@default:gpt-5.4", default_m),
-            ("openai-codex@work:gpt-5.4", work_m),
+            ("openai@default:gpt-5.4", default_m),
+            ("openai@work:gpt-5.4", work_m),
         ],
         account_rotation=True,
     )
@@ -1790,7 +1826,7 @@ def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_mode
     )
 
     def fake_worker_model(name, _session=None):
-        if name == "openai-codex@*:gpt-5.4":
+        if name == "openai@*:gpt-5.4":
             return SideModel(name, rotated_chain, None)
         if name == "chain:shared":
             return SideModel(name, shared_chain, None)
@@ -1809,7 +1845,7 @@ def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_mode
                     {
                         "agent_name": "worker",
                         "task": "Rotate account",
-                        "model": "openai-codex@*:gpt-5.4",
+                        "model": "openai@*:gpt-5.4",
                         "workspace_mode": "shared",
                     }
                 ),
@@ -1865,14 +1901,13 @@ def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_mode
         assert parsed is not None
         return parsed[0]["model"]
 
-    assert frontmatter_model("call-rot") == "openai-codex@work:gpt-5.4"
+    assert frontmatter_model("call-rot") == "openai@work:gpt-5.4"
     assert frontmatter_model("call-a") == "claude:claude-opus-5-5"
     assert frontmatter_model("call-b") == "antigravity:gemini-4-neon"
 
     rot_statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-rot"]
     assert any(
-        s.model == "openai-codex@work:gpt-5.4"
-        and s.reason == "Fallback from openai-codex@default:gpt-5.4"
+        s.model == "openai@work:gpt-5.4" and s.reason == "Fallback from openai@default:gpt-5.4"
         for s in rot_statuses
     )
     a_statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-a"]

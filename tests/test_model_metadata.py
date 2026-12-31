@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx2
@@ -15,13 +16,9 @@ from pydantic_ai.models.openai_codex import OpenAICodexModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
-from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexProvider
 
-from pcode.compaction import compaction_trigger
 from pcode.model_metadata import (
     CATALOG_TTL,
-    CODEX_CATALOG_VERSION,
-    CODEX_LATEST_VERSION,
     NATIVE_TTL,
     ContextCatalog,
     ModelLimits,
@@ -33,9 +30,10 @@ from pcode.model_metadata import (
 
 
 @pytest.fixture(autouse=True)
-def isolated_codex_catalog_version(monkeypatch, tmp_path):
-    # Model metadata tests must not inspect the user's CLI catalog either.
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+def isolated_plan(monkeypatch):
+    monkeypatch.setattr(
+        "pcode.codex_login.access_token", AsyncMock(return_value="synthetic-token"), raising=False
+    )
 
 
 PUBLIC = {
@@ -52,17 +50,14 @@ CODEX = {
 
 
 def codex(client, account="synthetic-account"):
-    return OpenAICodexModel(
-        "example",
-        provider=OpenAICodexProvider(
-            OpenAICodexCredentials(
-                access_token="synthetic-token",
-                refresh_token="synthetic-refresh",
-                account_id=account,
-            ),
-            http_client=client,
-        ),
-    )
+    from unittest.mock import patch
+
+    from pcode.llm_proxy import ChatGPTModel, ChatGPTProvider
+
+    if client is None:
+        return ChatGPTModel("example", provider=ChatGPTProvider())
+    with patch.object(ChatGPTProvider, "_new_http_client", return_value=client):
+        return ChatGPTModel("example", provider=ChatGPTProvider(path=Path(account)))
 
 
 def test_normalize_limits_and_preserve_provenance():
@@ -105,10 +100,9 @@ def test_native_codex_transport_auth_singleflight_and_account_isolation(tmp_path
     async def handler(request):
         requests.append(request)
         await asyncio.sleep(0)
-        assert request.url.path == "/backend-api/codex/models"
-        assert request.url.params["client_version"] == CODEX_CATALOG_VERSION
+        assert str(request.url) == "https://api.openai.com/v1/models"
         assert request.headers["authorization"] == "Bearer synthetic-token"
-        assert request.headers["chatgpt-account-id"] == "synthetic-account"
+        assert "chatgpt-account-id" not in request.headers
         return httpx2.Response(200, json=CODEX)
 
     async def run():
@@ -404,67 +398,32 @@ def test_lookup_is_memory_only_and_ui_matches_compaction(monkeypatch):
     asyncio.run(run())
 
 
-def test_codex_metadata_reuses_provider_refresh_and_replays_401():
-    class Credentials:
-        current = OpenAICodexCredentials(
-            access_token="old-synthetic", refresh_token="refresh-synthetic", account_id="account"
-        )
-        saved = 0
+def test_codex_metadata_reuses_provider_refresh_and_replays_401(monkeypatch):
+    tokens = AsyncMock(side_effect=["old", "fresh"])
+    monkeypatch.setattr("pcode.codex_login.access_token", tokens)
 
-        async def load(self):
-            return self.current
-
-        async def save(self, value):
-            self.saved += 1
-            self.current = value
+    def handler(request):
+        if request.headers["authorization"] == "Bearer old":
+            return httpx2.Response(401)
+        assert request.headers["authorization"] == "Bearer fresh"
+        return httpx2.Response(200, json=CODEX)
 
     async def run():
-        source = Credentials()
-        seen = []
-
-        def handler(request):
-            seen.append((request.method, request.url.host, request.headers.get("authorization")))
-            if request.url.host == "auth.openai.com":
-                assert request.method == "POST"
-                assert b"refresh-synthetic" in request.content
-                return httpx2.Response(
-                    200,
-                    json={"access_token": "new-synthetic", "refresh_token": "new-refresh"},
-                )
-            if request.headers["authorization"] == "Bearer old-synthetic":
-                return httpx2.Response(401, json={"error": {"message": "expired"}})
-            assert request.headers["authorization"] == "Bearer new-synthetic"
-            return httpx2.Response(200, json=CODEX)
-
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-            model = OpenAICodexModel(
-                "example",
-                provider=OpenAICodexProvider(credential_source=source, http_client=client),
-            )
+            model = codex(client)
             service = ContextCatalog()
             await service.refresh_native(model)
             assert service.window(model) == 272_000
-            assert source.saved == 1
-            assert [row[:2] for row in seen] == [
-                ("GET", "chatgpt.com"),
-                ("POST", "auth.openai.com"),
-                ("GET", "chatgpt.com"),
-            ]
+            assert tokens.await_args.kwargs == {"rejected": "old"}
 
     asyncio.run(run())
 
 
 def test_proxied_codex_metadata_uses_owned_client_and_reopens(monkeypatch):
-    from pcode.llm_proxy import ProxiedCodexProvider
+    from pcode.llm_proxy import ChatGPTProvider
 
     clients = []
     seen_proxy = []
-    monkeypatch.setattr(
-        "pydantic_ai.providers.openai_codex._read_codex_cli_credentials",
-        lambda: OpenAICodexCredentials(
-            access_token="synthetic", refresh_token="synthetic", account_id="synthetic"
-        ),
-    )
 
     def factory(self):
         seen_proxy.append(self._proxy_url)
@@ -474,10 +433,10 @@ def test_proxied_codex_metadata_uses_owned_client_and_reopens(monkeypatch):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(ProxiedCodexProvider, "_new_http_client", factory)
+    monkeypatch.setattr(ChatGPTProvider, "_new_http_client", factory)
 
     async def run():
-        provider = ProxiedCodexProvider("http://127.0.0.1:12345")
+        provider = ChatGPTProvider("http://127.0.0.1:12345")
         model = OpenAICodexModel("example", provider=provider)
         service = ContextCatalog()
         await service.refresh_native(model)
@@ -644,99 +603,6 @@ def test_deferred_runtime_retains_model_for_native_cache(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "cached, expected",
-    [
-        (None, CODEX_CATALOG_VERSION),
-        ("0.99.0", CODEX_CATALOG_VERSION),
-        ("0.154.0", CODEX_CATALOG_VERSION),
-        ("0.171.0", "0.171.0"),
-        ("1.0.0", "1.0.0"),
-        ("0.1.2505171619", CODEX_CATALOG_VERSION),
-        ("999.9.9&bad=query", CODEX_CATALOG_VERSION),
-        (True, CODEX_CATALOG_VERSION),
-    ],
-)
-def test_codex_catalog_version_uses_cache_only_as_a_version_hint(
-    tmp_path, monkeypatch, cached, expected
-):
-    from pcode.model_metadata import codex_catalog_version
-
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "models_cache.json").write_text(
-        json.dumps(
-            {
-                "client_version": cached,
-                "models": [{"slug": "example", "context_window": 9_999_999}],
-            }
-        )
-    )
-    assert codex_catalog_version() == expected
-    assert ContextCatalog().window("openai-codex:example") is None
-
-
-@pytest.mark.parametrize("slug", ["gpt-6-astra", "gpt-6.3-astra", "gpt-astra-latest"])
-def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch, slug):
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "models_cache.json").write_text(json.dumps({"client_version": "0.171.0"}))
-
-    versions = []
-
-    async def run():
-        def handler(request):
-            versions.append(request.url.params["client_version"])
-            # Real backend behavior: old versions silently omit newer models.
-            models = []
-            if request.url.params.get("client_version") == "0.171.0":
-                models = [
-                    {
-                        "slug": slug,
-                        "context_window": 272_000,
-                        "max_context_window": 872_000,
-                    }
-                ]
-            return httpx2.Response(200, json={"models": models})
-
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-            model = OpenAICodexModel(slug, provider=codex(client).provider)
-            service = ContextCatalog()
-            await service.refresh_native(model)
-            window = service.window(model)
-            assert window == 872_000
-            assert compaction_trigger(window, 0, None) == 400_000
-            assert compaction_trigger(window, 0, 700_000) == 700_000
-            monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "272000")
-            assert service.window(model) == 272_000
-            monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1050000")
-            assert service.window(model) == 872_000
-
-    asyncio.run(run())
-    assert versions == ["0.171.0"]  # Found at once: no retry.
-
-
-def test_codex_model_newer_than_the_pin_is_found_as_a_latest_client():
-    versions = []
-
-    async def run():
-        def handler(request):
-            version = request.url.params["client_version"]
-            versions.append(version)
-            # A model launched after the pinned version is hidden from it.
-            models = []
-            if version == CODEX_LATEST_VERSION:
-                models = [{"slug": "example", "context_window": 272_000}]
-            return httpx2.Response(200, json={"models": models})
-
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-            model = codex(client)
-            service = ContextCatalog()
-            await service.refresh_native(model)
-            assert service.window(model) == 272_000
-
-    asyncio.run(run())
-    assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]
-
-
 def codex_stream():
     """A finished one-message Codex answer, as server-sent events."""
     item = {
@@ -793,7 +659,7 @@ def test_a_worker_run_survives_its_own_metadata_lookup(monkeypatch, tmp_path, ki
     from pcode import model_metadata
     from pcode.compaction import WorkerCompaction
     from pcode.live import AgentRuntime
-    from pcode.llm_proxy import ProxiedCodexProvider
+    from pcode.llm_proxy import ChatGPTProvider
     from pcode.output_limits import ModelOutputLimits
 
     lookups = []
@@ -824,7 +690,7 @@ def test_a_worker_run_survives_its_own_metadata_lookup(monkeypatch, tmp_path, ki
         monkeypatch.setattr(
             f"pydantic_ai.providers.{module}.create_async_httpx2_client", new_client
         )
-    monkeypatch.setattr(ProxiedCodexProvider, "_new_http_client", new_client)
+    monkeypatch.setattr(ChatGPTProvider, "_new_http_client", new_client)
     catalog = ContextCatalog(tmp_path / "limits.json")
     monkeypatch.setattr(catalog, "refresh_public", AsyncMock())
     monkeypatch.setattr(model_metadata, "catalog", catalog)
@@ -834,14 +700,7 @@ def test_a_worker_run_survives_its_own_metadata_lookup(monkeypatch, tmp_path, ki
     elif kind == "codex":
         model = codex(None)
     else:
-        source = AsyncMock()
-        source.load.return_value = OpenAICodexCredentials(
-            access_token="synthetic", refresh_token="synthetic", account_id="synthetic"
-        )
-        model = OpenAICodexModel(
-            "example",
-            provider=ProxiedCodexProvider("http://127.0.0.1:12345", credential_source=source),
-        )
+        model = OpenAICodexModel("example", provider=ChatGPTProvider("http://127.0.0.1:12345"))
     # What every delegate shares: Anthropic's lookup comes from the first, Codex's the second.
     worker = Agent(
         capabilities=[ModelOutputLimits(), WorkerCompaction(AgentRuntime(Agent(TestModel())))]
@@ -868,7 +727,7 @@ def test_codex_model_missing_everywhere_stays_unknown():
 
     async def run():
         def handler(request):
-            versions.append(request.url.params["client_version"])
+            versions.append(str(request.url))
             if len(versions) == 2:
                 return httpx2.Response(500)
             return httpx2.Response(200, json={"models": []})
@@ -880,4 +739,4 @@ def test_codex_model_missing_everywhere_stays_unknown():
             assert service.window(model) is None
 
     asyncio.run(run())
-    assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]
+    assert versions == ["https://api.openai.com/v1/models"]

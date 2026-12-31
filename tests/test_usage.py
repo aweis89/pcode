@@ -6,9 +6,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx2
 import pytest
-from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
 from rich.console import Console
 
 from pcode import usage
@@ -94,103 +92,10 @@ def test_claude_usage_needs_the_claude_extra(monkeypatch):
         usage.claude_usage()
 
 
-CODEX_BODY = {
-    "plan_type": "plus",
-    "rate_limit": {
-        "primary_window": {
-            "used_percent": 12,
-            "limit_window_seconds": 18000,
-            "reset_at": NOW + 5400,
-        },
-        "secondary_window": {
-            "used_percent": 40,
-            "limit_window_seconds": 604800,
-            "reset_at": NOW + 2 * 86400 + 3 * 3600,
-        },
-    },
-    "additional_rate_limits": [
-        {
-            "limit_name": "Spark",
-            "rate_limit": {"primary_window": {"used_percent": 3, "limit_window_seconds": 86400}},
-        },
-    ],
-    "credits": {"has_credits": True, "unlimited": False, "balance": "42"},
-    "spend_control": {
-        "reached": False,
-        "individual_limit": {"used": "10.00", "limit": "50.00", "used_percent": 20},
-    },
-}
-
-
-def test_codex_lines():
-    assert usage.codex_lines(CODEX_BODY, now=NOW) == [
-        "Plan: plus",
-        "Session (5h): 12% used, resets in 1h 30m",
-        "Weekly: 40% used, resets in 2d 3h",
-        "Spark 1d window: 3% used",
-        "Credits: 42",
-        "Spend: 10.00 of 50.00 (20%)",
-    ]
-
-
-class Store:
-    async def load(self):
-        return OpenAICodexCredentials(access_token="a", refresh_token="r", account_id="acct")
-
-    async def save(self, credentials):
-        raise AssertionError("no refresh expected")
-
-
-def fake_codex(monkeypatch, handler, proxy=""):
-    seen = {}
-
-    # A subclass, since the provider type-checks the client it is given.
-    class Client(httpx2.AsyncClient):
-        def __init__(self, **kwargs):
-            seen.update(kwargs)
-            super().__init__(transport=httpx2.MockTransport(handler), timeout=kwargs["timeout"])
-
-    monkeypatch.setattr(usage.httpx2, "AsyncClient", Client)
-    monkeypatch.setattr("pcode.codex_login.credential_source", lambda: Store())
-    monkeypatch.setenv("PCODE_LLM_PROXY", proxy)
-    return seen
-
-
-def test_codex_usage_uses_the_provider_auth_and_proxy(monkeypatch):
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx2.Response(200, json={"plan_type": "pro"})
-
-    seen = fake_codex(monkeypatch, handler, proxy="http://proxy.test:8888")
-    assert usage.codex_usage() == ["Plan: pro"]
-    assert requests[0].headers["Authorization"] == "Bearer a"
-    assert requests[0].headers["chatgpt-account-id"] == "acct"
-    assert seen["proxy"] == "http://proxy.test:8888"
-    assert seen["trust_env"] is False
-
-
-def test_codex_usage_explains_a_bot_wall(monkeypatch):
-    fake_codex(monkeypatch, lambda request: httpx2.Response(403, html="<html>"))
-    with pytest.raises(usage.UsageUnavailable, match="set PCODE_LLM_PROXY"):
-        usage.codex_usage()
-
-
-def test_codex_usage_says_when_signed_out(monkeypatch, tmp_path):
-    monkeypatch.setattr("pcode.codex_login.credentials_path", lambda: tmp_path / "missing.json")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    with pytest.raises(usage.UsageUnavailable, match="No Codex login; run /login openai-codex"):
-        usage.codex_usage()
-
-
-def test_codex_usage_explains_an_unreachable_proxy(monkeypatch):
-    def handler(request):
-        raise httpx2.ConnectTimeout("timed out")
-
-    fake_codex(monkeypatch, handler, proxy="http://proxy.test:8888")
-    with pytest.raises(usage.UsageUnavailable, match="through PCODE_LLM_PROXY"):
-        usage.codex_usage()
+def test_chatgpt_usage_directs_to_settings():
+    assert "chatgpt.com" in usage.codex_usage()[0]
+    with pytest.raises(usage.UsageUnavailable, match="ChatGPT settings"):
+        usage.codex_usage_summary()
 
 
 def _script(path: Path, body: str) -> str:
@@ -535,18 +440,6 @@ def test_usage_summaries():
         "provider": "claude",
         "windows": [],
     }
-    assert usage.codex_summary(CODEX_BODY) == {
-        "provider": "openai-codex",
-        "windows": [
-            {"key": "5h", "label": "5h", "used_percent": 12, "reset_at": NOW + 5400},
-            {
-                "key": "weekly",
-                "label": "wk",
-                "used_percent": 40,
-                "reset_at": NOW + 2 * 86400 + 3 * 3600,
-            },
-        ],
-    }
     assert usage.antigravity_summary(ANTIGRAVITY_BODY) == {
         "provider": "antigravity",
         "windows": [
@@ -655,20 +548,6 @@ def test_parse_claude_reset_variants():
         == datetime(2026, 11, 1, 9, 15, tzinfo=UTC).timestamp()
     )
     # Invalid reset_at / reset_time values are omitted cleanly.
-    assert usage.codex_summary(
-        {
-            "rate_limit": {
-                "primary_window": {"used_percent": 10, "reset_at": True},
-                "secondary_window": {"used_percent": 20, "reset_at": float("inf")},
-            }
-        }
-    ) == {
-        "provider": "openai-codex",
-        "windows": [
-            {"key": "5h", "label": "5h", "used_percent": 10},
-            {"key": "weekly", "label": "wk", "used_percent": 20},
-        ],
-    }
     assert usage.antigravity_summary(
         {
             "command": {
@@ -712,22 +591,6 @@ def test_print_usage_json(monkeypatch, capsys):
     assert usage.print_usage_json(["claude", "extra"]) == 2
     assert "Usage: pcode --usage-json" in capsys.readouterr().err
 
-    # Edge cases: non-finite / bool limit_window_seconds and missing windows.
-    assert usage.codex_summary(
-        {
-            "rate_limit": {
-                "primary_window": {"used_percent": 15.6, "limit_window_seconds": True},
-                "secondary_window": {"used_percent": 120, "limit_window_seconds": float("inf")},
-            }
-        }
-    ) == {
-        "provider": "openai-codex",
-        "windows": [
-            {"key": "5h", "label": "5h", "used_percent": 16},
-            {"key": "weekly", "label": "wk", "used_percent": 100},
-        ],
-    }
-
     def broken():
         raise usage.UsageUnavailable("not logged in")
 
@@ -742,18 +605,11 @@ def test_usage_summaries_include_email_when_available():
     )
     for invalid in ("not-an-email", "@", "@example.com", "user@", "a@b@c", "a b@example.com"):
         assert "email" not in usage.claude_summary(CLI_REPORT, email=invalid)
-        assert "email" not in usage.codex_summary({**CODEX_BODY, "email": invalid})
     assert usage.claude_summary("Total cost: $0.00", email="enterprise@company.com") == {
         "provider": "claude",
         "windows": [],
         "email": "enterprise@company.com",
     }
-
-    assert usage.codex_summary({**CODEX_BODY, "email": "codex@example.com"})["email"] == (
-        "codex@example.com"
-    )
-    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": "   "})
-    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": 123})
 
     assert usage.antigravity_summary({**ANTIGRAVITY_BODY, "email": "agy@example.com"})["email"] == (
         "agy@example.com"

@@ -1341,7 +1341,7 @@ struct InspectorTabsTests {
                 name: "shell",
                 detail: "swift test",
                 command: "swift test",
-                purpose: ""
+                purpose: "Running tests"
             ),
             now: t1
         )
@@ -1355,6 +1355,8 @@ struct InspectorTabsTests {
             .commandOutput(callID: "cmd-1", command: "swift test", output: "Compiling...\nTest Case 1 passed"),
             now: t2
         )
+        #expect(store.commands[0].displayTitle == "Running tests")
+        #expect(store.commands[0].displaySubtitle == "swift test")
         #expect(store.commands[0].output == "Compiling...\nTest Case 1 passed")
         #expect(store.commands[0].isRunning == true)
 
@@ -1366,7 +1368,7 @@ struct InspectorTabsTests {
                 name: "run_command",
                 detail: "git status",
                 command: "git status",
-                purpose: ""
+                purpose: "Checking changes"
             ),
             now: t3
         )
@@ -1393,6 +1395,8 @@ struct InspectorTabsTests {
         #expect(store.runningCount == 1)
         #expect(store.commands.map(\.id) == ["cmd-1", "cmd-2"])
         #expect(store.command(for: "cmd-2")?.status == .succeeded)
+        #expect(store.command(for: "cmd-2")?.displayTitle == "Checking changes")
+        #expect(store.command(for: "cmd-2")?.displaySubtitle == "git status")
         #expect(store.command(for: "cmd-2")?.output == "On branch master")
     }
 
@@ -2150,11 +2154,13 @@ struct InspectorTabsTests {
     }
 
     @Test
-    func rowPositionMarksRunEnds() {
-        #expect(ActivityRowPosition(index: 0, count: 1) == .only)
-        #expect(ActivityRowPosition(index: 0, count: 3) == .init(isFirst: true, isLast: false))
-        #expect(ActivityRowPosition(index: 1, count: 3) == .init(isFirst: false, isLast: false))
-        #expect(ActivityRowPosition(index: 2, count: 3) == .init(isFirst: false, isLast: true))
+    func shellHeadingSeparatesPurposeFromCode() {
+        let plain = InspectorCommandItem(id: "1", command: "git status", purpose: "git status")
+        #expect(plain.titleIsCode && plain.displaySubtitle == nil)
+        let item = InspectorCommandItem(id: "2", command: "git status", purpose: " Check changes ")
+        #expect(item.displayTitle == "Check changes")
+        #expect(!item.titleIsCode)
+        #expect(item.displaySubtitle == "git status")
     }
 
     // MARK: - Activity: sub-agent outline
@@ -2196,6 +2202,10 @@ struct InspectorTabsTests {
             OutlineNode(id: "b", parentID: "root", status: .cancelled),
         ]
         let outline = AgentOutline(nodes: nodes)
+
+        #expect(!outline.isSubtreeCompleted("root"))
+        #expect(!outline.isSubtreeCompleted("b"))
+        #expect(AgentOutline(nodes: Array(nodes.prefix(2))).isSubtreeCompleted("root"))
 
         // Nothing is running, so the tree folds to its root, which flags the failure inside.
         let folded = outline.rows(under: "root")

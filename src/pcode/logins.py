@@ -227,7 +227,7 @@ class Logins:
         secret_prompt = needs_secret_prompt(source)
         if self.task is not None:
             if source == self._source:
-                # Both flows wait on a browser, and Codex's on a fixed local port.
+                # Both flows wait on a browser.
                 how = "press Ctrl+C once nothing else runs" if beside else "press Ctrl+C to cancel"
                 self.view.warning(
                     f"A sign-in is already waiting in the browser. Finish it, or {how}."
@@ -369,9 +369,9 @@ class Logins:
         from pathlib import Path
 
         from pcode.auth import LoginError
-        from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
+        from pcode.claude_sdk import MISSING_SDK, cli_path
         from pcode.claude_sdk.login import claude_login
-        from pcode.models import claude_sdk_installed
+        from pcode.models import claude_cli_auth, claude_sdk_installed
         from pcode.profiles import active_profile_name, ensure_private_dir
 
         if not claude_sdk_installed():
@@ -387,14 +387,17 @@ class Logins:
                 f"Signing in to Claude Code{profile_tag} with `claude auth login`. "
                 f"Finish in the browser ({cancel})."
             )
-            # Scrubbed as the requests are, so an API key cannot pass for the login.
-            status = await claude_login(self.view.note, cli_path(), extra_env=LOGIN_ENV)
+            status = await claude_login(self.view.note, cli_path())
             plan = status.get("subscriptionType")
             self.view.note(
                 f"Signed in to Claude Code{profile_tag}"
                 + (f" ({plan} plan)" if plan else "")
-                + ". claude: models switch to it within about 30 seconds, mid-turn included; "
-                "pcode stores nothing."
+                + (
+                    ". Claude Code environment credentials may override this login."
+                    if claude_cli_auth()
+                    else ". claude: models switch to it within about 30 seconds, "
+                    "mid-turn included; pcode stores nothing."
+                )
             )
             return True
         except asyncio.CancelledError:
@@ -451,8 +454,9 @@ class Logins:
             profile_name = active_profile_name()
             profile_tag = f" (profile: {profile_name})" if profile_name else ""
         self.view.note(
-            f"Sign in with your ChatGPT account{profile_tag} in the browser. "
-            f"If no browser opens, visit this URL ({cancel}):"
+            f"Continue with ChatGPT{profile_tag} in the browser. Review what Pcode sends "
+            f"to OpenAI and authorize use of your ChatGPT plan. If no browser opens, "
+            f"visit this URL on this machine ({cancel}):"
         )
         try:
             if profile is not None:
@@ -460,10 +464,6 @@ class Logins:
                 await asyncio.to_thread(register_profile, "openai-codex", profile)
             else:
                 await login(notify=self.view.note)
-            # Codex credentials are read when the model is built, so a Codex
-            # conversation (including wildcard/chain models) must rebuild its
-            # model to adopt the new sign-in. A running turn's next request goes
-            # to it (`FollowAgent`), unless the turn borrowed another model.
             await controller.session_model.refresh_async(
                 changed_provider="openai-codex", changed_profile=profile
             )
@@ -585,41 +585,24 @@ class Logins:
         self.controller.model_commands.forget_suggestions()
 
     async def perform_logout(self) -> None:
-        from pcode.accounts import remove_profile
+        from pcode.accounts import DEFAULT_PROFILE, remove_profile
         from pcode.auth import LoginError
-        from pcode.codex_login import credentials_path, delete_credentials
 
         requested, self.logout_requested = self.logout_requested, None
-        if requested and "@" in requested:
-            provider, _, profile = requested.partition("@")
-            try:
-                removed = await asyncio.to_thread(remove_profile, provider, profile)
-            except (LoginError, ValueError) as error:
-                self.view.error(str(error))
-                return
-            if removed:
-                await self.controller.session_model.refresh_async(
-                    changed_provider=provider, changed_profile=profile, failover_only=True
-                )
-            self.view.note(
-                f"Removed stored profile {provider}@{profile}."
-                if removed
-                else f"No stored profile {provider}@{profile} to remove."
-            )
-            return
+        provider, _, profile = (requested or "openai-codex").partition("@")
+        warnings: list[str] = []
         try:
-            removed = await asyncio.to_thread(delete_credentials, credentials_path())
-        except LoginError as error:
+            removed = await asyncio.to_thread(
+                remove_profile, provider, profile or DEFAULT_PROFILE, warn=warnings.append
+            )
+        except (LoginError, ValueError) as error:
             self.view.error(str(error))
             return
         if removed:
             await self.controller.session_model.refresh_async(
-                changed_provider="openai-codex", failover_only=True
+                changed_provider=provider, changed_profile=profile or None, failover_only=True
             )
-        self.view.note(
-            "Removed pcode's stored OpenAI Codex login. "
-            "New models fall back to the CLI login, if present; that login was not removed. "
-            "The current model retains its in-memory token until it expires."
-            if removed
-            else "No stored pcode OpenAI Codex login to remove. CLI login is unchanged."
-        )
+        label = f"stored profile {requested}" if profile else "stored ChatGPT login"
+        self.view.note(f"Removed {label}." if removed else f"No {label} to remove.")
+        for warning in warnings:
+            self.view.note(warning)

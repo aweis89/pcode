@@ -137,7 +137,7 @@ class ModelCommands:
         if not providers and not chain_entries:
             self.view.note(
                 "No active model providers. Use /login to sign in, "
-                "set ANTHROPIC_API_KEY, run codex login, or export another "
+                "set ANTHROPIC_API_KEY, run /login openai-codex, or export another "
                 "provider's API key (see docs/providers.md). "
                 "If model_providers is set, check that it allows an active provider."
             )

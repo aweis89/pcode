@@ -8,6 +8,24 @@ from pathlib import Path
 from pcode import antigravity, profiles, sandbox
 
 
+def test_claude_status_honors_cli_credentials_without_offering_logout(monkeypatch):
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "claude")
+    monkeypatch.setattr(
+        "pcode.claude_sdk.login.auth_status",
+        lambda _, env: {"loggedIn": bool(env.get("ANTHROPIC_API_KEY"))},
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic")
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "subscription")
+    assert not profiles._claude_status()["signed_in"]
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "cli")
+    assert profiles._claude_status() == {
+        "signed_in": True,
+        "detail": "Claude Code environment",
+        "can_sign_out": False,
+    }
+
+
 def test_config_normalize_keeps_default_first_and_prunes_dangling_overrides():
     work_id = "11111111-1111-1111-1111-111111111111"
     missing_id = "22222222-2222-2222-2222-222222222222"
@@ -108,7 +126,9 @@ def test_apply_profile_env_sets_and_scrubs(tmp_path: Path, monkeypatch):
     assert env["PCODE_PROFILE_ID"] == work_id
     assert env["PCODE_PROFILE_NAME"] == "Work"
     assert env["CLAUDE_CONFIG_DIR"].endswith(f"{work_id.lower()}/claude")
-    assert env["PCODE_CODEX_CREDENTIALS_FILE"].endswith(f"{work_id.lower()}/codex-credentials.json")
+    assert env["PCODE_CODEX_CREDENTIALS_FILE"].endswith(
+        f"{work_id.lower()}/chatgpt-credentials.json"
+    )
     assert env["CODEX_HOME"].endswith(f"{work_id.lower()}/codex")
     assert env["PCODE_ANTIGRAVITY_APP_DATA_DIR"].endswith(f"{work_id.lower()}/antigravity")
     assert profiles.active_profile_name(env) == "Work"
@@ -134,7 +154,7 @@ def test_sandbox_denies_profiles_dir(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(cfg_dir))
     policy = sandbox.Policy.build([tmp_path], config={})
     profile_dir = cfg_dir / "profiles" / "11111111-1111-1111-1111-111111111111"
-    secret = profile_dir / "codex-credentials.json"
+    secret = profile_dir / "chatgpt-credentials.json"
     assert not policy.can_read(secret)
 
 
@@ -248,4 +268,4 @@ def test_profile_fallback_models_roundtrip_and_cli_catalog(tmp_path: Path, monke
     assert any(m.startswith("antigravity:") for m in payload["models"])
     assert payload["providers"]["claude"] == "Claude Code"
     assert payload["providers"]["antigravity"] == "Antigravity"
-    assert payload["providers"]["openai-codex"] == "OpenAI Codex"
+    assert payload["providers"]["openai-codex"] == "ChatGPT plan"

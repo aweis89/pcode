@@ -184,6 +184,8 @@ struct PlanStepRows: View {
     /// Lines a step's text may take; nil for all of them.
     var lineLimit: Int? = 1
 
+    private var isInspector: Bool { lineLimit == 1 }
+
     /// From a row's edge to its status icon as drawn, at the top level.
     static let iconInset: CGFloat = 5
 
@@ -210,6 +212,7 @@ struct PlanStepRows: View {
     private func stepRow(_ item: PlanItem, depth: Int) -> some View {
         let status = PlanProgress.Status(item.status)
         let running = status == .inProgress
+        let textColor: Color = status.isSettled ? .secondary.opacity(0.75) : .primary
         // Top-aligned when wrapping so a multi-line step keeps its icon beside its first line;
         // centered on 1-line inspector rows so the icon, text, and Blocked badge share one baseline.
         return HStack(alignment: lineLimit != 1 ? .top : .center, spacing: 7) {
@@ -219,7 +222,7 @@ struct PlanStepRows: View {
             Text(PlanProgress.title(item))
                 .cardFont(.body, weight: running ? .medium : .regular,
                           outside: .system(size: 11.5, weight: running ? .medium : .regular))
-                .foregroundStyle(status.isSettled ? Color.secondary.opacity(0.75) : Color.primary)
+                .foregroundStyle(isInspector && running ? Color.pcodeRunning : textColor)
                 .strikethrough(status == .cancelled, color: .secondary.opacity(0.6))
                 .lineLimit(lineLimit)
                 .truncationMode(.tail)
@@ -239,7 +242,7 @@ struct PlanStepRows: View {
         .frame(minHeight: PlanProgress.sectionRowHeight)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(running ? Color.pcodeRunning.opacity(isDark ? 0.16 : 0.10) : .clear)
+                .fill(running && !isInspector ? Color.pcodeRunning.opacity(isDark ? 0.16 : 0.10) : .clear)
         )
         .help(item.content)
         .accessibilityElement(children: .ignore)
@@ -262,6 +265,10 @@ struct PlanStepRows: View {
                 .cardFont(.body, outside: .system(size: 11))
                 .foregroundStyle(.secondary)
                 .help("Current step (paused until the next turn)")
+        case .completed where isInspector:
+            Image(systemName: "checkmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .cardFont(.body, outside: .system(size: 11))

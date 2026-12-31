@@ -135,10 +135,21 @@ def test_a_needed_compaction_too_big_for_the_backup_still_counts(monkeypatch, wi
     assert "Tests failed; not yet fixed." in str(runtime.history)
 
 
+def test_lookahead_preserves_current_chatgpt_account_and_backup_position(monkeypatch):
+    other = "openai-codex@work:gpt-5"
+    entries = [BIG, other, SMALL, "openai:gpt-5"]
+    monkeypatch.setattr("pcode.profiles.active_profile_fallback_models", lambda: entries)
+    model = FunctionModel(function=lambda m, i: None)
+    _, backups = next_backup_module._upcoming(model, SMALL, None)
+    assert [c.spec for c in backups] == ["openai:gpt-5"]
+    _, backups = next_backup_module._upcoming(model, "openai-codex:gpt-5", None)
+    assert [c.spec for c in backups] == [BIG, SMALL, "openai:gpt-5"]
+
+
 def test_profile_backups_count_and_unusable_ones_are_passed_over(monkeypatch, windows):
     spend(claude=95)
     # Same plan, then one nobody is signed in to, then the one that takes over.
-    entries = ["claude:claude-haiku-5-5", "openai-codex@gone:gpt-6.2-sol", SMALL]
+    entries = ["claude:claude-haiku-5-5", "openai@gone:gpt-5", SMALL]
     monkeypatch.setattr("pcode.profiles.active_profile_fallback_models", lambda: entries)
     found = asyncio.run(next_backup(FunctionModel(function=lambda m, i: None), BIG))
     assert (found.model, found.window) == (SMALL, 20_000)

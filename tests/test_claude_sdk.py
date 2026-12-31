@@ -496,7 +496,8 @@ def test_another_model_answering_is_reported_once(world):
     assert f"claude-haiku-5-5, not {MODEL}" in seen[0]
 
 
-def test_process_runs_pcode_prompt_and_tools_only(world):
+def test_process_runs_pcode_prompt_and_tools_only(world, monkeypatch):
+    monkeypatch.delenv("PCODE_CLAUDE_AUTH", raising=False)
     agent, _ = make_agent()
     world.replies = [[("text", "ok")]]
     run(lambda: agent.run("hi"))
@@ -521,6 +522,43 @@ def test_process_runs_pcode_prompt_and_tools_only(world):
     # No output ceiling from pcode leaves the CLI's own default.
     assert "CLAUDE_CODE_MAX_OUTPUT_TOKENS" not in options.env
     assert options.stderr is not None  # never onto pcode's terminal
+
+
+def test_cli_auth_needs_no_config_or_standalone_cli(tmp_path, monkeypatch):
+    from pcode.models import claude_code_configured
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "typo")
+    assert not claude_code_configured()
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "cli")
+    assert claude_code_configured()
+
+
+def test_cli_auth_inherits_routes_without_enabling_cli_tools_or_reusing_process(world, monkeypatch):
+    from pcode.claude_sdk import LOGIN_ENV
+
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "cli")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
+    agent, _ = make_agent()
+    world.replies = [[("text", "ok")], [("text", "ok")]]
+
+    async def main():
+        result = await agent.run("hi")
+        monkeypatch.delenv("PCODE_CLAUDE_AUTH")
+        await agent.run("again", message_history=result.all_messages())
+
+    run(main)
+    first, second = world.clients
+    # The SDK overlays options.env on os.environ. No secrets in options.
+    assert not LOGIN_ENV.keys() & first.options.env.keys()
+    assert first.options.env["CLAUDE_CODE_MAX_RETRIES"] == "0"
+    assert first.options.setting_sources == [] and first.options.tools == []
+    assert first.options.strict_mcp_config
+    assert LOGIN_ENV.items() <= second.options.env.items()
 
 
 def test_output_ceiling_reaches_the_cli(world):
@@ -785,13 +823,15 @@ def lookup_definition():
     )
 
 
-def test_api_error_is_an_http_error_with_a_login_hint(world):
+def test_api_error_is_an_http_error_with_a_login_hint(world, monkeypatch):
     agent, _ = make_agent()
     world.replies = [("error", "authentication_failed", 401)]
     with pytest.raises(claude.ClaudeHTTPError) as caught:
         run(lambda: agent.run("hi"))
     assert caught.value.status_code == 401
     assert "/login claude" in claude.failure_hint(caught.value)
+    monkeypatch.setenv("PCODE_CLAUDE_AUTH", "cli")
+    assert "cloud permissions" in claude.failure_hint(caught.value)
     assert not transient(caught.value)
 
 

@@ -2493,7 +2493,7 @@ def retry_ceiling(error: Exception) -> str | None:
     )
 
 
-CODEX_LOGIN_HINT = "Run `/login openai-codex` (or `codex login`, then restart pcode)."
+CODEX_LOGIN_HINT = "Run `/login openai-codex` to sign in with ChatGPT."
 
 # Packages whose exceptions mean an MCP server failed, not the model or provider.
 _MCP_AUTH_PACKAGES = OAUTH_PACKAGES

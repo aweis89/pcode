@@ -80,7 +80,7 @@ COMMON_SETTINGS = (
     Setting("extras", "pcode extras to install there", default=["claude"], type=list),
     Setting(
         "auth",
-        "Model logins to copy there: provider names such as anthropic,openai,openai-codex "
+        "Model logins to copy there: provider names such as anthropic,openai "
         "(default: the session model's provider)",
         default=[],
         type=list,
