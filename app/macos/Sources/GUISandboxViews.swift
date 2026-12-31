@@ -354,6 +354,8 @@ private struct GUISandboxAppRules: View {
     @State private var refusal: String?
     /// Kept, not asked for at every redraw: each is a question to macOS.
     @State private var missing: [GUISandboxAppRule.ID: GUISandboxPermission] = [:]
+    /// Some apps are chosen in System Settings already, so it is one more to add.
+    @State private var limited = false
 
     var body: some View {
         LabeledContent {
@@ -393,7 +395,7 @@ private struct GUISandboxAppRules: View {
                 HStack(spacing: 8) {
                     Image(nsImage: Self.icon(rule)).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
                     if let permission = missing[rule.id] {
-                        SettingLabel(rule.name, detail: Self.note(permission), detailColor: .orange)
+                        SettingLabel(rule.name, detail: "Needs macOS permission. \(permission.shortSteps(limited: limited))", detailColor: .orange)
                     } else {
                         Text(rule.name)
                     }
@@ -404,11 +406,9 @@ private struct GUISandboxAppRules: View {
         }
     }
 
-    private func check() { missing = sandbox.appsMissingPermission() }
-
-    /// Only adding one more app is quick to explain. The rest is what the Accessibility row says.
-    private static func note(_ permission: GUISandboxPermission) -> String {
-        "Needs macOS permission. " + (permission.isLimitedToChosenApps ? permission.steps : "See Accessibility below for the steps.")
+    private func check() {
+        missing = sandbox.appsMissingPermission()
+        limited = missing.values.contains { sandbox.isLimitedToChosenApps($0) }
     }
 
     private static func icon(_ rule: GUISandboxAppRule) -> NSImage {

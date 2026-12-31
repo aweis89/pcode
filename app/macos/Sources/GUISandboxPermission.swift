@@ -65,6 +65,13 @@ enum GUISandboxPermission: Hashable {
         return "Turn on Pcode in the list, then quit and reopen Pcode. If it's on and you've already reopened Pcode, \(replace)"
     }
 
+    /// `steps` for an app's row in Settings, above the Accessibility row with the full ones.
+    func shortSteps(limited: Bool) -> String {
+        guard case .app(_, let app) = self else { return "See Accessibility below." }
+        if limited { return steps(limited: true) }
+        return "Add Pcode with +, pick Choose Apps, add \(app) and set it to Always. Or allow every app: see Accessibility below."
+    }
+
     /// Ask macOS, which lists Pcode as wanting it (27.3 shows no prompt of its own for
     /// Accessibility), and open the list.
     @MainActor func openSettings() {

@@ -105,6 +105,14 @@ struct GUISandboxAppsTests {
         #expect(sandbox.appsMissingPermission().isEmpty)
     }
 
+    /// Asking for one app must not talk the user into allowing every app.
+    @Test func anAppsRowExplainsHowToAllowJustThatApp() {
+        let app = GUISandboxPermission.app(bundleID: Self.textEdit, name: "TextEdit")
+        #expect(app.shortSteps(limited: false).contains("Choose Apps, add TextEdit"))
+        #expect(app.shortSteps(limited: true).contains("add TextEdit with +"))
+        #expect(GUISandboxPermission.accessibility.shortSteps(limited: false).contains("Accessibility below"))
+    }
+
     @Test func aPlainExecutableCanOnlyBeAllowedForTheSession() throws {
         let target = try GUILauncher.resolve("/bin/sleep", directory: "/tmp", allowSimulator: false).get()
         let app = GUISandboxApp(target)
