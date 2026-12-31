@@ -282,8 +282,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             relayThoughts()
         }
     }
-    /// The thought at the end of the transcript, which stays open until something follows it:
-    /// the model may well go on thinking, and the reader finishes the last lines.
+    /// The thought at the end, open until something follows it (`restAwakeThought`).
     var awakeThoughtID: String?
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
@@ -5553,10 +5552,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             if !note.isExpanded { unpinFromBottom() }
             note.isExpanded ? folding.closeNote(id) : folding.openNote(id)
         case .thinking(let thinking):
-            guard let steps = thinking.steps else {
-                toggleThought(id: id)
-                return
-            }
+            guard let steps = thinking.steps else { return toggleThought(id: id) }
             shrinkHolds.readerResized(id)
             if !steps.isExpanded { unpinFromBottom() }
             steps.isExpanded ? folding.closeGroup(id) : folding.openGroup(id)

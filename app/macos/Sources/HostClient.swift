@@ -2865,20 +2865,16 @@ final class TranscriptEventReducer {
     /// The row for a block of thinking starting with `text`: a new one, or the thought it carries on.
     private func beginThinking(_ text: String, in doc: any TranscriptTarget) -> String {
         activeThinkingBase = nil
-        if !streamedTextInCurrentMessage, let last = doc.rawItems.last,
-           let thought = last.thoughtContinued(by: text) {
-            activeThinkingBase = thought
-            return last.id
+        if !streamedTextInCurrentMessage, let last = doc.rawItems.last {
+            activeThinkingBase = last.thoughtContinued(by: text)
+            if activeThinkingBase != nil { return last.id }
         }
         thinkingCounter += 1
         return "host-thinking-\(thinkingCounter)"
     }
 
     private func upsertThinking(
-        id: String,
-        _ block: ThinkingPayload,
-        in doc: any TranscriptTarget,
-        reveal: Bool
+        id: String, _ block: ThinkingPayload, in doc: any TranscriptTarget, reveal: Bool
     ) {
         let thinking = activeThinkingBase?.continued(by: block) ?? block
         let item = TranscriptItem(

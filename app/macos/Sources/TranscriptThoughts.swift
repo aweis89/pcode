@@ -18,8 +18,9 @@ extension TranscriptDocumentView {
         relayThought(at: index)
     }
 
-    /// Something is about to follow the last thought, so it takes the look it keeps. Before
-    /// that lands: folding later would pull it up the screen.
+    /// Something is about to follow the last thought, so it takes the look it keeps. Not when
+    /// it settles: the model may well go on thinking, and the reader finishes the last lines.
+    /// But before what follows lands: folding later would pull that up the screen.
     func restAwakeThought() {
         guard let id = awakeThoughtID else { return }
         awakeThoughtID = nil
