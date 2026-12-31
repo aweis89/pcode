@@ -267,10 +267,11 @@ def message_arrived(session_dir: Path, session_id: str, source: str = "") -> Non
 
 
 def submit_answers(
-    directory: Path,
+    session,
+    session_id: str,
     event_id: str,
     sent_count: int,
-    answers: dict[str, dict],
+    answers: dict[str, dict] | None,
     submit: Callable[[], None],
 ) -> None:
     """Accept one batch on the host loop, before the prompt can reach a turn.
@@ -278,15 +279,24 @@ def submit_answers(
     An accepted reply can be queued or steered. Keep its progress on the flag,
     not on the turn, and reject stale clients rather than replaying their picks.
     """
+    if session is None or session.info.id != session_id:
+        raise ValueError("This session changed before the answer was sent.")
+    directory = session.directory
     flag = load_attention(directory.parent, directory.name)
     if (
         not flag
         or flag.kind != "question"
         or flag.id != event_id
         or len(flag.sent_answers) != sent_count
-        or not answers
-        or answers.keys() & flag.sent_answers.keys()
     ):
+        raise ValueError("This question has changed or was already answered.")
+    if answers is None:
+        # A phone answers the entire remaining batch. Check its version on this
+        # same host loop, not on the gateway before a concurrent Mac reply.
+        submit()
+        settle(directory.parent, flag)
+        return
+    if not answers or answers.keys() & flag.sent_answers.keys():
         raise ValueError("This question has changed or was already answered.")
     questions = {str(i): question for i, question in enumerate(flag.questions)}
     for index, answer in answers.items():

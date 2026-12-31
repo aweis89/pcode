@@ -559,21 +559,19 @@ class _Client(ContextLimitCalls):
             self.peer.notify("state", {"busy": self.host.activity.busy})
             raise PermissionError(refusal)
         self.host.touch(self)
-        if answers is not None:
-            from pcode.notifications import submit_answers
-
-            session = getattr(self.host.controller.runtime, "session", None)
-            if session is None or session.info.id != self.host.entry.session_id:
-                raise ValueError("This session changed before the answer was sent.")
-            submit_answers(
-                session.directory,
-                event_id,
-                sent_count,
-                answers,
-                lambda: self.host.controller.submit(text, mode),
-            )
-        else:
+        if not event_id and answers is None:
             self.host.controller.submit(text, mode)
+            return
+        from pcode.notifications import submit_answers
+
+        submit_answers(
+            self.host.controller.runtime.session,
+            self.host.entry.session_id,
+            event_id,
+            sent_count,
+            answers,
+            lambda: self.host.controller.submit(text, mode),
+        )
 
     def command(self, text: str, tag=None) -> None:
         self.host.touch(self)

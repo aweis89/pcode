@@ -114,9 +114,7 @@ def setup(pcode) -> None:
         session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
         # A session has one card. Replacing it would throw away a half-given answer.
         if await asyncio.to_thread(notif.has_open_question, session_dir, session_id):
-            raise ToolFailed(
-                "Not asked: your earlier question is still open in the conversation."
-            )
+            raise ToolFailed("Not asked: your earlier question is still open in the conversation.")
         only = asked[0] if len(asked) == 1 else None
         topics = ", ".join(item.header or item.question for item in asked)
 

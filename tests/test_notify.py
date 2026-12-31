@@ -142,6 +142,8 @@ def test_partial_answers_are_bound_to_the_open_request(tmp_path):
     for identity, count in [(event.id, 0), (event.id, 1), ("other", 1)]:
         with pytest.raises(ValueError, match="changed"):
             client.submit("duplicate", "queue", identity, count, {"1": checks})
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("stale phone reply", "steering", event.id, 0)
     client.submit("last", "queue", event.id, 1, {"0": store})
     assert sent == [("first", "steering"), ("last", "queue")]
     assert notif.load_attention(tmp_path, directory.name) is None
