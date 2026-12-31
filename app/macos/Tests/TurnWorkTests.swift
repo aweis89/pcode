@@ -239,7 +239,7 @@ import Testing
                                      ("event_group", "2 jobs finished", "long"),
                                      ("event_group", "2 jobs finished · 1 non-zero exit", "short")] {
             var woken = rows
-            woken[3] = Self.prompt("wake", text, source: source, main: false)
+            woken.insert(Self.prompt("wake", text, source: source, main: false), at: 3)
             #expect(Narration.leadingAnswerStart(in: woken)?.messageID == lead)
         }
         // An answer of its own weight leads.
