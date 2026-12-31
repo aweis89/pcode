@@ -1,6 +1,7 @@
 """What CI says of the commit a session's work was pushed in, for Pcode.app."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -128,7 +129,8 @@ def ask(pushed, monkeypatch, capsys):
         if args[0] == "git":
             return real(self, *args, cwd=cwd, stdin=stdin)
         found = {"nameWithOwner": "example/project"}
-        for index, sha in enumerate(commits):
+        asked = next(arg for arg in args if arg.startswith("query="))
+        for index, sha in enumerate(re.findall(r'oid:"(\w+)"', asked)):
             nodes = ran.get(sha)
             found[f"c{index}"] = {
                 "oid": sha,
@@ -180,3 +182,21 @@ def test_says_nothing_of_a_session_it_does_not_know(ask):
 def test_asks_nobody_in_an_untrusted_folder(ask, monkeypatch):
     monkeypatch.setattr(commit_ci, "is_folder_trusted", lambda path: False)
     assert ask[0]() == (1, None)
+
+
+def test_a_session_in_a_shared_checkout(ask, pushed):
+    status, ran, (mine, landing, later) = ask
+    repo, record, _ = pushed
+    ran[landing], ran[later] = [run("test", done=False)], [run("test", "FAILURE")]
+    directory = session_root() / "s2"
+    directory.mkdir()
+    assert status("s2") == (0, None)
+    row = {"commit": landing, "at": 1, "root": str(repo), "main": str(repo)}
+    row |= {"branch": record["base"], "base": record["base"]}
+    lines = [json.dumps(row), json.dumps({"pushed": 1.0}), "cut off"]
+    (directory / "commits.jsonl").write_text("\n".join(lines))
+    code, said = status("s2")
+    assert code == 0 and (said["sha"], said["state"]) == (landing, "running")
+    # One that is gone from the repository says nothing.
+    (directory / "commits.jsonl").write_text(json.dumps(row | {"commit": "0" * 40}))
+    assert status("s2") == (0, None)

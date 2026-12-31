@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pcode import change_events, session_prs
+from pcode import change_events, session_commits, session_prs
 from pcode.session_secrets import STORE, StreamRedactor
 
 # Logs of finished jobs are kept so the model can re-read output it already
@@ -138,11 +138,13 @@ class Job:
     receipt: change_events.CommitReceipt | None = field(default=None, repr=False)
     # The session directory to save a pull request to, for a command that could create one.
     pulls: Path | None = None
+    # And to save commits to, for a command that could make or push one.
+    commits: Path | None = None
     # The session directory to save worktrees to, for a command that could change the session's.
     worktrees: Path | None = None
     # Names of the secrets in its environment, shared or inherited, never values.
     secrets: tuple[str, ...] = ()
-    # Where it was started, when this process started it.
+    # Where it was started, when known.
     cwd: Path | None = None
 
     @property
@@ -227,6 +229,8 @@ class Job:
             "ticket": self.ticket,
             "submitted_at": self.submitted_at,
             "pulls": str(self.pulls) if self.pulls else "",
+            "commits": str(self.commits) if self.commits else "",
+            "cwd": str(self.cwd) if self.cwd else "",
         }
 
 
@@ -276,6 +280,7 @@ class JobRegistry:
         resource: str = "",
         owner_pid: int | None = None,
         pulls: Path | None = None,
+        commits: Path | None = None,
         secrets: Mapping[str, str] | None = None,
     ) -> Job:
         """Launch a detached job, or bind its lifetime to this process for operations.
@@ -370,6 +375,7 @@ class JobRegistry:
             purpose=purpose,
             session=self.session,
             pulls=pulls,
+            commits=commits,
             secrets=tuple(hidden),
             cwd=Path(cwd),
         )
@@ -497,9 +503,9 @@ class JobRegistry:
         return adopted
 
     def _record_missed(self, entry: object) -> None:
-        """Save the pull request of a job that finished with no pcode there to see it."""
+        """Save the pull request and commits of a job that finished with no pcode there to see."""
         with contextlib.suppress(OSError, KeyError, TypeError, ValueError):
-            if not isinstance(entry, dict) or not entry.get("pulls"):
+            if not isinstance(entry, dict) or not (entry.get("pulls") or entry.get("commits")):
                 return
             job = Job(
                 id="",
@@ -508,12 +514,15 @@ class JobRegistry:
                 supervisor_pid=0,
                 started_at=float(entry["started_at"]),
                 background=True,
-                pulls=Path(entry["pulls"]),
+                pulls=Path(entry["pulls"]) if entry.get("pulls") else None,
+                commits=Path(entry["commits"]) if entry.get("commits") else None,
+                cwd=Path(entry["cwd"]) if entry.get("cwd") else None,
             )
             if status := self._read_status(job):
                 job.exit_code = status.get("exit_code")
                 job.ended_at = status.get("ended_at")
                 session_prs.record(job)
+                session_commits.record(job)
 
     def finish_recording(self) -> None:
         """Let what is being read from finished jobs' logs land before those go."""
@@ -562,6 +571,8 @@ class JobRegistry:
             adopted=not session or session != self.session,
             session=session,
             pulls=Path(entry["pulls"]) if entry.get("pulls") else None,
+            commits=Path(entry["commits"]) if entry.get("commits") else None,
+            cwd=Path(entry["cwd"]) if entry.get("cwd") else None,
         )
         status = self._read_status(job)
         if status is not None:
@@ -614,6 +625,10 @@ class JobRegistry:
             if job.pulls is not None:
                 self._recording = [t for t in self._recording if t.is_alive()]
                 self._recording.append(session_prs.record_in_background(job))
+            # Not for one that was killed: when it ended is only a guess.
+            if job.commits is not None and status.get("ended_at"):
+                self._recording = [t for t in self._recording if t.is_alive()]
+                self._recording.append(session_commits.record_in_background(job))
             if job.worktrees is not None:
                 from pcode import session_changes  # Not at startup: it needs the session store.
 

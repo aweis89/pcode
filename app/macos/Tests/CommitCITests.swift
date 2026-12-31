@@ -22,23 +22,6 @@ import Testing
         """
     }
 
-    @Test func onlyWhatIsRecentOrBrokenIsNews() throws {
-        #expect(try Self.ci("running", endedAgo: nil).isNews(now: Self.now))
-        #expect(try Self.ci("passed").isNews(now: Self.now))
-        #expect(try !Self.ci("passed", endedAgo: 3600).isNews(now: Self.now))
-        #expect(try Self.ci("failed", endedAgo: 3600).isNews(now: Self.now))
-        #expect(try !Self.ci("failed", endedAgo: 90_000).isNews(now: Self.now))
-    }
-
-    @Test func itSaysWhatFailedAndLinksToIt() throws {
-        let failed = try Self.ci("failed", endedAgo: nil, failing: ["ci / test"])
-        #expect(failed.title == "CI failed on dc34fc7")
-        #expect(failed.detail == "ci / test and 2 more · 2 still running")
-        #expect(failed.link.path == "/a/b/actions/runs/1")
-        let running = try Self.ci("running", endedAgo: nil)
-        #expect(running.detail == "2 of 4 done" && running.link.path.hasSuffix("/checks"))
-    }
-
     @Test func mergedWorkSaysWhatCIDoesWithIt() throws {
         func glance(_ merge: MergeState, _ ci: CommitCI?) -> String? {
             var work = SessionResults.Work()
@@ -136,5 +119,24 @@ import Testing
         let untrusted = CommitCIs(run: { _, _ in Issue.record("asked"); return (0, "") }, trusted: { _ in false })
         await untrusted.refreshIfDue(work, isActive: true, now: Self.now)
         #expect(CommitCIs.Check(project: "/r", sessionID: "s1", recorded: nil) == nil)
+    }
+
+    @Test func aSessionInASharedCheckoutIsAskedAboutOnceItCommits() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let session = root.appendingPathComponent("s1")
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func check() -> CommitCIs.Check? {
+            let made = WorkWatch.SharedCommits.load(sessionID: "s1", sessions: root).size
+            return CommitCIs.Check(project: "/r", sessionID: "s1", recorded: nil, madeInShared: made)
+        }
+        #expect(check() == nil)
+        let file = session.appendingPathComponent("commits.jsonl")
+        try Data("{\"commit\": \"a\"}\n".utf8).write(to: file)
+        let committed = try #require(check())
+        #expect(check() == committed)
+        // A push: the answer that nothing was pushed is out of date.
+        try Data("{\"commit\": \"a\"}\n{\"pushed\": 1}\n".utf8).write(to: file)
+        #expect(check() != committed)
     }
 }

@@ -231,6 +231,7 @@ struct TranscriptView: View {
                             && transcript?.ended == nil && transcript?.preview == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
                         toFinish: item.id == reading?.answer ? toFinish : nil,
+                        ci: item.id == reading?.answer ? transcript?.ciLine : nil,
                         open: { inspector.show(.work($0)) },
                         fork: { row in startFork(turn: row.turn, excerpt: row.text) },
                         edit: { row in
@@ -719,6 +720,8 @@ private struct ItemView: View {
     let canQuote: Bool
     /// The session, when this is the answer it ends in.
     let toFinish: Session?
+    /// What CI says of the work it ends in.
+    let ci: CommitCI?
     let open: (Work) -> Void
     let fork: (Row) -> Void
     let edit: (Row) -> Void
@@ -740,6 +743,7 @@ private struct ItemView: View {
                         markdown: row.text,
                         canFork: canFork && row.turn?.isEmpty == false,
                         toFinish: toFinish,
+                        ci: ci,
                         onFork: { fork(row) })
                 }
             }
@@ -749,14 +753,17 @@ private struct ItemView: View {
 }
 
 /// Subtle per-answer overflow menu right beneath each finished response, and under the last one
-/// what puts the session away.
+/// what puts the session away and what CI says of its work.
 private struct AnswerActions: View {
     let markdown: String
     let canFork: Bool
     let toFinish: Session?
+    let ci: CommitCI?
     let onFork: () -> Void
 
     @State private var copied = false
+    @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 36
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 6) {
@@ -789,19 +796,34 @@ private struct AnswerActions: View {
                     .transition(.opacity)
             }
             if let toFinish {
-                DoneButton(session: toFinish)
+                doneButton(toFinish)
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                     .tint(.green)
+                    .fixedSize()
                     .accessibilityIdentifier("mark done below")
                     .transition(.opacity)
             }
+            if let ci {
+                CommitCILine(ci: ci).transition(.opacity)
+            }
         }
-        // As tall with the button as without, since it comes a moment after the answer.
-        .frame(minHeight: 34)
+        // As tall with these as without, since they come a moment after the answer, which
+        // must not move under the reader.
+        .frame(height: height)
         .animation(.easeOut(duration: 0.15), value: copied)
         .animation(.easeOut(duration: 0.15), value: toFinish == nil)
+        .animation(.easeOut(duration: 0.15), value: ci == nil)
+    }
+
+    /// Without its name where that would leave no room for what CI says.
+    @ViewBuilder private func doneButton(_ session: Session) -> some View {
+        if ci != nil, typeSize.isAccessibilitySize {
+            DoneButton(session: session).labelStyle(.iconOnly)
+        } else {
+            DoneButton(session: session)
+        }
     }
 }
 

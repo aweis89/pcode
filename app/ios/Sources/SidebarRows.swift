@@ -317,7 +317,7 @@ struct UndoBar: View {
 }
 
 /// The Mac sidebar's RunningDot: a steady center and a fading arc, one orbit every 1.5s.
-private struct RunningDot: View {
+struct RunningDot: View {
     var size: CGFloat = 14
     /// Hollow: the turn is open, but nothing new has come for a while.
     var quiet = false

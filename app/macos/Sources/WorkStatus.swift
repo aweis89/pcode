@@ -254,6 +254,9 @@ final class WorkWatch: ObservableObject {
     @Published private(set) var created = CreatedPRs()
     @Published private(set) var createdPRs: [SessionResults.CreatedPR] = []
 
+    /// The commits it made in checkouts it shares, which `recorded` says nothing of.
+    @Published private(set) var sharedCommits = SharedCommits()
+
     /// What CI says of the session's pushed work.
     @Published private(set) var commitCI: CommitCI?
     /// What the line under the answer says of it, if there is one.
@@ -318,14 +321,16 @@ final class WorkWatch: ObservableObject {
     /// `isRunning` changes has the turn's last word. Later ones see a worktree removed.
     func followRecord(_ check: RecordCheck) async {
         while !Task.isCancelled {
-            let (latest, pulls) = await Task.detached(priority: .utility) {
+            let (latest, pulls, commits) = await Task.detached(priority: .utility) {
                 (check.sessionID.flatMap { RecordedChanges.load(sessionID: $0) },
-                 check.sessionID.map { CreatedPullRequest.load(sessionID: $0) } ?? [])
+                 check.sessionID.map { CreatedPullRequest.load(sessionID: $0) } ?? [],
+                 SharedCommits.load(sessionID: check.sessionID))
             }.value
             guard !Task.isCancelled else { return }
             if latest != recorded { recorded = latest }
             let latestPulls = CreatedPRs(sessionID: check.sessionID, prs: pulls)
             if latestPulls != created { created = latestPulls }
+            if commits != sharedCommits { sharedCommits = commits }
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -419,6 +424,20 @@ final class WorkWatch: ObservableObject {
         ["refs/heads/\(base)", "refs/remotes/origin/\(base)", branch].compactMap { $0 }.contains { old[$0] != new[$0] }
     }
 
+    /// See `CommitCIs.Check`.
+    struct SharedCommits: Hashable {
+        var sessionID: String?
+        var size = 0
+
+        /// What `session_commits.py` saved.
+        static func load(sessionID: String?, sessions: URL = SessionInfo.root) -> Self {
+            guard let sessionID, PCode.valid(sessionID, length: 1...64) else { return Self(sessionID: sessionID) }
+            let file = sessions.appendingPathComponent(sessionID, isDirectory: true).appendingPathComponent("commits.jsonl")
+            let size = try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int
+            return Self(sessionID: sessionID, size: size ?? 0)
+        }
+    }
+
     struct CreatedPRs: Hashable {
         var sessionID: String?
         var prs: [CreatedPullRequest] = []
@@ -473,12 +492,9 @@ final class WorkWatch: ObservableObject {
         }
     }
 
-    /// Once there, the line stays until the next turn, saying the last thing known: one that left
-    /// when its news got old, or while a newer push has no checks yet, would move the answer
-    /// being read. It names its commit, so it stays true.
     func showCI(_ ci: CommitCI?, isRunning: Bool = false, now: Date = Date()) {
         if ci != commitCI { commitCI = ci }
-        let line = isRunning ? nil : ciLine != nil || ci?.isNews(now: now) == true ? ci ?? ciLine : nil
+        let line = CommitCI.line(after: ciLine, ci, isRunning: isRunning, now: now)
         if line != ciLine { ciLine = line }
     }
 
@@ -649,7 +665,9 @@ struct WorkWatcher: View {
         let createdCheck = WorkWatch.CreatedCheck(
             project: prCheck.project, sessionID: pane.sessionID, created: watch.created)
         let ciCheck = WorkWatch.CICheck(
-            check: CommitCIs.Check(project: prCheck.project, sessionID: pane.sessionID, recorded: watch.recorded),
+            check: CommitCIs.Check(
+                project: prCheck.project, sessionID: pane.sessionID, recorded: watch.recorded,
+                madeInShared: watch.sharedCommits.sessionID == pane.sessionID ? watch.sharedCommits.size : 0),
             isRunning: pane.isTurnInFlight)
         let hasLanded = watch.mergeState?.distanceFromMerged == 0 && watch.branchPR?.pr?.state == .open
         let glance = WorkGlance(

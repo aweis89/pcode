@@ -169,6 +169,8 @@ A message leaves the box as soon as you tap Send and shows faded until your Mac 
 
 At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines wrap, and the button above the diff makes them scroll sideways instead.
 
+When a session has pushed work, a line under its last answer says whether **CI** is running, passed or failed, as [on the Mac](transcript.md). Tap it to open the checks on GitHub.
+
 The iPhone and iPad app isn't in the App Store yet; for now you [build it from source](https://github.com/aweis89/pcode/blob/master/dev/ios.md).
 
 ## Language Servers

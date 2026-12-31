@@ -49,6 +49,7 @@ from pcode import (
     inherited_secrets,
     mac_privacy,
     own_worktrees,
+    session_commits,
     session_prs,
 )
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
@@ -220,6 +221,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 purpose=purpose,
                 resource=resource,
                 pulls=session_prs.owner(command),
+                commits=session_commits.owner(command),
                 secrets=values,
             )
             job.receipt = receipt

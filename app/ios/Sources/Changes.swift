@@ -41,18 +41,23 @@ struct Changes: Decodable, Equatable {
     let base: String
     let files: [File]
     let pulls: [Pull]
+    /// What CI says of the commit the work was pushed in, if it says anything.
+    var ci: CommitCI?
+
+    private enum CodingKeys: String, CodingKey { case added, removed, count, state, base, files, pulls }
 
     var isEmpty: Bool { count == 0 && pulls.isEmpty }
 
     /// Where the changes stand, as Pcode.app's title bar has it. While the session works the
     /// files are still changing, so it doesn't say that they are not committed yet.
-    func status(isWorking: Bool) -> ChangesStatus? {
+    func status(isWorking: Bool, now: Date = Date()) -> ChangesStatus? {
         let own = pulls.first(where: \.own)
         if state == "uncommitted" {
             guard isWorking else { return ChangesStatus(state: state, base: base) }
             return own?.state == "OPEN" ? own.flatMap(ChangesStatus.init) : nil
         }
         if let status = own.flatMap(ChangesStatus.init) { return status }
+        if state == "merged", let status = ci.flatMap({ ChangesStatus($0, now: now) }) { return status }
         return isWorking && state != "merged" ? nil : ChangesStatus(state: state, base: base)
     }
 
@@ -83,6 +88,11 @@ struct ChangesStatus: Equatable {
         case "merged": (text, symbol, tone) = ("Merged into \(branch)", "arrow.triangle.merge", .good)
         default: return nil
         }
+    }
+
+    init?(_ ci: CommitCI, now: Date) {
+        guard let status = ci.status(now: now) else { return nil }
+        (text, symbol, tone) = (status.text, status.symbol, ci.state == .failed ? .bad : .neutral)
     }
 
     init?(_ pull: Changes.Pull) {
