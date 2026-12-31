@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -27,12 +27,12 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from pcode import chart_block, compare_block, drawing_block, svg_fence  # noqa: E402
 from pcode.codex_login import credentials_path  # noqa: E402
+from pcode.markdown import _PLAIN_PARSER  # noqa: E402
 
 PROMPTS = ROOT / "dev" / "visual-prompts"
 MODELS = ["claude:claude-opus-5-6", "openai-codex:gpt-6.3-astra", "antigravity:gemini-4-neon"]
 SECONDS = 900
 
-_PARSER = MarkdownIt()
 _PAGE = re.compile(r"((?:/|~/)[^)>\s|]+\.html?)\b")
 _BLOCKS = {"chart", "compare", "svg", "mermaid"}
 _FILES = {"html": "page", "htm": "page", "mp4": "clip", "mov": "clip", "m4v": "clip", "pdf": "pdf"}
@@ -46,23 +46,18 @@ def assess(prompt: dict, messages: list[str]) -> dict:
     recovered = 0
     for message in messages:
         # A message before a question is visible too. Its fence cannot close in the reply.
-        tokens = _PARSER.parse(message)
+        tokens = _PLAIN_PARSER.parse(message)
         lines = re.split(r"\r\n?|\n", message)
         if (repair := svg_fence.missing_before(lines, tokens)) is not None:
             recovered += 1
             # Score what the reader sees after the drawing too, including missing media.
             lines.insert(repair, "```")
-            tokens = _PARSER.parse("\n".join(lines))
+            tokens = _PLAIN_PARSER.parse("\n".join(lines))
         for token in tokens:
-            if token.type == "inline":
-                for child in token.children or ():
-                    if child.type == "image":
-                        url = urlsplit(str(child.attrGet("src")))
-                        if not url.netloc and url.scheme in ("", "file"):
-                            path = Path(unquote(url.path)).expanduser()
-                            if path.is_absolute():
-                                found.add(_FILES.get(path.suffix[1:].lower(), "image"))
-                                check_file(path, found, broken)
+            for child in token.children or ():
+                if path := local_image(child):
+                    found.add(_FILES.get(path.suffix[1:].lower(), "image"))
+                    check_file(path, found, broken)
             if token.type != "fence" or not token.info.strip():
                 continue
             kind = token.info.split()[0].lower()
@@ -113,6 +108,16 @@ def assess(prompt: dict, messages: list[str]) -> dict:
         "recovered": recovered,
         "review": {"added_value": None, "redundant": None} if found else None,
     }
+
+
+def local_image(token: Token) -> Path | None:
+    if token.type != "image":
+        return None
+    url = urlsplit(str(token.attrGet("src")))
+    if url.netloc or url.scheme not in ("", "file"):
+        return None
+    path = Path(unquote(url.path)).expanduser()
+    return path if path.is_absolute() else None
 
 
 def check_file(path: Path, found: set[str], broken: list[str]) -> None:

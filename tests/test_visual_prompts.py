@@ -18,6 +18,7 @@ def test_finds_each_kind_of_visual(tmp_path):
     page = tmp_path / "a.html"
     page.write_text("<script>window.pcodeState = () => ({})</script>")
     assert score(f"![Try it](<{page}>)")["found"] == ["page", "settings"]
+    assert score(f"![Preview]({page.as_uri()})")["found"] == ["page", "settings"]
     assert score("```compare\nA: /x/a.html\nB: /x/b.html\n```")["found"] == ["compare", "pages"]
     assert score("```chart\nbar | a\n```\n\n![x](/a.png)")["found"] == ["chart", "image"]
     # Only prose images, not examples or remote URLs.
