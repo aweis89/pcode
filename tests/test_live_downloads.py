@@ -9,7 +9,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from pcode import live_browser_logins, live_downloads
-from pcode.live_browser import Control, LiveBrowser
+from pcode.live_browser import LiveBrowser
 from pcode.live_downloads import Downloads
 
 pytestmark = pytest.mark.anyio
@@ -67,17 +67,26 @@ async def test_a_download_cut_off_by_the_browser_closing_did_not_finish(tmp_path
     assert not downloads.running
 
 
-def test_a_download_is_the_users_if_they_drove_that_tab_last():
-    control = Control()
+def test_a_download_is_the_users_if_they_drove_that_tab_last(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    live = LiveBrowser()
+    control, is_users = live.control, live._download_is_users
     control.target, control.shown = "agents", "mine"
-    assert not control.download_is_users("mine")
+    assert not is_users("mine")
     control.take(held=False)
+    # Theirs or the agent's by its tab, even while they drive another.
+    assert is_users("mine") and not is_users("agents")
     control.release()
-    # Some begin long after the click.
-    assert control.download_is_users("mine")
-    assert not control.download_is_users("agents")
+    # Some begin long after the click, when the agent is at work elsewhere.
     control.set_agent_active(True)
-    assert not control.download_is_users("mine")
+    assert is_users("mine")
+    assert not is_users("agents")
+    assert not is_users("unknown")
+    live._frame_tabs["frame"] = "mine"
+    live._openers |= {"popup": "mine", "agents-popup": "agents"}
+    assert is_users("frame") and is_users("popup")
+    control.set_agent_active(False)
+    assert not is_users("agents-popup")
 
 
 async def test_the_browser_stays_open_for_a_download(monkeypatch, tmp_path):

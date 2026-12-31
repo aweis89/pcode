@@ -114,19 +114,20 @@ struct LiveBrowserMenu: Equatable {
 
     @MainActor
     func items(for browser: LiveBrowser, at point: CGPoint) -> [NSMenuItem] {
+        // Weakly throughout: the browser's surface may hold on to the menu.
         var items: [NSMenuItem] = []
         if let link {
             items += [
-                BlockMenuItem("Open Link in New Tab") { browser.newTab(link.absoluteString) },
+                BlockMenuItem("Open Link in New Tab") { [weak browser] in browser?.newTab(link.absoluteString) },
                 BlockMenuItem("Copy Link") { LiveBrowserClipboard.write(.text(link.absoluteString), to: LiveBrowserClipboard.mac) },
                 .separator(),
             ]
         }
-        if picked, editable { items.append(BlockMenuItem("Cut") { browser.copy(cut: true) }) }
-        if picked { items.append(BlockMenuItem("Copy") { browser.copy() }) }
-        if editable { items.append(BlockMenuItem("Paste") { browser.paste() }) }
+        if picked, editable { items.append(BlockMenuItem("Cut") { [weak browser] in browser?.copy(cut: true) }) }
+        if picked { items.append(BlockMenuItem("Copy") { [weak browser] in browser?.copy() }) }
+        if editable { items.append(BlockMenuItem("Paste") { [weak browser] in browser?.paste() }) }
         if picked || editable { items.append(.separator()) }
-        items.append(BlockMenuItem("Point at This") { browser.pick(at: point) })
+        items.append(BlockMenuItem("Point at This") { [weak browser] in browser?.pick(at: point) })
         return items
     }
 }

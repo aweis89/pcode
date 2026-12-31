@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 
 /// A session's live browser: a hidden Chrome the agent drives and this pane shows.
 ///
@@ -213,6 +212,10 @@ final class LiveBrowser: ObservableObject {
     private var queued: [() -> Void] = []
     /// The page is being asked about a press, or is taking a paste: later input waits its turn.
     private var pageAsked = false
+    /// Which question that is: the answer to one since dropped no longer counts.
+    private var asks = 0
+    /// The Mac's clipboard is still on Chrome's, where the agent could read it.
+    private var clipboardOwed = false
     private var askedToCopy = Date.distantPast
     private var lastInput = Date.distantPast
     /// Buttons whose press reached the page; only those are released there.
@@ -399,7 +402,8 @@ final class LiveBrowser: ObservableObject {
         surface.show(nil)
     }
 
-    private func attach(_ id: String) {
+    /// `reviving` a crashed page: it answers nothing but a new connection's reload until that is done.
+    private func attach(_ id: String, reviving: Bool = false) {
         guard status != .closed, id != shownID,
               var parts = URLComponents(url: chromeURL, resolvingAgainstBaseURL: false) else { return }
         parts.path = "/devtools/page/\(id)"
@@ -464,28 +468,39 @@ final class LiveBrowser: ObservableObject {
             }
         } onClose: { [weak self] in
             // The tab closed (Chrome says so too) or the browser did.
-            Task { @MainActor in if self?.shownID == id { self?.page = nil } }
+            let gone = socket  // Not one opened to the same tab since.
+            Task { @MainActor in if let gone, self?.page === gone { self?.page = nil } }
         }
         socket = opened
         page = opened
         decoder.page = id
         opened.open()
         signingIn = LiveBrowserSignIn(page: opened) { [weak self] question in
-            self?.signIn = question
-            self?.reportBusy()
+            guard let self else { return }
+            // Unseen, it would keep the agent waiting for good.
+            if question != nil, !visible { return answerSignIn(nil) }
+            signIn = question
+            reportBusy()
         }
         frames = LiveBrowserFrames(page: opened)
+        status = .live
+        guard reviving else { return setUp(opened, id) }
+        opened.call("Page.reload") { [weak self] _ in
+            Task { @MainActor in if self?.page === opened { self?.setUp(opened, id) } }
+        }
+    }
+
+    private func setUp(_ opened: LiveBrowserSocket, _ id: String) {
         frames?.prepare { [weak self] enabled in
-            guard enabled else { return }
             Task { @MainActor in
-                if let self, self.shownID == id { self.control?.send(["type": "shown", "target": id]) }
+                guard let self, self.page === opened else { return }
+                if enabled { self.control?.send(["type": "shown", "target": id]) } else { self.crashed = true }
             }
         }
         // Another tab in front would otherwise hide this page, and Chrome stops drawing it.
         opened.call("Emulation.setFocusEmulationEnabled", ["enabled": true])
         applySize()
         if visible { startFrames() }
-        status = .live
     }
 
     /// Leaves the shown page. An open dialog is cancelled first: only a client that heard it
@@ -495,6 +510,7 @@ final class LiveBrowser: ObservableObject {
         let page = page
         self.page = nil
         (frames, signingIn) = (nil, nil)
+        dropQuestion()
         crashed = false
         if signIn != nil {
             signIn = nil
@@ -537,7 +553,7 @@ final class LiveBrowser: ObservableObject {
 
     /// The user is deciding something outside the page: the agent waits, however long it takes.
     private func reportBusy() {
-        control?.send(["type": "busy", "on": dialog != nil || pickingFiles || pickingDate || signIn != nil])
+        control?.send(["type": "busy", "on": dialog != nil || pickingFiles || pickingDate || signIn != nil || clipboardOwed])
     }
 
     /// Leave unanswered whatever is being asked: the user is going somewhere else.
@@ -563,8 +579,7 @@ final class LiveBrowser: ObservableObject {
     func reopenCrashed() {
         guard crashed, let id = shownID else { return }
         shownID = nil
-        attach(id)
-        whenDriving { [weak self] in self?.page?.call("Page.reload") }
+        attach(id, reviving: true)
     }
 
     /// Hidden Chrome has no file picker. The agent's uploads open one too, and answer it themselves.
@@ -864,10 +879,12 @@ final class LiveBrowser: ObservableObject {
         guard status != .closed else { return }
         dismissQuestions()  // The agent could do nothing behind them.
         control?.send(["type": "release"])
+        if clipboardOwed { reportBusy() }  // Handing back would let the agent at it.
         takes += 1  // An answer still on its way is to a take this undoes.
         takePending = false
         queued = []
         takeAnswered = .distantPast
+        dropQuestion()
     }
 
     private func take(held: Bool) {
@@ -894,6 +911,28 @@ final class LiveBrowser: ObservableObject {
     /// Everything that waited, in order, stopping again at a press that has to be checked.
     private func runQueued() {
         while !queued.isEmpty, !pageAsked, !takePending { run(queued.removeFirst()) }
+    }
+
+    /// Later input waits until `answered`, or until the page or the user's turn ends.
+    private func askPage() -> Int {
+        asks += 1
+        pageAsked = true
+        return asks
+    }
+
+    private func answered(_ question: Int) {
+        guard question == asks, pageAsked else { return }
+        pageAsked = false
+        runQueued()
+    }
+
+    /// What waited was for the page as it was.
+    private func dropQuestion() {
+        asks += 1
+        pressedInPage = []
+        guard pageAsked else { return }
+        pageAsked = false
+        queued = []
     }
 
     private func run(_ input: () -> Void) {
@@ -942,37 +981,33 @@ final class LiveBrowser: ObservableObject {
     private func press(at point: CGPoint, _ params: [String: Any], _ button: String) {
         meter.input()
         if button == "left" { watchForSignIn() }
-        pageAsked = true
-        var answered = false
+        let question = askPage()
         let frames = frames
         let press: @MainActor () -> Void = { [weak self] in
-            guard let self, !answered else { return }
-            answered = true
-            pageAsked = false
+            guard let self, asks == question, pageAsked else { return }
             pressedInPage.insert(button)
             page?.call("Input.dispatchMouseEvent", params)
-            runQueued()
+            answered(question)
         }
         Task {
-            guard let frames, let element = await frames.element(at: point), !answered else { return press() }
+            guard let frames, let element = await frames.element(at: point), isAsking(question) else { return press() }
             if button == "right" {
                 let asked = await frames.make(LiveBrowserControl.expectMenu, on: element)
-                guard !answered else { return }
+                guard isAsking(question) else { return }
                 press()
-                guard let asked, let menu = LiveBrowserMenu(await frames.run(LiveBrowserControl.menu, on: asked)) else { return }
+                guard let asked, let menu = LiveBrowserMenu(await frames.run(LiveBrowserControl.menu, on: asked)),
+                      frames === self.frames else { return }
                 afterRelease(button, params) { $0.surface.show(menu.items(for: $0, at: point), at: point) }
                 return
             }
             let control = LiveBrowserControl(await frames.run(LiveBrowserControl.find, on: element))
-            guard !answered else { return }
+            guard isAsking(question) else { return }
             let set: (String) -> Void = { [weak self] value in
                 self?.whenDriving { Task { await frames.run(LiveBrowserControl.set, on: element, [value]) } }
             }
             switch control {
             case .dropdown(let options):
-                answered = true
-                pageAsked = false
-                runQueued()
+                answered(question)
                 afterRelease(button, nil) { browser in
                     browser.surface.show(options, at: point) { [weak browser] choice in
                         browser?.whenDriving { Task { await frames.run(LiveBrowserControl.choose, on: element, [choice]) } }
@@ -991,6 +1026,8 @@ final class LiveBrowser: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { press() } }
     }
 
+    private func isAsking(_ question: Int) -> Bool { pageAsked && asks == question }
+
     /// Opens a menu, which takes the button's release with it: the page gets one now, if it had the press.
     private func afterRelease(_ button: String, _ press: [String: Any]?, _ open: @escaping @MainActor (LiveBrowser) -> Void) {
         if let press, pressedInPage.remove(button) != nil {
@@ -1001,6 +1038,7 @@ final class LiveBrowser: ObservableObject {
         RunLoop.main.perform { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.visible else { return }
+                self.holdWhileDragging(true)  // The button may be up already, but the user is still choosing.
                 open(self)
                 self.holdWhileDragging(false)
             }
@@ -1071,13 +1109,16 @@ final class LiveBrowser: ObservableObject {
         guard status == .live, dialog == nil else { return }
         askedToCopy = Date()
         // Copying changes nothing, so it is no reason to take over from the agent.
-        guard cut else { return edit(.copy) }
-        whenDriving { [weak self] in self?.edit(.cut) }
-    }
-
-    private func edit(_ command: LiveBrowserClipboard.Command) {
-        let frames = frames
-        Task { await frames?.edit(command) }
+        // It still waits its turn behind what was typed before it.
+        let edit = { [weak self] in
+            guard let self, let frames else { return }
+            let question = askPage()
+            Task {
+                await frames.edit(cut ? .cut : .copy)
+                self.answered(question)
+            }
+        }
+        if cut { whenDriving(edit) } else if queued.isEmpty, !pageAsked { edit() } else { queued.append(edit) }
     }
 
     /// Only what the user copied: the agent's copies, and a page's own, leave the Mac's clipboard alone.
@@ -1092,21 +1133,41 @@ final class LiveBrowser: ObservableObject {
     func paste() {
         guard let content = LiveBrowserClipboard.Content(LiveBrowserClipboard.mac) else { return NSSound.beep() }
         whenDriving { [weak self] in
-            guard let self, let frames else { return }
+            // While the last one is still being wiped, that would take this one's content.
+            guard let self, let frames, let page, !clipboardOwed else { return NSSound.beep() }
             meter.input()
-            pageAsked = true
+            let question = askPage()
+            owe(true)
             Task {
-                if await frames.setClipboard(content) {
+                let put = await frames.setClipboard(content)
+                if put == true, self.isAsking(question) {
                     await frames.edit(.paste)
-                    _ = await frames.setClipboard(.text(""))  // Not left for the agent to read.
-                } else if case .text(let text) = content {
-                    self.page?.call("Input.insertText", ["text": text])
-                } else {
-                    self.show(Notice("This page can't take a pasted picture. Sites need HTTPS for that.", failed: true))
+                } else if put == false, self.isAsking(question) {
+                    if case .text(let text) = content {
+                        page.call("Input.insertText", ["text": text])
+                    } else {
+                        self.show(Notice("This page can't take a pasted picture. Sites need HTTPS for that.", failed: true))
+                    }
                 }
-                self.pageAsked = false
-                self.runQueued()
+                if put != false { await self.wipeClipboard(frames) }
+                self.owe(false)
+                self.answered(question)
             }
+        }
+    }
+
+    /// The agent waits as long as there is something of the user's on Chrome's clipboard.
+    private func owe(_ owed: Bool) {
+        clipboardOwed = owed
+        reportBusy()
+    }
+
+    /// Until it is done, or Chrome is gone and its clipboard with it.
+    private func wipeClipboard(_ frames: LiveBrowserFrames) async {
+        if frames === self.frames, await frames.setClipboard(.text("")) == true { return }
+        while status != .closed, let chrome {
+            if await LiveBrowserFrames.wipeClipboard(chrome) { return }
+            try? await Task.sleep(for: .milliseconds(500))
         }
     }
 
@@ -1215,82 +1276,6 @@ final class LiveBrowser: ObservableObject {
             let value = (result?["result"] as? [String: Any])?["value"]
             Task { @MainActor in done(value) }
         }
-    }
-}
-
-/// Turns frames into images off the main thread, skipping to the newest when it falls behind.
-final class LiveBrowserFrameDecoder: @unchecked Sendable {
-    /// Called on the main thread, in order.
-    @MainActor var onFrame: ((CGImage) -> Void)?
-    private let queue = DispatchQueue(label: "pcode.live-browser.decode", qos: .userInteractive)
-    private let lock = NSLock()
-    private var newest: (data: String, page: String)?
-    private var current: String?
-
-    /// The page on screen; frames still arriving from another are dropped.
-    var page: String? {
-        get { lock.withLock { current } }
-        set { lock.withLock { current = newValue; newest = nil } }
-    }
-
-    func decode(_ data: String, from page: String) {
-        let idle = lock.withLock {
-            let idle = newest == nil
-            newest = (data, page)
-            return idle
-        }
-        guard idle else { return }  // The decode already queued will pick this one up.
-        queue.async { [self] in
-            guard let frame = lock.withLock({ () -> (data: String, page: String)? in
-                defer { newest = nil }
-                return newest
-            }), let image = Self.image(frame.data) else { return }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { if self.page == frame.page { self.onFrame?(image) } }
-            }
-        }
-    }
-
-    static func image(_ base64: String) -> CGImage? {
-        guard let data = Data(base64Encoded: base64),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        // Decode here: a lazy image would decode on the main thread, when it is first drawn.
-        return CGImageSourceCreateImageAtIndex(
-            source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-    }
-}
-
-/// How the surface feels, in numbers: frames in the last second, and the wait from an input
-/// to the next frame shown. On a page that moves by itself that frame may not be the input's.
-struct LiveBrowserMeter {
-    private var frames: [CFTimeInterval] = []
-    private var waits: [Double] = []
-    private var pending: CFTimeInterval?
-    private var reported: CFTimeInterval = 0
-
-    mutating func input(at now: CFTimeInterval = CACurrentMediaTime()) { if pending == nil { pending = now } }
-
-    /// True when `summary` is due a refresh.
-    mutating func frame(at now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
-        frames.append(now)
-        frames.removeAll { now - $0 > 1 }
-        if let start = pending {
-            waits.append((now - start) * 1000)
-            waits = waits.suffix(60)
-            pending = nil
-        }
-        guard now - reported > 0.25 else { return false }
-        reported = now
-        return true
-    }
-
-    var recent: [Int] { waits.map { Int($0) } }
-
-    var summary: String {
-        guard !waits.isEmpty else { return "\(frames.count) fps" }
-        let sorted = waits.sorted()
-        let slow = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
-        return String(format: "%d fps · input %.0f ms · p95 %.0f ms", frames.count, sorted[sorted.count / 2], slow)
     }
 }
 

@@ -146,6 +146,7 @@ final class LiveBrowserSurface: NSView, LiveSurface, NSPopoverDelegate {
         // A background test build has no real pointer to track the menu with.
         guard ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"] == nil || window?.isKeyWindow == true else { return }
         menu.popUp(positioning: item, at: point, in: self)
+        menuForTesting = nil
         // The menu took the button's release with it.
         pressed.removeAll()
     }
@@ -177,6 +178,7 @@ final class LiveBrowserSurface: NSView, LiveSurface, NSPopoverDelegate {
         colorPicked = nil  // The last field's, or it would get this one's color.
         let panel = NSColorPanel.shared
         panel.showsAlpha = false
+        panel.isRestorable = false  // Or macOS opens it again with the app, for nothing.
         panel.color = color
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged))

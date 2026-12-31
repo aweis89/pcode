@@ -134,11 +134,35 @@ struct LiveBrowserPageTests {
             let picture = try #require(Data(base64Encoded:
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
             for content in [LiveBrowserClipboard.Content.text("it's\n\"mine\" \u{2028}"), .png(picture), .text("")] {
-                #expect(await frames.setClipboard(content))
+                #expect(await frames.setClipboard(content) == true)
                 await frames.edit(.paste)
             }
             #expect(await frames.evaluate("JSON.stringify(log)") as? String
                 == "[[true,\"it's\\n\\\"mine\\\" \u{2028}\",0],[true,\"\",1],[true,\"\",0]]")
+        }
+    }
+
+    @Test func theClipboardIsWipedEvenWhileThePageIsFrozen() async throws {
+        try await withPage { page, frames, _ in
+            await click(page, 20, 15)
+            _ = await frames.evaluate("addEventListener('paste', () => alert('frozen'), { once: true })")
+            #expect(await frames.setClipboard(.text("secret")) == true)
+            await frames.edit(.paste)
+            #expect(await LiveBrowserFrames.wipeClipboard(page))
+            _ = await page.ask("Page.handleJavaScriptDialog", ["accept": true])
+            _ = await frames.evaluate("log.length = 0")
+            await frames.edit(.paste)
+            #expect(await frames.evaluate("JSON.stringify(log)") as? String == #"[[true,"",0]]"#)
+        }
+    }
+
+    @Test func aPageCanLieAboutItsScrollingWithoutHarm() async throws {
+        #expect(LiveBrowserFrames.whole(-3.5) == -4)
+        #expect(LiveBrowserFrames.whole(1e300) == nil)
+        #expect(LiveBrowserFrames.whole(.nan) == nil)
+        try await withPage { _, frames, _ in
+            _ = await frames.evaluate("window.scrollX = 1e300")
+            #expect(await frames.element(at: CGPoint(x: 20, y: 15)) == nil)
         }
     }
 

@@ -55,9 +55,11 @@ final class LiveBrowserFrames {
         var (point, session) = (point, String?.none)
         for _ in 0..<8 {  // Frames in frames, but not without end.
             // Chrome counts from the top of the document here, not of what is scrolled to.
-            guard let scroll = await evaluate("[scrollX, scrollY]", in: session) as? [Double], scroll.count == 2 else { return nil }
+            // The page may say anything about how far that is.
+            guard let scroll = await evaluate("[scrollX, scrollY]", in: session) as? [Double], scroll.count == 2,
+                  let x = Self.whole(point.x + scroll[0]), let y = Self.whole(point.y + scroll[1]) else { return nil }
             let found = await page.ask("DOM.getNodeForLocation", [
-                "x": Int(point.x + scroll[0]), "y": Int(point.y + scroll[1]), "includeUserAgentShadowDOM": true,
+                "x": x, "y": y, "includeUserAgentShadowDOM": true,
             ], session: session)
             guard let node = found?["backendNodeId"] as? Int else { return nil }
             if !sessions.isEmpty {
@@ -75,6 +77,8 @@ final class LiveBrowserFrames {
         }
         return nil
     }
+
+    static func whole(_ value: Double) -> Int? { Int32(exactly: value.rounded(.down)).map(Int.init) }
 
     func evaluate(_ script: String, in session: String? = nil) async -> Any? {
         let reply = await page.ask("Runtime.evaluate", ["expression": script, "returnByValue": true], session: session)
@@ -102,23 +106,43 @@ final class LiveBrowserFrames {
     }
 
     /// Puts `content` on hidden Chrome's own clipboard. False where the page may not have one,
-    /// as without HTTPS.
-    func setClipboard(_ content: LiveBrowserClipboard.Content) async -> Bool {
+    /// as without HTTPS; nil if it never said, and may yet do it.
+    func setClipboard(_ content: LiveBrowserClipboard.Content) async -> Bool? {
         // In a world of its own, so the page can't see it happen.
         let tree = await page.ask("Page.getFrameTree")
         let frame = (tree?["frameTree"] as? [String: Any])?["frame"] as? [String: Any]
         let world = await page.ask(
             "Page.createIsolatedWorld", ["frameId": frame?["id"] as? String ?? "", "worldName": "pcode"])
-        guard let world = world?["executionContextId"] as? Int else { return false }
+        guard let world = world?["executionContextId"] as? Int else { return nil }
         let reply = await page.ask("Runtime.evaluate", [
             "expression": LiveBrowserClipboard.put(content), "contextId": world,
             "awaitPromise": true, "returnByValue": true, "userGesture": true,
         ], seconds: 5)
-        return (reply?["result"] as? [String: Any])?["value"] as? Bool == true
+        // Without a clipboard the script throws.
+        return reply.map { ($0["result"] as? [String: Any])?["value"] as? Bool == true }
+    }
+
+    /// Wipes Chrome's clipboard by way of a page of Chrome's own, whatever state the site's is in.
+    static func wipeClipboard(_ chrome: LiveBrowserSocket) async -> Bool {
+        let made = await chrome.ask("Target.createTarget", ["url": "chrome://version/", "background": true])
+        guard let target = made?["targetId"] as? String else { return false }
+        defer { chrome.call("Target.closeTarget", ["targetId": target]) }
+        let attached = await chrome.ask("Target.attachToTarget", ["targetId": target, "flatten": true])
+        guard let session = attached?["sessionId"] as? String else { return false }
+        _ = await chrome.ask("Emulation.setFocusEmulationEnabled", ["enabled": true], session: session)
+        for _ in 0..<20 {  // Until it has loaded.
+            let reply = await chrome.ask("Runtime.evaluate", [
+                "expression": LiveBrowserClipboard.put(.text("")), "awaitPromise": true, "returnByValue": true, "userGesture": true,
+            ], session: session)
+            if (reply?["result"] as? [String: Any])?["value"] as? Bool == true { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
     }
 
     /// A key that only means an editing command, and returns once the page has dealt with it.
     func edit(_ command: LiveBrowserClipboard.Command) async {
-        for params in command.keys { _ = await page.ask("Input.dispatchKeyEvent", params) }
+        _ = await page.ask("Input.dispatchKeyEvent", command.keys[0])
+        page.call("Input.dispatchKeyEvent", command.keys[1])
     }
 }

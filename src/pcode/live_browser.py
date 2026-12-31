@@ -186,13 +186,13 @@ class Control:
         else:
             self.brief_until = time.monotonic() + BRIEF_HOLD_SECONDS
 
-    def download_is_users(self, frame: str) -> bool:
-        """Whether one that `frame` just started is theirs: it can begin well after the click."""
-        if self.user_driving:
+    def download_is_users(self, tab: str) -> bool:
+        """Whether one that `tab` just started is theirs: it can begin well after the click."""
+        if tab and tab == self.users_tab:
             return True
-        if self.agent_active or not self.users_tab:
+        if tab == self.target:
             return False
-        return frame != self.target or self.users_tab == self.target
+        return self.user_driving or bool(self.users_tab and not self.agent_active)
 
     def set_waiting(self, *, deciding: bool | None = None, dialog_open: bool | None = None) -> None:
         """The user has something to answer, or just did and may carry on."""
@@ -264,14 +264,13 @@ class LiveBrowser:
         self._rested: live_browser_rest.Rested | None = None  # Chrome is closed until needed.
         self._resting: asyncio.Task | None = None
         self.reopened = False  # Since the agent last acted.
-        self._downloads = live_downloads.Downloads(
-            self.control.download_is_users, self._tell_viewers
-        )
+        self._downloads = live_downloads.Downloads(self._download_is_users, self._tell_viewers)
         self._agent_chrome: Any = None
         self._agent_down: dict[tuple, dict] = {}
         self._barrier: asyncio.Future | None = None
         self._agent_targets: dict[str, str] = {}  # The tab each of Playwright's sessions is in.
         self._openers: dict[str, str] = {}
+        self._frame_tabs: dict[str, str] = {}  # The tab each frame from another site is in.
         self._users_dialog: str | None = None  # The session it would have been told on.
         self._busy_reports = 0
         self._dialog_checks: set[asyncio.Task] = set()
@@ -567,6 +566,12 @@ class LiveBrowser:
     def _broadcast(self) -> None:
         self._tell_viewers(self._state())
 
+    def _download_is_users(self, frame: str) -> bool:
+        tab = self._frame_tabs.get(frame, frame)
+        if tab not in (self.control.users_tab, self.control.target):
+            tab = self._openers.get(tab) or tab  # A tab opened just to download.
+        return self.control.download_is_users(tab)
+
     def _tell_viewers(self, message: dict[str, Any]) -> None:
         from websockets.asyncio.server import broadcast
 
@@ -742,6 +747,7 @@ class LiveBrowser:
             info = params["targetInfo"]
             tab = info["targetId"] if info["type"] == "page" else self._agent_targets.get(session)
             self._agent_targets[params["sessionId"]] = tab or ""
+            self._frame_tabs[info["targetId"]] = tab or ""
             self._openers[info["targetId"]] = info.get("openerId", "")
             return False
         if method == "Target.detachedFromTarget":
@@ -814,7 +820,7 @@ class LiveBrowser:
 
         async with connect(self.chrome_url, max_size=None, compression=None) as chrome:
             self._agent_chrome, self._agent_down = chrome, {}
-            self._agent_targets, self._openers = {}, {}
+            self._agent_targets, self._openers, self._frame_tabs = {}, {}, {}
             if self._users_dialog is not None:
                 self._users_dialog_over()
 
