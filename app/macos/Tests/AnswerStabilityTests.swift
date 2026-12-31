@@ -148,6 +148,24 @@ extension TranscriptTests {
         withExtendedLifetime(scroll) {}
     }
 
+    /// The sidebar can hear that a turn ended before the transcript does.
+    @Test @MainActor func theDoneButtonWaitsForTheTurnToEnd() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.setTurnLive(true) { _ in NSView() }
+        doc.beginStreamingTurn(prompt: "Go", isSide: false, turnID: "t1", forcePin: true, reveal: false)
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("All done.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        doc.doneAction = .markDone
+        func buttons() -> [NSButton] {
+            doc.subviews.compactMap { ($0 as? ProseRowView)?.done.button }.filter { !$0.isHidden }
+        }
+        #expect(buttons().isEmpty)
+        doc.setTurnLive(false) { _ in NSView() }
+        #expect(buttons().count == 1)
+        withExtendedLifetime(scroll) {}
+    }
+
     /// A clip's controls sit under its picture, in room the row holds from the start.
     @Test @MainActor func playingAClipNeverMovesTheAnswerUnderIt() async throws {
         let (scroll, doc) = Self.stabilityDoc()

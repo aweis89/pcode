@@ -3826,6 +3826,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if !live && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
         refreshLiveHeading()
         updateFooterLayout()
+        if doneAction != nil { mountViews(in: pcodeClipViewportRect) }
     }
 
     private func textArrived() {
