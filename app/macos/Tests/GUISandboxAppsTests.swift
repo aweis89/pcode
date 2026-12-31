@@ -233,6 +233,39 @@ struct GUISandboxAppsTests {
         #expect(open.isRunning)
     }
 
+    @Test func aRunningCopyFromElsewhereIsNeverTakenForANewOne() async throws {
+        let open = try sleeper()
+        defer { open.terminate() }
+        let sandbox = sandbox(open: open, path: "/Applications/Other.app", newCopy: "true")
+        let session = sandbox.session("s", directory: "/tmp")
+        sandbox.start = { target, _, _ in .init(pid: open.processIdentifier, name: target.name, process: nil) }
+        #expect(await code(launch(sandbox, session)) == "launch_failed")
+        sandbox.endSession("s")
+        #expect(open.isRunning && session.apps.isEmpty)
+    }
+
+    @Test func closingALaunchDoesNotBringInTheOpenCopy() async throws {
+        let open = try sleeper()
+        defer { open.terminate() }
+        let sandbox = sandbox(open: open, newCopy: "sleep 60"), session = sandbox.session("s", directory: "/tmp")
+        sandbox.runSweep = { _ in .init() }  // No window yet, so the launch waits.
+        async let reply = launch(sandbox, session)
+        for _ in 0..<500 where session.apps.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        _ = await sandbox.perform("close", params: [:], session: session)
+        #expect(await code(reply) == "disabled")
+        #expect(session.apps.isEmpty && open.isRunning)
+    }
+
+    @Test func theAgentCannotQuitTheUsersAppByShortcut() async throws {
+        let open = try sleeper()
+        defer { open.terminate() }
+        let sandbox = sandbox(open: open, newCopy: "true"), session = sandbox.session("s", directory: "/tmp")
+        #expect(await launch(sandbox, session)["ok"] as? Bool == true)
+        let reply = await sandbox.perform("press", params: ["key": "q", "modifiers": ["cmd"]], session: session)
+        #expect(code(reply) == "not_allowed" && (reply["error"] as? String)?.contains("gui_close") == true)
+        sandbox.endSession("s")
+    }
+
     @Test func pausingWhileTheOpenCopyIsFetchedGivesItBack() async throws {
         let open = try sleeper()
         defer { open.terminate() }

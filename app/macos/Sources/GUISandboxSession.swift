@@ -149,6 +149,8 @@ final class GUISandboxSession: ObservableObject, Identifiable {
         get { allowlist.denied }
         set { allowlist.denied = newValue }
     }
+    /// Apps that were closed rather than quitting by themselves, for a launch still waiting on one.
+    var closedPIDs: Set<pid_t> = []
     /// Where the windows of apps that were already open belong.
     private(set) var homes: [CGWindowID: CGRect] = [:]
     /// The simulator's window when Device Hub shows it. The rest of that app is off limits.

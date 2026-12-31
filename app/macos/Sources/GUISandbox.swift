@@ -68,6 +68,7 @@ final class GUISandbox: ObservableObject {
     private let defaults: UserDefaults
     private var sweep: Timer?
     private var terminateObserver: NSObjectProtocol?
+    private var activateObserver: NSObjectProtocol?
 
     init(display: VirtualDisplay = .shared, defaults: UserDefaults = .standard) {
         self.display = display
@@ -84,6 +85,13 @@ final class GUISandbox: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closeAll() }
         }
+        activateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let pid = app?.processIdentifier else { return }
+            MainActor.assumeIsolated { self?.activated(pid) }
+        }
     }
 
     /// Only an explicit "off" from the old toggle carries over: having it on still meant asking.
@@ -97,11 +105,18 @@ final class GUISandbox: ObservableObject {
     /// Apps were denied, or no longer are: sessions that have a denied one lose it.
     private func applyDenied() {
         for session in sessions.values {
-            let lost = session.apps.filter { app in
-                NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier.map { denied.contains(GUISandboxApp.key($0)) } ?? false
+            // One started through another program (`npm start`) isn't among `apps`.
+            let lost = session.runningPIDs().filter { pid in
+                NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map { denied.contains(GUISandboxApp.key($0)) } ?? false
             }
-            rescue(session.windows(of: lost.map(\.pid)), homes: homes(of: session))
-            for app in lost { end(app.pid, session: session) }
+            rescue(session.windows(of: lost), homes: homes(of: session))
+            for pid in lost {
+                if session.apps.contains(where: { $0.pid == pid }) {
+                    end(pid, session: session)
+                } else {
+                    NSRunningApplication(processIdentifier: pid)?.terminate()
+                }
+            }
             session.denied = denied
             releaseIfUnused(session)
         }
@@ -239,6 +254,7 @@ final class GUISandbox: ObservableObject {
     /// Bring every sandboxed window to the main display (the manual "Rescue Windows").
     func rescueAll() {
         for session in sessions.values { rescue(session.windows(), homes: homes(of: session)) }
+        for pid in givenBack.keys { bringBack(pid) }
     }
 
     /// The user takes `session`'s apps back: windows to the main display, agent paused.
@@ -271,12 +287,45 @@ final class GUISandbox: ObservableObject {
 
     /// `session` is done with an app. What was already open stays open.
     private func end(_ pid: pid_t, session: GUISandboxSession) {
+        session.closedPIDs.insert(pid)
         if session.isSimulator(pid) { return letGo(ofSimulator: pid, session: session) }
         guard session.isBorrowed(pid) else { return quit(pid, session: session) }
         let windows = session.windows(of: [pid]), homes = homes(of: session)
         // Forgetting ends a recording, which must happen before its windows move away.
         session.forget(pid)
         rescue(windows, homes: homes)
+        givenBack[pid] = homes
+        Task { [weak self] in
+            for wait in [1, 4, 15] {
+                try? await Task.sleep(for: .seconds(wait))
+                self?.bringBack(pid)
+            }
+        }
+    }
+
+    /// The user's apps that were given back, and where their windows go. One that was busy just
+    /// then, or had closed a window it opens again later, still has it on the hidden display.
+    private var givenBack: [pid_t: [CGWindowID: CGRect]] = [:]
+
+    private func bringBack(_ pid: pid_t) {
+        guard let homes = givenBack[pid] else { return }
+        // Without the display macOS moves its windows itself.
+        guard display.isActive, GUISandboxSession.isAlive(pid), !sessions.values.contains(where: { $0.allows(pid) }) else {
+            givenBack[pid] = nil
+            return
+        }
+        rescue(AXElement.application(pid).windows, homes: homes)
+    }
+
+    /// The user went to an app: if it was given back, a window may only be opening now.
+    private func activated(_ pid: pid_t) {
+        guard givenBack[pid] != nil else { return }
+        Task { [weak self] in
+            for wait in [200, 1000] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                self?.bringBack(pid)
+            }
+        }
     }
 
     /// Quit a root the session launched and the apps it started (Electron under
@@ -348,10 +397,11 @@ final class GUISandbox: ObservableObject {
     private func gather(_ session: GUISandboxSession, all: Bool = false) async -> [pid_t: Int] {
         guard let bounds = display.bounds else { return [:] }
         let sweep = session.nextSweep(onto: session.takenOver ? nil : bounds, taken: othersWindows(than: session), all: all)
+        let homes = homes(of: session)
         let report = await runSweep(sweep)
         session.record(report, of: sweep)
         // Meanwhile the user may have taken the apps back, or the session let go of them.
-        GUIWindowMover.rescue(strays(among: report.moved, display: bounds), from: bounds)
+        GUIWindowMover.rescue(strays(among: report.moved, display: bounds), from: bounds, homes: homes)
         guard isLive(session) else { return [:] }
         if report.lostDeviceHub, let hub = sweep.deviceHub, session.deviceHub?.id == hub.id {
             session.forget(hub.pid)
@@ -716,7 +766,10 @@ final class GUISandbox: ObservableObject {
         if copies.contains(where: { $0.pid == launched.pid }) {
             return await useOpenCopy(copies, of: target, session: session, front: front)
         }
+        // Never take over, and later quit, one that was open somewhere else.
+        if let other = running.first(where: { $0.pid == launched.pid }) { return Self.quitAtOnce(target.name, other: other) }
         if let deviceHub, !adopt(deviceHub, session: session) { return Self.interrupted(target.name) }
+        session.closedPIDs.remove(launched.pid)
         session.admit(launched.pid, name: launched.name, simulator: target.isSimulator)
         if let process = launched.process { session.processes[launched.pid] = process }
         // The pane closed or the sandbox went off while the app started: don't leave it
@@ -729,15 +782,12 @@ final class GUISandbox: ObservableObject {
         // One that defers to an open copy can take longer to quit than others to open a window.
         let windows = await waitForWindows(of: launched.pid, session: session, tries: copies.isEmpty ? 20 : 40)
         guard session.apps.contains(where: { $0.pid == launched.pid }) else {
-            guard mayOpen(target, session: session) else { return Self.interrupted(target.name) }
+            guard mayOpen(target, session: session), !session.closedPIDs.contains(launched.pid) else { return Self.interrupted(target.name) }
             if windows == 0, !copies.isEmpty, launched.mayHaveHandedOver {
                 oneCopyOnly.insert(target.buildKey)
                 return await useOpenCopy(copies, of: target, session: session, front: front)
             }
-            let other = running.first { $0.path != path }.map {
-                " Another copy is open, from \($0.path), which may be why: launch that path to use it."
-            }
-            return Self.failure(.launchFailed, "\(launched.name) quit right after it started.\(other ?? "")")
+            return Self.quitAtOnce(launched.name, other: running.first { $0.path != path })
         }
         var note = windows > 0 ? "\(windows) window(s) on the GUI Sandbox" : "no window yet; it is moved there when one opens"
         if target.isSimulator, session.deviceHub?.isReady == false {
@@ -756,14 +806,21 @@ final class GUISandbox: ObservableObject {
         front: NSRunningApplication? = nil
     ) async -> [String: Any] {
         guard mayOpen(target, session: session), let bounds = display.bounds else { return Self.interrupted(target.name) }
+        let copies = copies.filter { GUISandboxSession.isAlive($0.pid) }
+        guard !copies.isEmpty else {
+            return Self.failure(.launchFailed, "The open copy of \(target.name) quit meanwhile. Launch it again for a new one.")
+        }
+        // On every way out: the new copy may have brought the open one forward.
+        defer { for copy in copies { leave(copy.pid, for: front) } }
         let own = copies.first { session.allows($0.pid) }
         guard let copy = own ?? copies.first(where: { copy in
-            GUISandboxSession.isAlive(copy.pid) && !sessions.values.contains { $0 !== session && $0.allows(copy.pid) }
+            !sessions.values.contains { $0 !== session && $0.allows(copy.pid) }
         }) else {
             return Self.failure(.inUse, "\(target.name) allows only one copy, and another session is using it.")
         }
         if own == nil {
             session.borrow(copy.pid, name: copy.name)
+            givenBack[copy.pid] = nil
             session.rememberHomes(display: bounds)
             updateSweep()
             await makeReady(copy, target)
@@ -773,7 +830,6 @@ final class GUISandbox: ObservableObject {
             if session.isBorrowed(copy.pid) { end(copy.pid, session: session) }
             return Self.interrupted(target.name)
         }
-        if own == nil { leave(copy.pid, for: front) }
         session.lastPID = copy.pid
         return [
             "ok": true, "pid": Int(copy.pid), "name": copy.name, "windows": windows, "already_open": true,
@@ -802,7 +858,7 @@ final class GUISandbox: ObservableObject {
 
     /// The user's keys must not go to an app whose windows are out of sight.
     private func leave(_ pid: pid_t, for front: NSRunningApplication?) {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        guard sessions.values.contains(where: { $0.allows(pid) && !$0.takenOver }), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
         if let front, front.processIdentifier != pid, !front.isTerminated, front != .current { front.activate() } else { NSApp.activate() }
     }
 
@@ -839,6 +895,11 @@ final class GUISandbox: ObservableObject {
     }
 
     private static func noApp() -> [String: Any] { failure(.noApp, "Nothing is running in this session's GUI Sandbox.") }
+
+    private static func quitAtOnce(_ name: String, other: GUILauncher.RunningCopy?) -> [String: Any] {
+        let hint = other.map { " Another copy is open, from \($0.path), which may be why: launch that path to use it." }
+        return failure(.launchFailed, "\(name) quit right after it started.\(hint ?? "")")
+    }
 
     private static func interrupted(_ name: String) -> [String: Any] {
         failure(.disabled, "The session closed, the user paused it, or the sandbox or app was turned off while \(name) opened.")

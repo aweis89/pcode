@@ -129,7 +129,8 @@ One question, per app (`GUISandboxApps.swift`): may agents use it? `GUISandbox.d
 app's rule from Settings, then the setting for every app, then the session's answer. Whether
 Pcode starts a copy or uses the open one is deliberately not part of it: both act on the same
 account and data, and users shouldn't have to know the difference. Bundle IDs identify apps; a
-plain executable goes by its path and can't be allowed for good.
+plain executable goes by its path and can't be allowed for good. Allowing a script covers the apps
+it runs, unless they are denied.
 
 ## Open copies
 
@@ -148,7 +149,9 @@ the test.
   Afterwards the app that was in front is activated again (`leave`): keys must not go to an app
   whose windows are out of sight.
 - **Never quit.** `end` is the one way out for any app: quit, or for a borrowed one stop,
-  forget it and put its windows back (`homes`, recorded before the first gather).
+  forget it and put its windows back (`homes`, recorded before the first gather). An app that was
+  busy, or opens a closed window later, is seen to again when the user goes to it (`givenBack`).
+  `press` refuses ⌘Q there.
 - **No descendants.** What the user's terminal or editor started isn't the session's.
 - One session at a time; there is only one set of windows.
 

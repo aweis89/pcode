@@ -672,6 +672,9 @@ struct GUIActionTarget {
         guard session.allows(pid) else {
             return GUISandbox.failure(.notAllowed, "The app to send keys to isn't one this session launched.")
         }
+        if session.isBorrowed(pid), key.lowercased() == "q", flags.contains(.maskCommand) {
+            return GUISandbox.failure(.notAllowed, "That would quit the user's own app. Give it back with gui_close instead.")
+        }
         // Shortcuts with cmd or control never insert text; anything else might land in a
         // password field, so it needs a readable, non-secure focus.
         let hub = hub(pid)

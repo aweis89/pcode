@@ -64,11 +64,7 @@ enum GUILauncher {
         return NSRunningApplication.runningApplications(withBundleIdentifier: id)
             .filter { !$0.isTerminated && $0.processIdentifier > 0 }
             .sorted { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
-            .compactMap { copy in
-                copy.bundleURL.map {
-                    RunningCopy(pid: copy.processIdentifier, name: copy.localizedName ?? target.name, path: realPath($0))
-                }
-            }
+            .map { RunningCopy(pid: $0.processIdentifier, name: $0.localizedName ?? target.name, path: $0.bundleURL.map(realPath) ?? "") }
     }
 
     static func realPath(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
