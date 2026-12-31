@@ -121,6 +121,9 @@ import Testing
 
     @Test func aHeldStepStays() {
         let rows = [prompt, thought("a"), item("a1"), thought("b"), item("b1"), thought("c")]
+        let leading = project(rows, held: ["a"]).items.map(\.id)
+        #expect(leading.prefix(3) == project(Array(rows.prefix(3))).items.map(\.id).prefix(3))
+        #expect(leading.suffix(2) == ["earlier-steps-b", "c"])
         let ids = project(rows, held: ["b"]).items.map(\.id)
         #expect(ids.starts(with: ["p", "earlier-steps-a", "b"]))
         #expect(title(project(rows, held: ["b"])) == "1 earlier step")

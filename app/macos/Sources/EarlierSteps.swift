@@ -77,12 +77,15 @@ extension ToolGrouper.Projection {
                 guard closed || thoughts.count > 1 else { continue }
                 let boundary = closed ? index : latest
 
-                let id = EarlierSteps.id(forFirstThoughtID: items[first].id)
+                // A held leading step must stay above later summaries, not move down by a row.
+                guard let firstFolded = thoughts.first(where: { $0 < boundary && !held.contains(items[$0].id) })
+                else { continue }
+                let id = EarlierSteps.id(forFirstThoughtID: items[firstFolded].id)
                 let isExpanded = expanded.contains(id)
                 var folded: [TranscriptItem] = []
                 var kept: [TranscriptItem] = []
                 var count = 0
-                for (step, next) in zip(thoughts, thoughts.dropFirst() + [index]) where step < boundary {
+                for (step, next) in zip(thoughts, thoughts.dropFirst() + [index]) where step >= firstFolded && step < boundary {
                     guard !held.contains(items[step].id) else {
                         kept += items[step..<next]
                         continue
@@ -100,8 +103,8 @@ extension ToolGrouper.Projection {
                     }
                 }
                 guard count > 0 else { continue }
-                rows += items[copied..<first]
-                let title = closed && count == thoughts.count
+                rows += items[copied..<firstFolded]
+                let title = closed && !thoughts.contains { held.contains(items[$0].id) }
                     ? (count == 1 ? "1 step" : "\(count) steps") : EarlierSteps.title(count: count)
                 rows.append(TranscriptItem(
                     id: id,
