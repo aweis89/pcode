@@ -172,7 +172,8 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
     "delegate_task",
     "delegate",
     "invoke_subagent",
-    # Transcript worker prompts need valid JSON, even beyond the Activity cap.
+    # Transcript questions and worker prompts need valid JSON beyond the Activity cap.
+    "ask_user",
     "ask_parent",
     "manage_worker",
 }
