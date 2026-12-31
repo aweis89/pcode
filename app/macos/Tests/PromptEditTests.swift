@@ -428,8 +428,8 @@ struct PromptEditTests {
                     attributedText: NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)]),
                     isSidePrompt: false, style: style, width: 600, theme: theme, selectedRange: nil, promptText: text,
                     turnActions: TurnRowActions(
-                        turnID: "t1", promptText: text, isActiveHead: true, isBusy: false, onEdit: {},
-                        onBranchFromHere: nil, onBuildMoreMenu: nil, isBeingEdited: edited))
+                        turnID: "t1", promptText: text, onEdit: {},
+                        onBuildMoreMenu: nil, isBeingEdited: edited))
             }
             let height = configure(edited: false)
             #expect(configure(edited: true) == height, "\(style)")

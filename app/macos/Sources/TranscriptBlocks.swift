@@ -534,7 +534,7 @@ final class BlockActionButton: NSButton {
     static func symbolImage(_ symbol: String, pointSize: CGFloat, accessibilityTitle: String) -> NSImage? {
         let key = "\(symbol)\u{1F}\(pointSize)\u{1F}\(accessibilityTitle)"
         if let cached = symbolImages[key] { return cached }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityTitle)?
+        let image = NSImage.symbol(symbol, accessibilityDescription: accessibilityTitle)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium))
         if let image { symbolImages[key] = image }
         return image

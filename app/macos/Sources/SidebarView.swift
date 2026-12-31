@@ -936,7 +936,7 @@ private struct SidebarSessionList: View, Equatable {
                 Button {
                     if let target = workspace.forkTarget(for: pane) { workspace.presentForkSheet(target) }
                 } label: {
-                    Label("Fork Session…", systemImage: "arrow.triangle.branch")
+                    Label("Fork Session…", symbol: GitHubSymbol.fork)
                 }
             }
             scheduleItem(.pane(pane))
@@ -974,7 +974,7 @@ private struct SidebarSessionList: View, Equatable {
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: info))
         } label: {
-            Label("Fork Session…", systemImage: "arrow.triangle.branch")
+            Label("Fork Session…", symbol: GitHubSymbol.fork)
         }
         workItem(.dormant(info))
         scheduleItem(.dormant(info))
@@ -1008,7 +1008,7 @@ private struct SidebarSessionList: View, Equatable {
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: hosted.info))
         } label: {
-            Label("Fork Session…", systemImage: "arrow.triangle.branch")
+            Label("Fork Session…", symbol: GitHubSymbol.fork)
         }
         workItem(.hosted(hosted))
         scheduleItem(.hosted(hosted))
@@ -1037,7 +1037,7 @@ private struct SidebarSessionList: View, Equatable {
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: info))
         } label: {
-            Label("Fork Session…", systemImage: "arrow.triangle.branch")
+            Label("Fork Session…", symbol: GitHubSymbol.fork)
         }
         workItem(.recent(info))
         scheduleItem(.recent(info))

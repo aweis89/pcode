@@ -84,7 +84,7 @@ struct CommandPalette: Equatable {
                 switch action {
                 case .openProject: return "folder.badge.plus"
                 case .findSession: return "text.magnifyingglass"
-                case .forkSession: return "arrow.triangle.branch"
+                case .forkSession: return GitHubSymbol.fork
                 case .showForks: return ForkTree.symbol
                 case .quickAddTask: return "plus.rectangle.on.rectangle"
                 case .reviewChanges: return "eye"
@@ -812,7 +812,7 @@ private struct CommandPaletteRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: icon)
+            Image(symbol: icon)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
                 .frame(width: 18)

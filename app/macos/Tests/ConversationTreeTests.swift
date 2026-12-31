@@ -597,10 +597,7 @@ struct ConversationTreeTests {
             turnActions: TurnRowActions(
                 turnID: "t2",
                 promptText: "Refactor the parser",
-                isActiveHead: true,
-                isBusy: false,
                 onEdit: { edited = true },
-                onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }))
 
         #expect(!row.isBranchSwitcherVisible)
@@ -628,10 +625,7 @@ struct ConversationTreeTests {
             turnActions: TurnRowActions(
                 turnID: "t2",
                 promptText: "Refactor the parser",
-                isActiveHead: true,
-                isBusy: false,
                 onEdit: { edited = true },
-                onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
                 info: TurnSiblingInfo(index: 1, count: 3, previousTargetID: "t2a-tip", nextTargetID: "t2c-tip"),
@@ -661,10 +655,7 @@ struct ConversationTreeTests {
             turnActions: TurnRowActions(
                 turnID: "t2",
                 promptText: "Refactor the parser",
-                isActiveHead: true,
-                isBusy: true,
                 onEdit: { edited = true },
-                onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
                 info: TurnSiblingInfo(index: 1, count: 3, previousTargetID: "t2a-tip", nextTargetID: "t2c-tip"),
@@ -715,18 +706,14 @@ struct ConversationTreeTests {
             .sorted { $0.frame.minY < $1.frame.minY }
         #expect(proseRows.count == 2)
 
-        // Turn 1 (non-HEAD) shows Copy, Branch from here, and ⋯.
+        // Every answer shows Copy, Fork and ⋯. Branch from Here is in ⋯ only: editing the
+        // next prompt does the same.
         let firstAnswer = proseRows[0]
         #expect(!firstAnswer.copyButton.isHidden)
-        #expect(!firstAnswer.branchButton.isHidden && firstAnswer.branchButton.isEnabled)
         #expect(!firstAnswer.moreButton.isHidden)
-        firstAnswer.branchButton.performClick(nil)
-        #expect(branchedTurn == "t1")
-
-        // Turn 2 (HEAD) shows Copy and ⋯, and omits redundant Branch from here.
+        #expect(firstAnswer.forkButton.image != nil)
         let headAnswer = proseRows[1]
         #expect(!headAnswer.copyButton.isHidden)
-        #expect(headAnswer.branchButton.isHidden)
         #expect(!headAnswer.moreButton.isHidden)
 
         // Answer overflow menu stays answer-scoped (no prompt editing or Copy Prompt).
@@ -739,6 +726,9 @@ struct ConversationTreeTests {
             "Copy Answer as Markdown",
             "Show in Tree",
         ])
+
+        doc.menus.branchFromTurnFromMenu(answerMoreMenu.items.first { $0.title == "Branch from Here" })
+        #expect(branchedTurn == "t1")
 
         // Fork has a button of its own on every answer.
         #expect(!firstAnswer.forkButton.isHidden && !headAnswer.forkButton.isHidden)
@@ -775,14 +765,13 @@ struct ConversationTreeTests {
         doc.menus.editTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
         #expect(editedTurn == "t1: First prompt")
 
-        // Busy state disables mutating buttons and context-menu items.
+        // Busy state disables branching in the menus.
         doc.applyTreeSnapshot(TranscriptTreeSnapshot(
             activePromptTurnIDs: ["t1", "t2"],
             activeHeadTurnID: "t2",
             siblingInfoByTurnID: [:],
             turnNumberByID: ["t1": 1, "t2": 2],
             isBusy: true))
-        #expect(!firstAnswer.branchButton.isEnabled)
 
         let firstPoint = CGPoint(x: firstAnswer.frame.minX + 12, y: firstAnswer.frame.midY)
         let answerEvent = try #require(NSEvent.mouseEvent(
@@ -942,10 +931,7 @@ struct ConversationTreeTests {
             turnActions: TurnRowActions(
                 turnID: "t1",
                 promptText: "Prompt text",
-                isActiveHead: true,
-                isBusy: false,
                 onEdit: {},
-                onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }),
             siblingActions: PromptSiblingActions(
                 info: TurnSiblingInfo(index: 1, count: 2, previousTargetID: "t1a", nextTargetID: nil),
@@ -971,8 +957,8 @@ struct ConversationTreeTests {
             attributedText: long, isSidePrompt: false, style: .band, width: 500, theme: theme, selectedRange: nil,
             promptText: long.string,
             turnActions: TurnRowActions(
-                turnID: "t1", promptText: long.string, isActiveHead: true, isBusy: false,
-                onEdit: {}, onBranchFromHere: {}, onBuildMoreMenu: { NSMenu() }))
+                turnID: "t1", promptText: long.string,
+                onEdit: {}, onBuildMoreMenu: { NSMenu() }))
         row.frame = CGRect(x: 0, y: 0, width: 500, height: longHeight)
         container.frame = row.frame
         let covering = row.convert(row.editButton.bounds, from: row.editButton)

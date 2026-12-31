@@ -10,12 +10,32 @@ import SwiftUI
 enum GitHubSymbol {
     static let pullRequest = "GitHub/git-pull-request"
     static let merge = "GitHub/git-merge"
+    /// A session forked into another. The branch arrow is for git branches and the tree's own.
+    static let fork = "GitHub/repo-forked"
 }
 
 extension Image {
     /// A `GitHubSymbol`, else an SF Symbol. Both take their size from the font; GitHub's have one weight.
     init(symbol: String) {
         if symbol.hasPrefix("GitHub/") { self.init(symbol) } else { self.init(systemName: symbol) }
+    }
+}
+
+extension Label where Title == Text, Icon == Image {
+    init(_ title: String, symbol: String) {
+        self.init { Text(title) } icon: { Image(symbol: symbol) }
+    }
+}
+
+extension NSImage {
+    static func symbol(_ symbol: String, accessibilityDescription: String?) -> NSImage? {
+        guard symbol.hasPrefix("GitHub/") else {
+            return NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityDescription)
+        }
+        // A copy: the description is the button's, and named images are shared.
+        let image = NSImage(named: symbol)?.copy() as? NSImage
+        image?.accessibilityDescription = accessibilityDescription
+        return image
     }
 }
 
