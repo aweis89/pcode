@@ -34,7 +34,6 @@ struct TeamActivityButton: View {
             .help(label)
             .accessibilityLabel(label)
             .accessibilityValue(active == 0 ? "Finished" : "\(active) active")
-            .quickCornerBadge(.app(.nextAgent), in: workspace, pane: pane)
         }
     }
 }

@@ -1350,7 +1350,14 @@ struct InspectorActivityView: View {
                     // Defer one tick so filter resets (e.g. widening `activityToolFilter`) mount
                     // the target row in `LazyVStack` before scrolling.
                     DispatchQueue.main.async {
-                        scroll(proxy, to: selectedEntryID, animated: true)
+                        if state.activityFilter == .agents, state.focusedAgentID == nil, state.focusedCommandID == nil {
+                            // The people button asks for the list, not the last worker inspected.
+                            selectedEntryID = nil
+                            pendingFocusEntryID = nil
+                            scroll(proxy, to: entries.first?.id, animated: true)
+                        } else {
+                            scroll(proxy, to: selectedEntryID, animated: true)
+                        }
                     }
                 }
             }
