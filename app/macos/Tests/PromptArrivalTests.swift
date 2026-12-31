@@ -153,8 +153,8 @@ import Testing
                 attributedText: NSAttributedString(string: "Hello"), isSidePrompt: false, style: .rightPill,
                 width: 600, theme: .make(background: .black, foreground: .white), selectedRange: nil,
                 turnActions: TurnRowActions(
-                    turnID: turnID, promptText: "Hello", isActiveHead: false, isBusy: false,
-                    onEdit: {}, onBranchFromHere: nil, onBuildMoreMenu: turnID.isEmpty ? nil : { nil }))
+                    turnID: turnID, promptText: "Hello",
+                    onEdit: {}, onBuildMoreMenu: turnID.isEmpty ? nil : { nil }))
             return row.copyButton.convert(row.copyButton.bounds, to: row).minX
         }
         #expect(copyButtonX(turnID: "") == copyButtonX(turnID: "turn-1"))

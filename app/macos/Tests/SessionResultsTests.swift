@@ -840,7 +840,7 @@ struct SessionResultsTests {
 
     /// A missing one would draw nothing, without an error.
     @Test func gitHubIconsAreInTheAppAsSymbols() throws {
-        for name in [GitHubSymbol.pullRequest, GitHubSymbol.merge] {
+        for name in [GitHubSymbol.pullRequest, GitHubSymbol.merge, GitHubSymbol.fork] {
             let image = try #require(NSImage(named: name))
             func height(_ size: CGFloat) -> CGFloat? {
                 image.withSymbolConfiguration(.init(pointSize: size, weight: .medium))?.size.height

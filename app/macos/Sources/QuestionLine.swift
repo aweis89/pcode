@@ -499,10 +499,9 @@ struct SessionQuestionCard: View {
                 typingChanged: { typing = $0 }, submitted: keys.focus
             ) {
                 if navigation != nil {
-                    HStack {
-                        Image(systemName: "keyboard").help("1–9 Pick · ↑↓ Move · ←→ Step · Tab Type · Esc Fold · S Skip")
-                        if draft.questions.count > 1 { Text("Sends when complete") }
-                    }.font(.system(size: 12)).foregroundStyle(.secondary)
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .help("1–9 Pick · ↑↓ Move · ←→ Step · Tab Type · Esc Fold · S Skip")
                 } else {
                     QuestionKeyHints(
                         draft: draft, hidden: false, held: held || typing, typing: typing, shortcut: shortcut, escape: "Fold")

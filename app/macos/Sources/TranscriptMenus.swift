@@ -163,10 +163,7 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
         return TurnRowActions(
             turnID: turnID,
             promptText: turn.promptText,
-            isActiveHead: treeSnapshot.activeHeadTurnID == turnID,
-            isBusy: treeSnapshot.isBusy,
             onEdit: onEditTurn.map { cb in { cb(turnID, turn.promptText) } },
-            onBranchFromHere: onBranchFromTurn.map { cb in { cb(turnID) } },
             onForkSession: onForkSessionFromTurn.map { cb in
                 { [weak self] in
                     guard let payload = self?.forkPayload(for: turn) else { return }
@@ -187,8 +184,8 @@ final class TranscriptMenus: NSObject, NSUserInterfaceValidations {
               items[index].promptSource.isEmpty
         else { return nil }
         return TurnRowActions(
-            turnID: "", promptText: text, isActiveHead: false, isBusy: treeSnapshot.isBusy,
-            onEdit: { onEditWaitingPrompt(text) }, onBranchFromHere: nil, onBuildMoreMenu: nil)
+            turnID: "", promptText: text,
+            onEdit: { onEditWaitingPrompt(text) }, onBuildMoreMenu: nil)
     }
 
     func promptSiblingActions(for turnID: String?) -> PromptSiblingActions? {

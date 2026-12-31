@@ -36,14 +36,9 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
-    let branchButton = BlockActionButton(
-        title: "",
-        symbol: "arrow.uturn.backward",
-        accessibilityTitle: "Branch from here",
-        symbolPointSize: 10.5)
     let forkButton = BlockActionButton(
         title: "",
-        symbol: "arrow.triangle.branch",
+        symbol: GitHubSymbol.fork,
         accessibilityTitle: "Fork into a new session",
         symbolPointSize: 10.5)
     let moreButton = BlockActionButton(
@@ -62,7 +57,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
     private var quoteCopyPayload: String?
     private var turnActions: TurnRowActions?
     private var showsCopyButton = false
-    private var showsBranchButton = false
     private var showsForkButton = false
     private var showsMoreButton = false
     private var showsQuoteCopyButton = false
@@ -89,7 +83,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
     private var visibleAnswerButtons: [BlockActionButton] {
         var result: [BlockActionButton] = []
         if showsCopyButton { result.append(copyButton) }
-        if showsBranchButton { result.append(branchButton) }
         if showsForkButton { result.append(forkButton) }
         if showsMoreButton { result.append(moreButton) }
         return result
@@ -130,13 +123,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
-
-        branchButton.isHidden = true
-        branchButton.toolTip = TurnActionTooltips.branchFromHere
-        branchButton.target = self
-        branchButton.action = #selector(branchPressed)
-        branchButton.layer?.cornerRadius = 5
-        addSubview(branchButton)
 
         forkButton.isHidden = true
         forkButton.toolTip = TurnActionTooltips.forkSession
@@ -240,7 +226,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         isMoreMenuOpen = false
         hoveredButton = nil
         showsCopyButton = false
-        showsBranchButton = false
         showsForkButton = false
         showsMoreButton = false
         showsQuoteCopyButton = false
@@ -252,8 +237,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         copyButton.isHidden = true
         copyButton.frame = .zero
         copyButton.cancelCopiedFlash()
-        branchButton.isHidden = true
-        branchButton.frame = .zero
         forkButton.isHidden = true
         forkButton.frame = .zero
         moreButton.isHidden = true
@@ -339,15 +322,11 @@ final class ProseRowView: NSView, TranscriptRowHosting {
 
         let shouldShowQuote = (quoteCopyText?.isEmpty == false)
         let shouldShowAnswer = !shouldShowQuote && showCopyButton && (copyMarkdown?.isEmpty == false)
-        let shouldShowBranch = shouldShowAnswer
-            && turnActions?.onBranchFromHere != nil
-            && turnActions?.isActiveHead == false
         let shouldShowFork = shouldShowAnswer && turnActions?.onForkSession != nil
         let shouldShowMore = shouldShowAnswer && turnActions?.onBuildMoreMenu != nil
 
         let modeChanged = (showsQuoteCopyButton != shouldShowQuote)
             || (showsCopyButton != shouldShowAnswer)
-            || (showsBranchButton != shouldShowBranch)
             || (showsForkButton != shouldShowFork)
             || (showsMoreButton != shouldShowMore)
         if modeChanged {
@@ -362,23 +341,16 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         }
         showsQuoteCopyButton = shouldShowQuote
         showsCopyButton = shouldShowAnswer
-        showsBranchButton = shouldShowBranch
         showsForkButton = shouldShowFork
         showsMoreButton = shouldShowMore
 
         quoteCopyButton.isHidden = !shouldShowQuote
         copyButton.isHidden = !shouldShowAnswer
-        branchButton.isHidden = !shouldShowBranch
         forkButton.isHidden = !shouldShowFork
         moreButton.isHidden = !shouldShowMore
 
-        let isBusy = turnActions?.isBusy ?? false
-        branchButton.isEnabled = shouldShowBranch && !isBusy
-        branchButton.toolTip = isBusy ? TurnActionTooltips.busyBranch : TurnActionTooltips.branchFromHere
-
         if shouldShowQuote {
             copyButton.frame = .zero
-            branchButton.frame = .zero
             forkButton.frame = .zero
             moreButton.frame = .zero
             let firstLine = textView.firstLineFrame
@@ -428,7 +400,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         let contentBottom = placeImages(below: insets.top + textHeight)
         guard shouldShowAnswer else {
             copyButton.frame = .zero
-            branchButton.frame = .zero
             forkButton.frame = .zero
             moreButton.frame = .zero
             clearButtonTrackingAreas()
@@ -478,7 +449,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             }
             cursorX += Self.idleButtonWidth
         }
-        if !showsBranchButton { branchButton.frame = .zero }
         if !showsForkButton { forkButton.frame = .zero }
         if !showsMoreButton { moreButton.frame = .zero }
         if changed {
@@ -544,11 +514,6 @@ final class ProseRowView: NSView, TranscriptRowHosting {
 
     @objc private func forkPressed() { turnActions?.onForkSession?() }
 
-    @objc private func branchPressed() {
-        guard branchButton.isEnabled else { return }
-        turnActions?.onBranchFromHere?()
-    }
-
     @objc private func morePressed() {
         guard let menu = turnActions?.onBuildMoreMenu?() else { return }
         isMoreMenuOpen = true
@@ -602,14 +567,9 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
-    let branchButton = BlockActionButton(
-        title: "",
-        symbol: "arrow.uturn.backward",
-        accessibilityTitle: "Branch from here",
-        symbolPointSize: 10.5)
     let forkButton = BlockActionButton(
         title: "",
-        symbol: "arrow.triangle.branch",
+        symbol: GitHubSymbol.fork,
         accessibilityTitle: "Fork into a new session",
         symbolPointSize: 10.5)
     let moreButton = BlockActionButton(
@@ -619,7 +579,6 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         symbolPointSize: 11)
     private var copyPayload: String = ""
     private var turnActions: TurnRowActions?
-    private var showsBranchButton = false
     private var showsForkButton = false
     private var showsMoreButton = false
     /// Where the button puts the answer; the document view passes its own.
@@ -638,7 +597,6 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
 
     private var visibleButtons: [BlockActionButton] {
         var result: [BlockActionButton] = [copyButton]
-        if showsBranchButton { result.append(branchButton) }
         if showsForkButton { result.append(forkButton) }
         if showsMoreButton { result.append(moreButton) }
         return result
@@ -656,13 +614,6 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
-
-        branchButton.isHidden = true
-        branchButton.toolTip = TurnActionTooltips.branchFromHere
-        branchButton.target = self
-        branchButton.action = #selector(branchPressed)
-        branchButton.layer?.cornerRadius = 5
-        addSubview(branchButton)
 
         forkButton.isHidden = true
         forkButton.toolTip = TurnActionTooltips.forkSession
@@ -749,12 +700,9 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         isButtonHovered = false
         isMoreMenuOpen = false
         hoveredButton = nil
-        showsBranchButton = false
         showsForkButton = false
         showsMoreButton = false
         turnActions = nil
-        branchButton.isHidden = true
-        branchButton.frame = .zero
         forkButton.isHidden = true
         forkButton.frame = .zero
         moreButton.isHidden = true
@@ -783,16 +731,10 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         lastTheme = theme
         lastRowWidth = width
 
-        showsBranchButton = turnActions?.onBranchFromHere != nil && turnActions?.isActiveHead == false
         showsMoreButton = turnActions?.onBuildMoreMenu != nil
         showsForkButton = turnActions?.onForkSession != nil
-        branchButton.isHidden = !showsBranchButton
         forkButton.isHidden = !showsForkButton
         moreButton.isHidden = !showsMoreButton
-
-        let isBusy = turnActions?.isBusy ?? false
-        branchButton.isEnabled = showsBranchButton && !isBusy
-        branchButton.toolTip = isBusy ? TurnActionTooltips.busyBranch : TurnActionTooltips.branchFromHere
 
         applyButtonAppearance()
         layoutCopyButton()
@@ -814,7 +756,6 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
             }
             cursorX += Self.idleButtonWidth
         }
-        if !showsBranchButton { branchButton.frame = .zero }
         if !showsForkButton { forkButton.frame = .zero }
         if !showsMoreButton { moreButton.frame = .zero }
         if changed {
@@ -857,11 +798,6 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
     }
 
     @objc private func forkPressed() { turnActions?.onForkSession?() }
-
-    @objc private func branchPressed() {
-        guard branchButton.isEnabled else { return }
-        turnActions?.onBranchFromHere?()
-    }
 
     @objc private func morePressed() {
         guard let menu = turnActions?.onBuildMoreMenu?() else { return }

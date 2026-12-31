@@ -9820,10 +9820,7 @@ extension TranscriptTests {
         let actions = TurnRowActions(
             turnID: "t1",
             promptText: prompt,
-            isActiveHead: true,
-            isBusy: false,
             onEdit: {},
-            onBranchFromHere: {},
             onBuildMoreMenu: { NSMenu() })
 
         let row = PromptRowView()
@@ -9877,10 +9874,7 @@ extension TranscriptTests {
             turnActions: TurnRowActions(
                 turnID: "t1",
                 promptText: shortPrompt,
-                isActiveHead: true,
-                isBusy: false,
                 onEdit: {},
-                onBranchFromHere: {},
                 onBuildMoreMenu: { NSMenu() }))
         #expect(!wideRow.hasOpaqueActionBackdrop)
         #expect(!wideRow.actionBarFrame.intersects(wideRow.surfaceFrame))
