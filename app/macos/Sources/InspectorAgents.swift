@@ -117,8 +117,8 @@ final class InspectorAgentsStore: ObservableObject {
     /// The main turn the session is on (1-based, 0 before the first). `agents` holds every
     /// turn's workers; this tells the current turn's apart (`ActiveAgents`).
     private(set) var currentTurnIndex: Int = 0
-    /// The latest turn something other than finished background work started (`AgentsPanelState`).
-    private(set) var readerTurnIndex = 0
+    /// The latest turn something other than finished background work started (`TeamActivityButton`).
+    @Published private(set) var readerTurnIndex = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
 
@@ -1539,7 +1539,7 @@ extension InspectorActivityView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
         // The header's middle until the card has measured it: a one-line row is at its
         // minimum height, a subtitle adds a line.
-        let headerMiddle: CGFloat = Self.agentSubtitle(for: agent) == nil ? 14 : 20.5
+        let headerMiddle: CGFloat = agent.isActive ? 20.5 : 14
         let rails = ActivityRails(
             row: row,
             elbowY: headerMiddle + (position.isFirst ? 0 : 0.5),
@@ -1558,6 +1558,9 @@ extension InspectorActivityView {
             } detail: {
                 VStack(alignment: .leading, spacing: 10) {
                     agentMetaLine(agent)
+                    if let presentation = AgentModelPresentation.parse(agent.model) {
+                        AgentModelBadge(presentation: presentation)
+                    }
 
                     let cleanTitle = Self.cleanAgentTitle(for: agent)
                     let trimmedPrompt = agent.taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1607,6 +1610,22 @@ extension InspectorActivityView {
     static func cleanAgentTitle(for agent: InspectorAgentItem) -> String {
         let stripped = InspectorAgentsStore.stripLeadingAgentPrefix(agent.role, agentType: agent.agentType)
         return stripped.isEmpty ? "Sub-agent" : stripped
+    }
+
+    /// The model distinguishes parallel reviews with identical assignments. Put it first so
+    /// truncation never sacrifices it to a long task. The exact route is in the detail.
+    static func agentHeading(_ agent: InspectorAgentItem) -> String {
+        let title = cleanAgentTitle(for: agent)
+        guard let spec = agent.model, !spec.isEmpty else { return title }
+        let name = WorkerIdentity.shortName(spec)
+        if name.isEmpty { return title }
+        return title == "Sub-agent" || title == spec || title == name ? name : "\(name) · \(title)"
+    }
+
+    static func agentActivity(_ agent: InspectorAgentItem) -> String {
+        let entry = ActiveAgents.entry(agent)
+        if let question = entry.question { return "Asked parent: " + question }
+        return entry.state == .waiting ? "Waiting for parent" : entry.operation
     }
 
     static func agentSubtitle(for agent: InspectorAgentItem) -> String? {
@@ -1666,12 +1685,9 @@ extension InspectorActivityView {
     func agentHeaderRow(
         _ agent: InspectorAgentItem, row: AgentOutline.Row, isExpanded: Bool
     ) -> some View {
-        let title = Self.cleanAgentTitle(for: agent)
-        let subtitle = Self.agentSubtitle(for: agent)
-        let modelPresentation = AgentModelPresentation.parse(agent.model)
-        let secondarySubtitle = Self.agentSecondarySubtitle(for: agent)
+        let title = Self.agentHeading(agent)
+        let subtitle = agent.isActive ? Self.agentActivity(agent) : nil
         let prominence = ActivityRowProminence.forAgent(status: agent.status)
-        let isQuiet = prominence.isQuiet && !isExpanded
         let subtreeChip: AnyView? = row.descendantCount == 0 ? nil : AnyView(
             AgentSubtreeChip(
                 count: row.descendantCount, isFolded: row.isFolded, rollup: row.rollup
@@ -1684,39 +1700,14 @@ extension InspectorActivityView {
             title: title,
             subtitle: subtitle,
             titleIsCode: false,
-            kindSystemImage: "person.2",
+            kindSystemImage: TeamActivityButton.symbol,
             kindLabel: row.depth > 0 ? "Sub-agent, level \(row.depth + 1)" : "Sub-agent",
             statusLabel: Self.statusLabel(for: agent.status),
             isExpanded: isExpanded,
             prominence: prominence,
             accessory: subtreeChip,
             status: { statusIndicator(for: agent.status) },
-            trailing: {
-                if let workerID = agent.workerID, !workerID.isEmpty {
-                    ActivityChip(text: workerID)
-                }
-                elapsedLabel(for: agent)
-            },
-            subtitleContent: {
-                if modelPresentation != nil || secondarySubtitle != nil {
-                    HStack(alignment: .center, spacing: 6) {
-                        if let modelPresentation {
-                            AgentModelBadge(
-                                presentation: modelPresentation,
-                                isQuiet: isQuiet
-                            )
-                            .layoutPriority(1)
-                        }
-                        if let secondarySubtitle {
-                            Text(secondarySubtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(isExpanded ? 3 : 1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                }
-            },
+            trailing: { elapsedLabel(for: agent) },
             action: {
                 withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) {
                     selectedEntryID = ActivityEntry.id(agent: agent.id)
@@ -1734,7 +1725,7 @@ extension InspectorActivityView {
                 }
             }
         )
-        .help(subtitle.map { "\(title) — \($0)" } ?? title)
+        .help([title, Self.agentSubtitle(for: agent)].compactMap { $0 }.joined(separator: " — "))
         .contextMenu {
             Button("Show in Transcript") {
                 actions.revealInTranscript(agent.id)
@@ -1901,6 +1892,7 @@ extension InspectorActivityView {
     func agentMetaLine(_ agent: InspectorAgentItem) -> some View {
         HStack(spacing: 8) {
             statusBadgeText(for: agent.status)
+            if let id = agent.workerID, !id.isEmpty { ActivityChip(text: id) }
 
             if !agent.nestedCalls.isEmpty {
                 Label("\(agent.nestedCalls.count)", systemImage: "wrench.and.screwdriver")
@@ -1966,9 +1958,8 @@ extension InspectorActivityView {
     func statusIndicator(for status: InspectorAgentItem.Status) -> some View {
         switch status {
         case .running:
-            ProgressView()
-                .controlSize(.mini)
-                .frame(width: 14, height: 14)
+            MinimalArcSpinner(primary: .pcodeRunning, secondary: .pcodeRunningTrail)
+                .frame(width: 12, height: 12)
         case .waiting:
             Image(systemName: "questionmark.circle.fill")
                 .font(.system(size: 12.5))

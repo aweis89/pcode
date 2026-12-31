@@ -226,7 +226,7 @@ struct AgentSwitcher: View {
                 if let recipient {
                     Text(recipient).lineLimit(1).truncationMode(.tail)
                 } else {
-                    Image(systemName: "person.2.fill")
+                    Image(systemName: TeamActivityButton.symbol)
                     Text("\(model.entries.count - 1)").monospacedDigit()
                 }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))

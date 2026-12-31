@@ -32,7 +32,7 @@ A work item appears under the answer by itself only when it asks you something o
 
 Commands don't appear there on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
-Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the list of sub-agents above the editor when one has a question.
+Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the Sub-agents list in Activity when one has a question.
 
 If you have scrolled up when a turn finishes, the view stays where you are; **Latest ↓**, next to the model name by the editor, takes you to the end of the answer. With the model controls in the title bar, it is an arrow in the transcript's corner. A long answer opens at its first line, right under its **Worked for** row, and one still being written stops scrolling there once it reaches the top, so you can read it from the start. Side threads and sub-agent transcripts do the same.
 
@@ -54,7 +54,7 @@ Prompts keep your literal text, style inline `` `code` `` spans, and link worksp
 
 Messages from `/btw`, other sessions and Conductor appear in **left-aligned bubbles**. Click the source label to reopen the side thread or go to the sending session. The chevron folds the message without following the link. Older messages may not identify their sender: you may see a choice of side threads or a link to Conductor instead.
 
-Sub-agent messages, questions and reports each take one line. Click anywhere on the line to [open the thread](agents.md#sub-agent-overview) at that exchange, or right-click and choose **Copy Message** for the full text. Clicking the delegation opens the worker’s card instead.
+Sub-agent messages and questions each take one line. Click anywhere on the line to [open the thread](agents.md#sub-agent-overview) at that exchange, or right-click and choose **Copy Message** for the full text. Clicking the delegation opens the worker’s card instead.
 
 Finished jobs and scheduled follow-ups start compact. A job that exits non-zero looks like any other, with its exit code in the row, because an exit code alone doesn't mean something went wrong. Adjacent routine job results share a summary you can expand to see each one.
 
@@ -78,11 +78,7 @@ Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or 
 
 `⌃⌘T` and the eye in the title bar hide thinking and bring it back (in Peek, there is a button above the composer). Hidden thoughts stay recorded and appear immediately when turned back on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.
 
-While sub-agents run, they are listed on top of the editor, so you can see what each one is doing wherever you have scrolled. A question from one shows in orange on its line. When one finishes, its line becomes a link to its report, and stays until your next turn. A message that steers the turn in progress doesn't clear it.
-
-Click the top line to collapse the list to a caret beside the model name, which shows how many are running, or turns orange when one needs you. Click it to bring the list back. In a very short pane it opens the overview instead. Pcode remembers which you prefer.
-
-Click a running agent to read its stream and reply, or **All agents** for the [Sub-agent Overview](agents.md#sub-agent-overview). Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers. In the transcript, the line where the work was handed out ticks agents off as they finish; click it to see each one.
+Click the people icon on a session, or in the title bar when the sidebar is hidden, to open [Activity → Sub-agents](activity.md). Expand an agent to inspect its work or choose **Full transcript** to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers. In the transcript, the line where the work was handed out ticks agents off as they finish; click it to see each one.
 
 ## Expandable tool calls, diffs, and hover peek
 
@@ -105,7 +101,6 @@ A long stretch of work would otherwise alternate between those rows and the summ
 - Hover a collapsed edit to read its diff: line numbers, syntax colors and changed words marked, in a card that widens to fit the code and scrolls when it is long. Other collapsed rows (commands, tools, groups, and notes) open on click rather than floating a popup over the transcript.
 - Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md).
 - Click a sub-agent's row to open its card in a split below the conversation. Click another to put it beside the first, and click an open one again to close it. The rows stay highlighted while their cards are open. See the [Sub-agent Overview](agents.md#sub-agent-overview).
-- Click **Report** on a finished sub-agent's line above the editor to read the report in **Threads**, below the conversation, with the brief and replies that led to it.
 
 ## Pictures, video, sound and documents
 

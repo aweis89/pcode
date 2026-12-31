@@ -47,8 +47,6 @@ struct ComposerFrame<Controls: View, Leading: View, Trailing: View, Editor: View
     /// For a snapshot, whose controls do nothing.
     var hidesControlsFromAccessibility = false
     var fillsHeight = false
-    /// The sub-agents at work, over everything else.
-    var agents: AgentsPanelView?
     @ViewBuilder let controls: Controls
     /// The buttons, for the styles that keep them in the controls row. The editor row
     /// (`ComposerEditorRow`) shows the same ones for the others.
@@ -67,46 +65,43 @@ struct ComposerFrame<Controls: View, Leading: View, Trailing: View, Editor: View
         let toolbarButtons = toolbarBelow && placement.buttonsInToolbar && showsButtons
         // Dictation gets a row even where there is none, so its bar covers nothing.
         let showsRow = showsControls || toolbarButtons || reservesRow || dictation != nil
-        VStack(spacing: 0) {
-            agents
-            ComposerStack(
-                toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
-            ) {
-                if showsRow {
-                    HStack(spacing: 4) {
-                        if toolbarButtons { leading }
-                        if showsControls { controls } else { Spacer(minLength: 0) }
-                        if toolbarButtons { trailing.fixedSize() }
-                    }
-                    // Hidden in place, so nothing shifts when dictation starts or ends.
-                    .modifier(HiddenInPlace(hidden: dictation != nil))
-                    // As tall as the buttons even when a snapshot leaves them out.
-                    .frame(minHeight: toolbarButtons
-                        ? ComposerToolbarLayout.buttonSide * placement.scale : ComposerStatus.stripHeight)
-                    .overlay {
-                        if let dictation {
-                            DictationBar(
-                                dictation: dictation, accent: dictationAccent, scale: placement.scale, onStop: onStop)
-                        }
-                    }
-                    .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
-                    .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
-                    .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
-                    .overlay(alignment: .bottom) {
-                        if unified, !toolbarBelow {
-                            Rectangle().fill(Color(nsColor: surface.theme.foreground).opacity(0.09))
-                                .frame(height: 1).padding(.horizontal, 14).allowsHitTesting(false)
-                        }
-                    }
-                    .accessibilityHidden(hidesControlsFromAccessibility)
-                    .zIndex(1)
-                    .layoutValue(key: ComposerToolbarKey.self, value: true)
+        ComposerStack(
+            toolbarBelow: toolbarBelow, spacing: unified ? 0 : style.detachedSpacing, fillsHeight: fillsHeight
+        ) {
+            if showsRow {
+                HStack(spacing: 4) {
+                    if toolbarButtons { leading }
+                    if showsControls { controls } else { Spacer(minLength: 0) }
+                    if toolbarButtons { trailing.fixedSize() }
                 }
-                if showsEditor {
-                    editor
-                        .background { if !unified { surface.allowsHitTesting(false) } }
-                        .zIndex(2)
+                // Hidden in place, so nothing shifts when dictation starts or ends.
+                .modifier(HiddenInPlace(hidden: dictation != nil))
+                // As tall as the buttons even when a snapshot leaves them out.
+                .frame(minHeight: toolbarButtons
+                    ? ComposerToolbarLayout.buttonSide * placement.scale : ComposerStatus.stripHeight)
+                .overlay {
+                    if let dictation {
+                        DictationBar(
+                            dictation: dictation, accent: dictationAccent, scale: placement.scale, onStop: onStop)
+                    }
                 }
+                .padding(style.controlsPadding(unified: unified, below: toolbarBelow))
+                .padding(.leading, toolbarBelow ? style.buttonInsets.leading : 0)
+                .padding(.trailing, toolbarBelow ? style.buttonInsets.trailing : 0)
+                .overlay(alignment: .bottom) {
+                    if unified, !toolbarBelow {
+                        Rectangle().fill(Color(nsColor: surface.theme.foreground).opacity(0.09))
+                            .frame(height: 1).padding(.horizontal, 14).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityHidden(hidesControlsFromAccessibility)
+                .zIndex(1)
+                .layoutValue(key: ComposerToolbarKey.self, value: true)
+            }
+            if showsEditor {
+                editor
+                    .background { if !unified { surface.allowsHitTesting(false) } }
+                    .zIndex(2)
             }
         }
         .background { if unified { surface.allowsHitTesting(false) } }

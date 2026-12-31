@@ -3,82 +3,59 @@ import Testing
 @testable import Pcode
 
 @MainActor
-struct AgentsPanelTests {
-    private static func agent(
-        _ id: Int, status: InspectorAgentItem.Status = .running, question: String? = nil, report: String = "",
-        turn: Int = 1
-    ) -> InspectorAgentItem {
-        InspectorAgentItem(
-            id: "w\(id)", workerID: "w\(id)", role: "checking part \(id)", detail: "checking part \(id)",
-            activityPhase: "Reading", model: "claude:claude-opus-5-6", status: status,
-            startedAt: Date(timeIntervalSinceNow: -10), reportMarkdown: report, pendingQuestion: question,
-            createdSequence: id, turnIndex: turn)
+struct TeamActivityTests {
+    @Test func theShortcutSurvivesCompletionButNotAnotherReaderTurn() {
+        let store = InspectorAgentsStore()
+        store.apply(.turnStarted(prompt: "Review", isSide: false, runID: "a"))
+        #expect(!store.hasRecentTeam)
+        store.apply(.toolStarted(callID: "d", parentCallID: "", name: "delegate_task", detail: "Review", command: "", purpose: ""))
+        #expect(store.hasRecentTeam && store.activeCount == 1)
+        store.apply(.turnEnded(status: .cancelled))
+        #expect(store.hasRecentTeam && store.activeCount == 0)
+        store.apply(.turnStarted(prompt: "Done", isSide: false, runID: "b", source: "job"))
+        #expect(store.hasRecentTeam)
+        store.apply(.turnStarted(prompt: "Next", isSide: false, runID: "c"))
+        #expect(!store.hasRecentTeam)
     }
 
-    private static func state() -> (AgentsPanelState, ComposerSession) {
-        let directory = FileManager.default.temporaryDirectory.path
-        let session = ComposerSession(
-            directory: directory, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
-        return (AgentsPanelState(pane: SessionPane(composer: session, directory: directory, sessionID: "panel")), session)
+    @Test func theSameTaskOnDifferentModelsHasDistinctHeadings() {
+        func heading(_ model: String) -> String {
+            InspectorActivityView.agentHeading(.init(id: "a", role: "Review CSV", model: model, status: .running))
+        }
+        #expect(heading("openai-codex:gpt-6.3-astra") == "Astra 6.3 · Review CSV")
+        #expect(heading("antigravity:gemini-4-neon") == "Neon 4 · Review CSV")
+        #expect(heading("") == "Review CSV")
     }
 
-    @Test func aFinishedAgentKeepsItsLineAsALinkToItsReport() {
-        let (state, session) = Self.state()
-        defer { session.stop() }
-        state.update(agents: [Self.agent(2), Self.agent(1)], turn: 1, isLeadBusy: true)
-        #expect(state.panel.rows.map(\.id) == ["w1", "w2"])
-        #expect(state.panel.summary == "2 running" && state.panel.shortText == "2 running")
-        let done = Self.agent(1, status: .completed, report: "## Summary\n\nAll **fine**.")
-        state.update(agents: [done, Self.agent(2)], turn: 1, isLeadBusy: true)
-        // The same lines in the same order: nothing moves.
-        #expect(state.panel.rows.map(\.id) == ["w1", "w2"])
-        #expect(state.panel.rows[0].operation == "All fine." && state.panel.rows[0].state == .done)
-        #expect(state.panel.summary == "1 running · 1 done")
-        state.update(agents: [done, Self.agent(2, status: .failed)], turn: 1, isLeadBusy: false)
-        #expect(state.panel.count == 2 && state.panel.shortText == "1 done · 1 failed")
-    }
-
-    @Test func theNextMessageClearsOnlyWhatIsFinished() {
-        let (state, session) = Self.state()
-        defer { session.stop() }
-        state.update(agents: [Self.agent(1), Self.agent(2)], turn: 1, isLeadBusy: true)
-        let done = Self.agent(1, status: .completed)
-        state.update(agents: [done, Self.agent(2)], turn: 2, isLeadBusy: true)
-        #expect(state.panel.rows.map(\.id) == ["w2"])
-        // Started before the message, finished after it: its report is still news.
-        state.update(agents: [done, Self.agent(2, status: .completed)], turn: 2, isLeadBusy: true)
-        #expect(state.panel.rows.map(\.id) == ["w2"])
-        state.update(agents: [done, Self.agent(2, status: .completed)], turn: 3, isLeadBusy: true)
-        #expect(state.panel.count == 0)
-    }
-
-    @Test func stoppedAgentsAreNotCalledDone() {
-        let agents = [Self.agent(1, status: .cancelled), Self.agent(2, status: .incomplete), Self.agent(3, status: .completed)]
-        let panel = AgentsPanel.build(agents: agents, finished: ["w1", "w2", "w3"], isLeadBusy: false)
-        #expect(panel.summary == "1 done · 2 stopped")
-        // Nothing to open: the line doesn't promise a report.
-        #expect(panel.reportedIDs.isEmpty)
-    }
-
-    @Test func aStoredReportPreviewsItsWordsNotWhereItIsStored() {
-        let stored = "[Tool output too large (90,000 chars); stored to handle 'a/b.0'. Read it with read_tool_result(handle='a/b.0').]\n"
-            + "---\nworker_id: w1\n---\n\nAll fine."
-        let panel = AgentsPanel.build(
-            agents: [Self.agent(1, status: .completed, report: stored)], finished: ["w1"], isLeadBusy: false)
-        #expect(panel.rows.first?.operation == "All fine.")
-        #expect(panel.reportedIDs == ["w1"])
-    }
-
-    @Test func aShortPaneKeepsItsRoomForTheTranscript() {
-        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 700) == .panel)
-        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 240) == .overview)
-        #expect(AgentsPanelPlace(canSwitchAgents: true, paneHeight: 0) == .panel)
-        #expect(AgentsPanelPlace(canSwitchAgents: false, paneHeight: 700) == .countOnly)
+    @Test func theTeamButtonSelectsTheSessionAndOnlyTogglesItsAgentsList() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        func pane(_ id: String) -> SessionPane {
+            let session = ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+            return SessionPane(composer: session, directory: "/tmp", projectPath: "/tmp", sessionID: id)
+        }
+        let first = pane("first"), second = pane("second")
+        defer { first.composer.stop(); second.composer.stop() }
+        workspace.resources.panes = [first, second]
+        workspace.detailSize = CGSize(width: 1250, height: 800)
+        workspace.select(first)
+        let state = second.inspectorState
+        state.openCommand(callID: "old")
+        state.activityFilter = .commands
+        workspace.toggleTeam(of: second)
+        #expect(workspace.selectedPane === second)
+        #expect(state.focusedCommandID == nil && state.focusedAgentID == nil)
+        #expect(state.isOpen && state.activeTab == .activity && state.activityFilter == .agents)
+        workspace.toggleTeam(of: second)
+        #expect(!state.isOpen)
+        state.selectTab(.files)
+        workspace.toggleTeam(of: second)
+        #expect(workspace.isShowingTeam(of: second))
     }
 
     /// After a reconnect the history waits for the Inspector, but a new turn must still clear these.
-    @Test func aNewTurnReachesThePanelWhileHistoryIsDeferred() {
-        let (_, session) = Self.state()
+    @Test func aNewTurnClearsTheTeamShortcutWhileHistoryIsDeferred() {
+        let session = ComposerSession(directory: "/tmp", resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
         defer { session.stop() }
         let pane = SessionPane(composer: session, directory: FileManager.default.temporaryDirectory.path, sessionID: "panel")
         let turn: [HostEvent] = [
@@ -92,29 +69,6 @@ struct AgentsPanelTests {
         let before = pane.agentsStore.readerTurnIndex
         pane.applyInspectorEvent(.turnStarted(prompt: "Next", isSide: false, runID: "b"))
         #expect(pane.agentsStore.readerTurnIndex == before + 1)
-    }
-
-    @Test func openingAnOldSessionListsNothing() {
-        let (state, session) = Self.state()
-        defer { session.stop() }
-        state.update(agents: [Self.agent(1, status: .completed, turn: 4)], turn: 4, isLeadBusy: false)
-        #expect(state.panel.count == 0)
-        // Attached mid-turn, one that is already done belongs to the team.
-        state.update(agents: [Self.agent(1, status: .completed, turn: 4), Self.agent(2, turn: 4)], turn: 4, isLeadBusy: true)
-        #expect(state.panel.rows.map(\.id) == ["w1", "w2"])
-    }
-
-    @Test func aQuestionNeverHidesBehindTheCount() {
-        var agents = (1...8).map { Self.agent($0) }
-        agents[0] = Self.agent(1, status: .completed)
-        agents[6] = Self.agent(7, question: "Which one?")
-        let panel = AgentsPanel.build(agents: agents, finished: ["w1"], isLeadBusy: true)
-        // The question, then what still runs, in the order they were delegated.
-        #expect(panel.rows.map(\.id) == ["w2", "w3", "w7"])
-        #expect(panel.hiddenCount == 5 && panel.count == 8 && panel.shortText == "1 needs you")
-        // Four fit without a line to count one more.
-        let four = AgentsPanel.build(agents: Array(agents[1...4]), finished: [], isLeadBusy: true)
-        #expect(four.rows.count == 4 && four.hiddenCount == 0)
     }
 
     @Test func finishedBackgroundWorkIsNotANewMessage() {
@@ -198,7 +152,7 @@ struct AgentsPanelTests {
             elapsedSeconds: 2, command: "", output: result, workerPrompt: prompt), isExpanded: false))
     }
 
-    /// The panel over the editor links to reports, so the scrollback has no lines for them.
+    /// Activity shows the results, so the scrollback has no lines for them.
     @Test func reportsAddNoLinesToTheScrollback() {
         let rows = [Self.reported(1), Self.reported(2, after: "said"), Self.prose("said", "Meanwhile.")]
         #expect(Self.project(rows).items.map(\.id) == ["agents-call-1", "said"])

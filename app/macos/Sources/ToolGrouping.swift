@@ -417,7 +417,7 @@ struct ToolGroupPayload: Equatable {
     let isCommandSection: Bool
     let isEditSection: Bool
     /// Sub-agents handed out together: one line where they were delegated, which only ticks
-    /// them off. What they are doing now is in the panel over the editor (`AgentsPanel`).
+    /// them off. What they are doing now is in Activity’s Sub-agents list.
     let isAgentReceipt: Bool
     /// Set on the row a finished turn's work folds into. Expanded, the rows it stands for
     /// follow it just as they were, at their own depth.
