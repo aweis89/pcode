@@ -364,8 +364,6 @@ final class SessionPane: ObservableObject, Identifiable {
     let treeStore: ConversationTreeStore
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = ActiveAgentsUIState()
-    /// The sub-agents listed on top of the editor.
-    @MainActor private(set) lazy var agentsPanel = AgentsPanelState(pane: self)
     weak var workerEditor: ComposerTextView?
     /// The agent no longer waits for the user in the live browser.
     var onLiveHandedBack: (@MainActor () -> Void)?
@@ -551,7 +549,7 @@ final class SessionPane: ObservableObject, Identifiable {
         case .history(let events):
             // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
             commandsStore.clearPostTurnFailedJobs()
-            // Activity's agents strip shows an in-progress turn's sub-agents with the
+            // The team shortcut shows an in-progress turn's sub-agents with the
             // Inspector shut, so a history ending inside an open turn with workers is
             // applied now. Settled histories stay deferred until the Inspector opens.
             if Self.latestOpenTurnHasSubAgents(events) {
@@ -598,7 +596,7 @@ final class SessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// A new turn clears the finished sub-agents over the editor (`AgentsPanelState`), so a store
+    /// A new turn clears the team shortcut (`TeamActivityButton`), so a store
     /// that holds any hears of it at once.
     private static func startsTurn(_ event: HostEvent) -> Bool {
         if case .turnStarted(_, let isSide, _, _, _) = event { return !isSide }
@@ -608,8 +606,8 @@ final class SessionPane: ObservableObject, Identifiable {
     /// Whether `events` ends inside an open main turn that delegated to a sub-agent, or has
     /// active/waiting worker status events after the last turn ended (a background worker
     /// still running past turn end). Settled histories stay deferred while the Inspector is
-    /// shut; active turns/workers need `agentsStore` hydrated now so Activity's agents strip
-    /// and waiting-worker badge appear right after a relaunch.
+    /// shut; active turns/workers need `agentsStore` hydrated now so the team shortcut
+    /// appears right after a relaunch.
     static func latestOpenTurnHasSubAgents(_ events: [HostEvent]) -> Bool {
         var mainOpen = false
         var sideOpen = false

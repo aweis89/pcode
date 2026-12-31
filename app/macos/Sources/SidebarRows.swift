@@ -281,6 +281,7 @@ struct PaneRow<Actions: View>: View {
     var forkMark: ForkMark? = nil
     var onShowForks: ((NSView?) -> Void)? = nil
     var onSelect: () -> Void
+    var teamButton: TeamActivityButton? = nil
     var onOpenSandbox: (() -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -333,6 +334,7 @@ struct PaneRow<Actions: View>: View {
                 isPinned: isPinned,
                 scheduleTitle: scheduleTitle,
                 sandboxUse: pane.guiSandboxUse,
+                teamButton: teamButton,
                 onOpenSandbox: onOpenSandbox ?? {
                     onSelect()
                     pane.inspectorState.selectTab(.gui)
@@ -437,6 +439,7 @@ struct SessionRow<Actions: View>: View {
     var scheduleTitle: String? = nil
     /// Its agent has apps open in the GUI Sandbox.
     var sandboxUse: GUISandboxUse? = nil
+    var teamButton: TeamActivityButton? = nil
     var onOpenSandbox: (() -> Void)? = nil
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
@@ -825,6 +828,7 @@ struct SessionRow<Actions: View>: View {
             }
             // Same height for every single-line row, whichever controls it shows.
             .frame(minHeight: isNested ? 15 : 18)
+            teamButton
             if !isFlat, let reviewButton {
                 reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
             }

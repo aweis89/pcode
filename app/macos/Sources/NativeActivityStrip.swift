@@ -28,8 +28,8 @@ struct NativeActivityStrip: View {
     var showsThinkingToggle: Bool? = nil
     /// A sub-agent's stream covers the transcript.
     var viewingWorker = false
-    /// The editor is put away, and the sub-agents listed on it.
-    var hidesAgentsPanel = false
+    /// The editor is put away, for example in an unfocused grid tile.
+    var hidesEditor = false
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.
     var showsCompactStop = false
@@ -180,8 +180,8 @@ struct NativeActivityStrip: View {
             if status.busy && session.state.isOnlyMCPWork {
                 Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
                     .pcodeIdealWidth(atMost: density.textCap)
-            } else if status.busy, hidesAgentsPanel, let agentsStore {
-                // Otherwise the panel on the editor, or its caret, says it.
+            } else if status.busy, hidesEditor, let agentsStore {
+                // A grid tile has no inspector of its own.
                 ActivityStripDetailView(
                     busy: status.busy,
                     agentsStore: agentsStore,

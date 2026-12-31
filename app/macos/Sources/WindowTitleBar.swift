@@ -993,6 +993,7 @@ private struct EmptyTitleContent: View {
 /// Observes the active pane directly so title (`/rename`, auto-title) and activity
 /// changes refresh the title bar without re-rendering the whole workspace.
 private struct ActiveSessionTitleContent: View {
+    @ObservedObject private var sidebar: SidebarAutoHide
     @ObservedObject var pane: SessionPane
     @ObservedObject var workspace: Workspace
     @ObservedObject var usageStore: UsageStore
@@ -1019,6 +1020,7 @@ private struct ActiveSessionTitleContent: View {
         canvasLeadingInset: CGFloat? = nil, canvasTrailingInset: CGFloat = 0,
         controlsOnly: Bool = false
     ) {
+        self.sidebar = workspace.sidebar
         self.pane = pane
         self.workspace = workspace
         self.usageStore = usageStore
@@ -1158,6 +1160,7 @@ private struct ActiveSessionTitleContent: View {
     private var trailingCluster: some View {
         HStack(spacing: 6) {
             usageButton
+            if !sidebar.visible { TeamActivityButton(workspace: workspace, pane: pane, inTitleBar: true) }
             PanelSwitcher(workspace: workspace, pane: pane)
         }
     }
@@ -1191,6 +1194,7 @@ private struct ActiveSessionTitleContent: View {
             }
             // The icons can fold, so they give way before the gauge disappears.
             .layoutPriority(2)
+            if !sidebar.visible { TeamActivityButton(workspace: workspace, pane: pane, inTitleBar: true) }
             PanelSwitcher(workspace: workspace, pane: pane)
                 .layoutPriority(3)
         }

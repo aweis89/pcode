@@ -568,11 +568,9 @@ struct NativeSessionPaneContent: View {
 
     /// The attachment menu.
     @ViewBuilder
-    private func leadingControls(agents: AgentsPanelPlace?) -> some View {
+    private var leadingControls: some View {
         if interactive {
             messageMenu.quickCornerBadge(.app(.insertFile), in: quickKeysWorkspace, pane: pane)
-            // No row of controls to hold it.
-            if let agents { AgentsPanelCaret(pane: pane, state: pane.agentsPanel, place: agents, compact: true) }
         }
     }
 
@@ -600,14 +598,14 @@ struct NativeSessionPaneContent: View {
     }
 
     private func composerCard(
-        editorHeight: CGFloat, placement: ComposerPlacement, agents: AgentsPanelPlace?
+        editorHeight: CGFloat, placement: ComposerPlacement
     ) -> some View {
         ComposerEditorRow(
             placement: placement, height: .measured(editorHeight),
             dictating: dictation.isActive(for: session),
             onTap: { if interactive { session.focus() } }
         ) {
-            leadingControls(agents: agents)
+            leadingControls
         } trailing: {
             trailingControls
         } editor: {
@@ -686,7 +684,7 @@ struct NativeSessionPaneContent: View {
 
     @ViewBuilder
     private func paneControls(
-        width: CGFloat, agents: AgentsPanelPlace, modelControls: ModelEffortRow?
+        width: CGFloat, modelControls: ModelEffortRow?
     ) -> some View {
         let status = session.composerStatus
         if let draftProject {
@@ -702,7 +700,6 @@ struct NativeSessionPaneContent: View {
             if draftProject != nil { CompareModelsControl(session: session) }
         }
         if !session.isConductor {
-            AgentsPanelCaret(pane: pane, state: pane.agentsPanel, place: agents)
             if !hasTitleControls {
                 StripDensityReader { sandboxButton(iconOnly: !$0.showsLabels) }
             }
@@ -978,7 +975,6 @@ struct NativeSessionPaneContent: View {
             open: session.planDrawerOpen, hasPlan: !session.state.plan.isEmpty,
             inlineVisible: inlinePlan != nil, finding: findBarShown)
         let noticeVerticalPadding: CGFloat = (overviewHidesComposer && !showsActivityStrip) ? 6 : 0
-        let agentsPlace = AgentsPanelPlace(canSwitchAgents: showsResult, paneHeight: geometry.size.height)
         let mountsFrame = showStrip || !hideComposer || dictation.isActive(for: session)
         return VStack(spacing: Self.stripCardSpacing) {
             cards(
@@ -1006,31 +1002,24 @@ struct NativeSessionPaneContent: View {
                 let parts = ComposerPlacement(
                     style: style, scale: controlScale, buttonsFit: style.buttonsInToolbar(cardWidth: cardWidth),
                     controlsJoinEditor: ownsModel, hasEditor: !hideComposer)
-                let surface = ComposerSurface(
-                    style: style, theme: theme, background: baseBackgroundNSColor,
-                    focused: isFocused, tint: draftTint)
                 ComposerFrame(
                     placement: parts,
-                    surface: surface,
+                    surface: ComposerSurface(
+                        style: style, theme: theme, background: baseBackgroundNSColor,
+                        focused: isFocused, tint: draftTint),
                     showsControls: showStrip, showsButtons: workerID == nil, showsEditor: !hideComposer,
                     dictation: dictation.isActive(for: session) ? dictation : nil, dictationAccent: theme.accent,
                     onStop: session.isTurnRunning && interactive ? { session.cancel() } : nil,
-                    hidesControlsFromAccessibility: !showsActivityStrip && !interactive,
-                    agents: agentsPlace == .panel && !peekResult && !hideComposer ? AgentsPanelView(
-                        pane: pane, state: pane.agentsPanel, theme: theme, selectedID: workerID,
-                        isUnified: parts.unified, surface: surface) : nil
+                    hidesControlsFromAccessibility: !showsActivityStrip && !interactive
                 ) {
                     fittedStrip(ownsModel: workerID == nil && ownsModel) { modelControls, showsLatest in
                         if let workerID {
                             WorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
                                 .pcodeIdealWidth(atMost: 260)
                                 .layoutPriority(1)
-                            if !hideComposer {
-                                AgentsPanelCaret(pane: pane, state: pane.agentsPanel, place: agentsPlace)
-                            }
                         } else if !hideComposer {
                             paneControls(
-                                width: cardWidth, agents: agentsPlace, modelControls: modelControls)
+                                width: cardWidth, modelControls: modelControls)
                         }
                         NativeActivityStrip(
                             pane: pane, hasTitleControls: hasTitleControls, sideInTitleBar: sideInTitleBar,
@@ -1040,7 +1029,7 @@ struct NativeSessionPaneContent: View {
                             commandsStore: pane.commandsStore, agentsStore: pane.agentsStore,
                             showsThinking: pane.showsThinking,
                             showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
-                            viewingWorker: workerID != nil, hidesAgentsPanel: hideComposer,
+                            viewingWorker: workerID != nil, hidesEditor: hideComposer,
                             colorScheme: colorScheme, showsCompactStop: session.isTurnRunning && interactive,
                             onTogglePlan: interactive ? { togglePlan() } : nil,
                             onOpenWaitingWorker: (interactive && showsResult) ? { pane.showActiveAgent($0) } : nil,
@@ -1057,7 +1046,7 @@ struct NativeSessionPaneContent: View {
                             showsLatest: showsLatest)
                     }
                 } leading: {
-                    leadingControls(agents: !showStrip && showsResult ? agentsPlace : nil)
+                    leadingControls
                 } trailing: {
                     trailingControls
                 } editor: {
@@ -1069,8 +1058,7 @@ struct NativeSessionPaneContent: View {
                                 .id(workerID)
                         } else {
                             composerCard(
-                                editorHeight: editorHeight, placement: parts,
-                                agents: !showStrip && showsResult ? agentsPlace : nil)
+                                editorHeight: editorHeight, placement: parts)
                         }
                     }
                     .onAppear {

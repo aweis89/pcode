@@ -107,7 +107,7 @@ extension ToolGrouper {
 
 extension ToolCardView {
     /// What a closed sub-agent row says after its task: how it ended, or that it waits. Not what
-    /// a running one is doing, which the panel over the editor says (`AgentsPanel`).
+    /// a running one is doing, which Activity shows.
     static func agentStatusText(for call: PeekToolCall) -> String {
         if call.awaitsAnswer { return "Waiting for an answer" }
         if isEffectivelyRunning(call) { return "" }

@@ -175,8 +175,7 @@ struct TranscriptItem: Identifiable, Equatable {
             output.append(row)
         }
         for (index, item) in items.enumerated() {
-            // A report has no line: its sub-agent's own row previews it, and the panel over the
-            // editor links to it (`AgentsPanel`).
+            // The delegation row previews the result. Activity has the full exchange.
             if case .tool(let call, _) = item.payload, !call.failed,
                let prompt = call.workerPrompt, prompt.source != "worker" {
                 let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index

@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-Activity keeps the history of delegations. For live work, select a worker above the editor, or click **All agents** there to open the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
+Click the people icon on a session in the sidebar to open **Activity → Sub-agents**. With the sidebar hidden, use the same icon in the title bar. Click again to close the list. For side-by-side cards, type `/agents` to open the [Sub-agent Overview](agents.md#sub-agent-overview).
 
 For the session's full history, click **Activity** in the title bar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
@@ -13,7 +13,7 @@ Choose a session's worker model under **Workers** in the `⌘L` picker. See [Sub
 
 ## Live sub-agents, direct steering, and nesting
 
-When a session delegates work, every worker gets a live row in Activity with its task title, worker ID (`w1`, `w2`), elapsed timer, and non-default metadata: custom agent type, workspace mode (`isolated` or `shared`), live phase, and the provider and model it runs on (for example `Antigravity: Neon 4` or `Codex: Astra 6.3` when a Claude session delegates to Antigravity or Codex). For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
+Each row starts with the model so you can compare agents working on the same task. While an agent runs, a spinner, elapsed time and current activity show its progress. Finished rows shrink to one line. Expand a row for the exact provider and model, worker ID and results. For how delegation works across providers, see [working with many agents](agents.md) and [parallel agents](../guide/parallel.md).
 
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-light.png#only-light)
 ![Expanded sub-agent row in the Activity tab showing its model, tool count, and formatted report card](../assets/screenshots/app/subagent-detail-dark.png#only-dark)
