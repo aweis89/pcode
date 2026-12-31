@@ -28,8 +28,10 @@ final class MediaViewer: NSView {
     private lazy var revealButton = MediaIconButton("text.alignleft", "Show in conversation") { [weak self] in
         self?.revealCurrent()
     }
-    private lazy var askButton = MediaIconButton("text.bubble", "Add to Message") { [weak self] in self?.askAbout() }
-    private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", "Add part of this to message (drag a box)") { [weak self] in
+    private static let askLabel = "Add to Message"
+    private static let areaLabel = "Add part of this to message (drag a box)"
+    private(set) lazy var askButton = MediaIconButton("text.bubble", Self.askLabel) { [weak self] in self?.askAbout() }
+    private(set) lazy var areaButton = MediaIconButton("rectangle.dashed", Self.areaLabel) { [weak self] in
         self?.toggleArea()
     }
     private lazy var sourceButton = MediaIconButton("chevron.left.forwardslash.chevron.right", "View Source") { [weak self] in
@@ -55,6 +57,10 @@ final class MediaViewer: NSView {
     private(set) var trimmer: AVPlayerView?
     /// Shown while the reader draws a box to ask about.
     private(set) var area: AreaSelector?
+    /// On a page: picks its elements too, and takes notes.
+    private(set) var marker: PageMarker?
+    /// Marked on a page and not yet in the message, which gets them when this closes.
+    private var marked: [ComposerQuote] = []
     /// The picture showing, at the size it was read, and the paper behind it.
     private var picture: (image: CGImage, backing: NSColor?)?
     private var text: PictureText?
@@ -327,6 +333,8 @@ final class MediaViewer: NSView {
         toolTip = nil
         trimButton.isHidden = true
         areaButton.isHidden = true
+        areaButton.show("rectangle.dashed", Self.areaLabel)
+        askButton.show("text.bubble", Self.askLabel)
         MediaPlayer.pauseOthers(than: borrowed)
         naturalSize = nil
         scale = 1
@@ -382,6 +390,10 @@ final class MediaViewer: NSView {
                 }
                 viewer.show(view)
                 viewer.showDetail(MarkdownImage.detail(viewer.file))
+                guard viewer.ask != nil else { return }
+                viewer.areaButton.isHidden = false
+                viewer.areaButton.show("cursorarrow.rays", "Point at part of this page (click it, or drag a box)")
+                viewer.offerSettings(of: view)
             }
         case .other:
             showQuickLook()
@@ -782,7 +794,10 @@ final class MediaViewer: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { stopAutoPlay() }
+        if window == nil {
+            stopAutoPlay()
+            deliverMarked()
+        }
         keyMonitor.map(NSEvent.removeMonitor)
         keyMonitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === window, handles(event) else { return event }
@@ -798,12 +813,15 @@ final class MediaViewer: NSView {
             _ = zoom(event.charactersIgnoringModifiers)
             return true
         }
+        // What is typed into a note is the note's.
+        if marker?.isTyping == true, event.keyCode != 53 { return false }
         // What is typed into a page is the page's, except the way out.
         if (stage as? WebPageView)?.isFocused == true, event.keyCode != 53 { return false }
         if modifiers.subtracting(.shift).isEmpty, zoom(event.charactersIgnoringModifiers) { return true }
         guard modifiers.isEmpty else { return false }
         switch event.keyCode {
         case 53 where trimmingFrom != nil: cancelTrim()
+        case 53 where marker?.letGo() == true: break
         case 53 where area != nil: endArea()
         case 53: onDismiss()
         // With the keyboard on the control, they choose a view.
@@ -912,6 +930,15 @@ final class MediaViewer: NSView {
     private func askAbout() {
         if let comparison { return ComparisonView.quote(comparison.spec).map(finish(asking:)) ?? () }
         if let clips { return ComparisonView.quote(clips, at: time).map(finish(asking:)) ?? () }
+        if let page = stage as? WebPageView {
+            let file = file
+            Task { [weak self] in
+                let settings = await page.settings()
+                guard let self, stage === page else { return }
+                (PageMark.quote(settings, of: file) ?? MediaActions.quote(file, at: nil)).map(finish(asking:))
+            }
+            return
+        }
         guard let quote = selectedText.flatMap({ quoted($0) }) ?? MediaActions.quote(file, at: time) else { return }
         finish(asking: quote)
     }
@@ -930,6 +957,29 @@ final class MediaViewer: NSView {
         return ComposerQuote(text: "\(words)\n(from \(file.lastPathComponent)\(place): \(file.path))", origin: .reply)
     }
 
+    /// Say so on the button once a page has settings to give, which its scripts may only offer
+    /// after a library has loaded.
+    private func offerSettings(of page: WebPageView) {
+        Task { [weak self, weak page] in
+            for wait in [0.3, 1, 2, 4] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard let page, let self, stage === page else { return }
+                if await page.hasSettings() {
+                    guard stage === page else { return }
+                    return askButton.show("slider.horizontal.3", "Add these settings to message")
+                }
+            }
+        }
+    }
+
+    private func deliverMarked() {
+        guard let ask, !marked.isEmpty else { return }
+        let quotes = marked
+        marked = []
+        // After closing, which gives the keyboard back to where it was.
+        DispatchQueue.main.async { quotes.forEach(ask) }
+    }
+
     // MARK: Asking about an area
 
     func toggleArea() {
@@ -937,13 +987,22 @@ final class MediaViewer: NSView {
     }
 
     @discardableResult private func beginArea() -> AreaSelector? {
-        guard ask != nil, let stage, trimmingFrom == nil, picture != nil || stage is AVPlayerView else { return nil }
+        guard ask != nil, let stage, trimmingFrom == nil,
+              picture != nil || stage is AVPlayerView || stage is WebPageView else { return nil }
         stopAutoPlay()
         // The box is on one frame.
         player?.pause()
-        let selector = AreaSelector()
+        marker = (stage as? WebPageView).map { PageMarker($0, file: file) }
+        let selector = marker?.selector ?? AreaSelector()
         selector.onCancel = { [weak self] in self?.endArea() }
         selector.onAsk = { [weak self] in self?.ask(aboutArea: $0) }
+        marker?.onFail = { [weak self] in self?.showDetail("Couldn’t read that part of the page") }
+        marker?.onAdd = { [weak self] quote, isLast in
+            guard let self else { return }
+            marked.append(quote)
+            if isLast { return onDismiss() }
+            showDetail(marked.count == 1 ? "1 part marked" : "\(marked.count) parts marked")
+        }
         addSubview(selector, positioned: .below, relativeTo: header)
         area = selector
         areaButton.contentTintColor = .controlAccentColor
@@ -951,12 +1010,15 @@ final class MediaViewer: NSView {
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.invalidateCursorRects(for: selector)
+        // Escape leaves this mode first, not a page that had the keyboard.
+        if marker != nil { window?.makeFirstResponder(self) }
         return selector
     }
 
     private func endArea() {
         area?.removeFromSuperview()
         area = nil
+        marker = nil
         areaButton.contentTintColor = .white
         needsLayout = true
     }

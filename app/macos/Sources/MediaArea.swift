@@ -11,15 +11,28 @@ final class AreaSelector: NSView {
     var onAsk: (CGRect) -> Void = { _ in }
     /// Closed without asking: Escape, or a click that draws nothing.
     var onCancel: () -> Void = {}
+    /// A click instead of a box, where what is under it can be picked.
+    var onClick: ((CGPoint) -> Void)?
+    /// A box was drawn by hand.
+    var onBox: () -> Void = {}
+    /// The pointer moved with nothing marked yet.
+    var onHover: ((CGPoint) -> Void)?
+    /// Scrolled with nothing marked yet, over something that scrolls.
+    var onScroll: ((NSEvent) -> Void)?
+    /// What a click would pick.
+    var hovered: CGRect? { didSet { if hovered != oldValue { redraw() } } }
 
     private let shade = CAShapeLayer()
     private let edge = CAShapeLayer()
     private let button = NSButton(title: "Add Area to Message", target: nil, action: nil)
+    /// What hangs below the box: the button, unless something else was given.
+    private let controls: NSView
     private var start: CGPoint?
     /// Smaller than this is a slip of the hand, not a box.
     private static let least: CGFloat = 8
 
-    init() {
+    init(controls: NSView? = nil) {
+        self.controls = controls ?? button
         super.init(frame: .zero)
         wantsLayer = true
         shade.fillRule = .evenOdd
@@ -36,8 +49,8 @@ final class AreaSelector: NSView {
         button.imagePosition = .imageLeading
         button.target = self
         button.action = #selector(askPressed)
-        button.isHidden = true
-        addSubview(button)
+        self.controls.isHidden = true
+        addSubview(self.controls)
         setAccessibilityElement(false)
     }
 
@@ -47,17 +60,43 @@ final class AreaSelector: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard onHover != nil else { return }
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard area == nil, limits.contains(point) else { return hovered = nil }
+        onHover?(point)
+    }
+    override func mouseExited(with event: NSEvent) { hovered = nil }
+
     @objc func askPressed() { if let area { onAsk(area) } }
 
     func clear() {
         start = nil
         area = nil
         redraw()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    /// Put the box around something picked, as much of it as shows.
+    func mark(_ box: CGRect) {
+        start = nil
+        hovered = nil
+        let shown = box.intersection(limits)
+        area = shown.isEmpty ? nil : shown
+        redraw()
     }
 
     /// Begin a box at `point`, which may come from a drag another view saw first.
     func begin(at point: CGPoint) {
         start = clamped(point)
+        hovered = nil
         area = nil
         redraw()
     }
@@ -71,10 +110,16 @@ final class AreaSelector: NSView {
     }
 
     func end() {
+        let point = start
         start = nil
-        guard let area, area.width >= Self.least, area.height >= Self.least else { return onCancel() }
+        guard let area, area.width >= Self.least, area.height >= Self.least else {
+            guard let onClick, let point else { return onCancel() }
+            clear()
+            return onClick(point)
+        }
         redraw()
         window?.invalidateCursorRects(for: self)
+        onBox()
     }
 
     private func clamped(_ point: CGPoint) -> CGPoint {
@@ -84,13 +129,17 @@ final class AreaSelector: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         // A window behind another passes the button's first click on to here.
-        if !button.isHidden, button.frame.contains(point) { return askPressed() }
+        if !controls.isHidden, controls.frame.contains(point) { return controls === button ? askPressed() : () }
         begin(at: point)
     }
     override func mouseDragged(with event: NSEvent) { extend(to: convert(event.locationInWindow, from: nil)) }
     override func mouseUp(with event: NSEvent) { end() }
     // A box over a picture that moved would mean another part of it.
-    override func scrollWheel(with event: NSEvent) {}
+    override func scrollWheel(with event: NSEvent) {
+        guard area == nil, start == nil else { return }
+        hovered = nil
+        onScroll?(event)
+    }
     override func magnify(with event: NSEvent) {}
 
     override func layout() {
@@ -107,13 +156,13 @@ final class AreaSelector: NSView {
         if let area { outside.addRect(area) }
         shade.path = outside
         shade.opacity = area == nil ? 0.35 : 1
-        edge.path = area.map { CGPath(rect: $0, transform: nil) }
+        edge.path = (area ?? hovered).map { CGPath(rect: $0, transform: nil) }
         CATransaction.commit()
-        button.isHidden = area == nil || start != nil
-        guard let area, !button.isHidden else { return }
-        let size = button.fittingSize
+        controls.isHidden = area == nil || start != nil
+        guard let area, !controls.isHidden else { return }
+        let size = controls.fittingSize
         let below = area.maxY + 10
-        button.frame = CGRect(
+        controls.frame = CGRect(
             x: min(max(8, area.midX - size.width / 2), max(8, bounds.width - size.width - 8)),
             // Inside the box when there is no room under it.
             y: below + size.height <= bounds.height ? below : max(8, min(area.maxY, bounds.height) - size.height - 10),

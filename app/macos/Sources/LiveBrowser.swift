@@ -1258,6 +1258,7 @@ enum LiveBrowserScripts {
           // From the top of the document, as a screenshot's clip is, not of what is scrolled to.
           const clip = [x + scrollX, y + scrollY, Math.min(innerWidth, b.right + 24) - x, Math.min(innerHeight, b.bottom + 24) - y];
           return { clip, selector: parts.join(' > '), html: copy.outerHTML.slice(0, 1500),
+            rect: [b.left, b.top, b.width, b.height], text: (e.innerText || '').slice(0, 300),
             box: `${Math.round(b.width)}x${Math.round(b.height)} at ${Math.round(b.left)},${Math.round(b.top)}` }; })()
         """
     }
