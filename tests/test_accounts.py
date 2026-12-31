@@ -34,7 +34,7 @@ from pcode.accounts import (
     should_rotate_account,
     strip_profile,
 )
-from pcode.agent import codex_model, resolve_model
+from pcode.agent import resolve_model
 from pcode.app import PreviewApp
 from pcode.aside import SideTarget, prompt_target
 from pcode.auth import LoginError
@@ -53,12 +53,14 @@ from pcode.runtime import Message, TextDelta
 
 
 def _tokens(account_id: str = "acct-default"):
-    from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
-
-    return OpenAICodexCredentials(
+    return codex_login.Credentials(
+        client_id="issued",
+        subject=account_id,
         access_token=f"access-{account_id}",
         refresh_token=f"refresh-{account_id}",
-        account_id=account_id,
+        id_token="id",
+        scopes=["chatgpt.tokens.use.direct"],
+        expires_at=9999999999,
     )
 
 
@@ -166,29 +168,43 @@ def test_codex_named_profile_coexists_with_default_login(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-cli"))
     monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
 
-    # Existing default single-account login stays untouched.
-    codex_login.write_credentials(codex_login.credentials_path(), _tokens("acct-default"))
+    default_path = profile_credentials_path("openai-codex", "default")
+    assert default_path == tmp_path / "chatgpt-credentials.json"
+    codex_login.write_credentials(default_path, _tokens("acct-default"))
 
     # Add a named profile beside it.
     work_path = profile_credentials_path("openai-codex", "work")
     codex_login.write_credentials(work_path, _tokens("acct-work"))
     register_profile("openai-codex", "work")
 
-    assert work_path != codex_login.credentials_path()
+    assert work_path == tmp_path / "accounts/openai-codex/work/chatgpt-credentials.json"
     assert configured_profiles("openai-codex") == ["default", "work"]
 
-    default_model = codex_model("openai-codex:gpt-5.6-luna")
-    work_model = codex_model("openai-codex@work:gpt-5.6-luna")
-    assert default_model.provider._credential_source.path == codex_login.credentials_path()
-    assert work_model.provider._credential_source.path == work_path
+    with pytest.raises(ValueError, match="ChatGPT"):
+        resolve_model("openai-codex@*:gpt-5.6-luna")
 
-    # Wildcard resolves to a FailoverModel across default and work in order.
-    wild = resolve_model("openai-codex@*:gpt-5.6-luna")
-    assert isinstance(wild, FailoverModel)
-    assert [c.spec for c in wild.candidates] == [
-        "openai-codex@default:gpt-5.6-luna",
-        "openai-codex@work:gpt-5.6-luna",
-    ]
+    registration = work_path.with_suffix(".registration.json")
+    registration.write_text("{}")
+    rename_profile("openai-codex", "work", "office")
+    office = profile_credentials_path("openai-codex", "office")
+    assert codex_login.read_credentials(office).subject == "acct-work"
+    assert remove_profile("openai-codex", "office")
+    assert office.with_name(registration.name).is_file()
+    assert configured_profiles("openai-codex") == ["default"]
+    assert codex_login.read_credentials(default_path).subject == "acct-default"
+
+
+def test_codex_accounts_ignore_legacy_and_cli_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").touch()
+    (tmp_path / "codex-credentials.json").touch()
+    legacy = tmp_path / "accounts/openai-codex/work.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.touch()
+    assert configured_profiles("openai-codex") == []
+    assert not remove_profile("openai-codex", "work")
+    assert legacy.exists()
 
 
 def test_profile_order_rename_and_remove(tmp_path, monkeypatch):
@@ -270,14 +286,14 @@ def test_wildcard_account_rotation_on_rate_limit_and_quota():
         yield "answered on personal account"
 
     fm = FailoverModel.from_models(
-        "openai-codex@*:gpt-5.6-luna",
+        "openai@*:gpt-5.6-luna",
         [
             (
-                "openai-codex@work:gpt-5.6-luna",
+                "openai@work:gpt-5.6-luna",
                 FunctionModel(stream_function=acct1_stream, model_name="gpt-5.6-luna"),
             ),
             (
-                "openai-codex@personal:gpt-5.6-luna",
+                "openai@personal:gpt-5.6-luna",
                 FunctionModel(stream_function=acct2_stream, model_name="gpt-5.6-luna"),
             ),
         ],
@@ -293,8 +309,8 @@ def test_wildcard_account_rotation_on_rate_limit_and_quota():
     events = asyncio.run(run())
     assert calls == ["work", "personal"]
     assert len(notices) == 1
-    assert "openai-codex@work:gpt-5.6-luna" in notices[0]
-    assert "Rotating to account openai-codex@personal:gpt-5.6-luna" in notices[0]
+    assert "openai@work:gpt-5.6-luna" in notices[0]
+    assert "Rotating to account openai@personal:gpt-5.6-luna" in notices[0]
     assert any(
         isinstance(e, (TextDelta, Message))
         and "answered on personal account" in getattr(e, "text", getattr(e, "markdown", ""))
@@ -417,6 +433,7 @@ def test_login_codex_named_profile_and_logout(tmp_path, monkeypatch):
             notify("https://auth.openai.com/oauth/authorize?state=work")
 
     monkeypatch.setattr(codex_login, "login", fake_login)
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *_: True)
     monkeypatch.setattr("pcode.agent.resolve_model", lambda m: f"rebuilt {m}")
 
     app.handle("/login openai-codex@work")
@@ -425,7 +442,7 @@ def test_login_codex_named_profile_and_logout(tmp_path, monkeypatch):
 
     assert seen_paths == [profile_credentials_path("openai-codex", "work")]
     assert runtime.agent.model == "rebuilt openai-codex@work:gpt-5.6-luna"
-    assert "Signed in to OpenAI Codex profile 'work'" in buffer.getvalue()
+    assert "profile 'work'" in buffer.getvalue()
     assert configured_profiles("openai-codex") == ["work"]
 
     # Logout named profile.
@@ -436,6 +453,7 @@ def test_login_codex_named_profile_and_logout(tmp_path, monkeypatch):
     asyncio.run(app.controller.logins.perform_logout())
     assert "Removed stored profile openai-codex@work" in buffer.getvalue()
     assert configured_profiles("openai-codex") == []
+    assert seen_paths[0].with_suffix(".registration.json").is_file()
 
 
 def test_login_api_key_profile_via_secret_prompt(tmp_path, monkeypatch):

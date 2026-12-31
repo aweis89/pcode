@@ -208,6 +208,9 @@ def validate_model_member(member: str) -> str:
     if is_chain_spec(cleaned):
         validate_chain_name(cleaned.removeprefix(CHAIN_PREFIX))
         return cleaned
+    parsed = parse_model_spec(cleaned)
+    if parsed.provider == "openai-codex" and parsed.is_wildcard:
+        raise ValueError("Choose a ChatGPT account explicitly with openai-codex@PROFILE:MODEL.")
     if not has_provider(cleaned) or not cleaned.partition(":")[2]:
         raise ValueError(
             f"Invalid model entry {cleaned!r}: use PROVIDER:MODEL, "
@@ -279,6 +282,28 @@ def _dedup_spec_key(spec: str) -> str:
     return spec
 
 
+def _single_chatgpt_account(
+    candidates: Sequence[FailoverCandidate], *, previous: Sequence[str] = ()
+) -> list[FailoverCandidate]:
+    """Keep model fallbacks, but never switch ChatGPT accounts within a plan."""
+
+    def account(spec: str) -> str | None:
+        parsed = parse_model_spec(spec)
+        if parsed.provider == "openai-codex":
+            return parsed.profile or DEFAULT_PROFILE
+        return None
+
+    selected = next((p for spec in previous if (p := account(spec))), None)
+    allowed = []
+    for candidate in candidates:
+        if profile := account(candidate.spec):
+            selected = selected or profile
+            if profile != selected:
+                continue
+        allowed.append(candidate)
+    return allowed
+
+
 def expand_failover_plan(
     spec: str,
     *,
@@ -344,7 +369,7 @@ def expand_failover_plan(
             f"Fallback chain {spec} has no runnable models "
             "(check that referenced wildcard providers have configured accounts)."
         )
-    return candidates
+    return _single_chatgpt_account(candidates)
 
 
 def expand_profile_fallbacks(
@@ -365,7 +390,18 @@ def expand_profile_fallbacks(
         return []
     loaded_chains = load_chains() if chains is None else chains
     candidates: list[FailoverCandidate] = []
-    seen_specs: set[str] = {_dedup_spec_key(spec) for spec in exclude_specs if spec}
+    # A one-candidate chain can be bound as a plain model with just the
+    # chain name on the turn. Recover its account before adding backups.
+    previous = []
+    for spec in exclude_specs:
+        if is_chain_spec(spec):
+            try:
+                previous.extend(c.spec for c in expand_failover_plan(spec, chains=loaded_chains))
+            except ValueError:
+                continue
+        elif spec:
+            previous.append(spec)
+    seen_specs: set[str] = {_dedup_spec_key(spec) for spec in previous}
     next_group = start_group
 
     def add_leaf(entry: str) -> None:
@@ -421,7 +457,7 @@ def expand_profile_fallbacks(
 
     for item in entries:
         walk(item, ())
-    return candidates
+    return _single_chatgpt_account(candidates, previous=previous)
 
 
 def _is_excluded_local_error(error: BaseException) -> bool:
@@ -534,7 +570,6 @@ def should_failover_chain(error: BaseException) -> bool:
             marker in text
             for marker in (
                 "anthropic_api_key",
-                "codex cli credentials",
                 "api_key",
                 "api key",
                 "credentials",
@@ -688,6 +723,8 @@ class FailoverModel(FallbackModel):
     ) -> None:
         if not models:
             raise ValueError(f"Cannot build FailoverModel for {spec}: no usable models.")
+        if len(_single_chatgpt_account(candidates)) != len(candidates):
+            raise ValueError("A fallback plan cannot switch ChatGPT accounts.")
         all_same_group = len({c.group for c in candidates}) == 1
         predicate = should_rotate_account if all_same_group else should_failover_chain
         super().__init__(models[0], *models[1:], fallback_on=predicate)
