@@ -711,14 +711,13 @@ extension TranscriptTests {
             rawItems: raw, groupTools: true, expandedGroupIDs: [], absorbPulses: [:],
             heldOpenIDs: [], demoteNotes: true)
         let items = projected.items
-        // The earlier `agents-*` heading is replaced by the section's `section-agents-*` heading.
-        #expect(!items.contains { $0.id.hasPrefix("agents-") })
+        // The agents' own line folds into nothing: not the section's, nor the notes around it.
         #expect(items.map(\.id) == [
             "section-commands-call-a1", "call-j1",
-            "section-agents-call-a1", "call-w1", "call-w2",
             Self.sectionDigestID,
+            "agents-call-w1",
         ])
-        guard case .toolGroup(let digest) = items.last?.payload else {
+        guard items.count == 4, case .toolGroup(let digest) = items[2].payload else {
             Issue.record("Expected digest")
             return
         }

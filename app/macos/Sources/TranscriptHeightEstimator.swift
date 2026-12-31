@@ -73,7 +73,6 @@ struct TranscriptHeightEstimator {
 
     func height(for item: TranscriptItem) -> CGFloat {
         switch item.payload {
-        case .tool(let call, false) where call.isDelegate: return ToolCardView.agentRowHeight(typography)
         case .tool: return ToolRowHeader.height
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count

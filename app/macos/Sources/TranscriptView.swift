@@ -549,8 +549,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
-                // The SwiftUI footer handles its own controls.
-                if current === resultFooterView { return hit }
+                // The SwiftUI footer and agents section handle their own controls.
+                if current === resultFooterView || current === agentsTailView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -3589,7 +3589,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     // MARK: - Live turn and result footers
 
     /// Space the layout keeps below the last row when there is no footer.
-    private static let baseBottomPadding: CGFloat = 16
+    static let baseBottomPadding: CGFloat = 16
     static let baseTopPadding: CGFloat = 16
 
     /// Marks where the latest answer starts when the turn's work is left open above it
@@ -3682,20 +3682,20 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if !isTurnLive { updateFooterLayout() }
     }
 
-    func updateFooterLayout() {
+    func updateFooterLayout(mayGlide: Bool = false) {
         let height = footerHeight
         layoutEngine.setBottomPadding(
-            Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
+            Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0) + agentsTailRoom)
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: following.followsBottom, allowSmoothGlide: false)
+            pinIfNeeded: following.followsBottom, allowSmoothGlide: mayGlide)
         holdAtResultTopIfNeeded()
         positionResultFooter()
     }
 
     /// Where the result's top edge sits in the document.
     private var resultFooterTopY: CGFloat {
-        layoutEngine.totalHeight - Self.baseBottomPadding - resultFooterHeight
+        layoutEngine.totalHeight - Self.baseBottomPadding - agentsTailRoom - resultFooterHeight
     }
 
     /// A reader following the bottom when the result lands stops with the result's top near
@@ -3714,17 +3714,25 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     private func positionResultFooter() {
         positionAnswerRule()
+        positionAgentsTail()
         guard let footer = resultFooterView else { return }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
         // One point tall while empty, so SwiftUI still lays it out and reports a height.
         let frame = CGRect(
             x: column.originX,
-            y: layoutEngine.totalHeight - Self.baseBottomPadding - footerHeight,
+            y: layoutEngine.totalHeight - Self.baseBottomPadding - agentsTailRoom - footerHeight,
             width: column.proseWidth,
             height: max(footerHeight, 1))
         if footer.frame != frame { footer.frame = frame }
     }
+
+    // MARK: The agents section
+
+    /// Where the running sub-agents are laid out (`AgentsTail`).
+    var agentsTailSlot = AgentsTailSlot()
+    /// The section moved, came or went.
+    var onAgentsTailPlaced: (() -> Void)?
 
     // MARK: The live heading
 
@@ -3775,6 +3783,16 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         updateFooterLayout()
     }
 
+    /// While the lead only waits for its sub-agents, their section has the spinner.
+    private var agentsCarryTurn = false
+    private var showsLiveHeading: Bool { isTurnLive && !textFlow.isFlowing && !agentsCarryTurn }
+
+    func setAgentsCarryTurn(_ carry: Bool) {
+        guard agentsCarryTurn != carry else { return }
+        agentsCarryTurn = carry
+        refreshLiveHeading()
+    }
+
     private func textArrived() {
         if isTurnLive, !isReloadingHistory { textFlow.arrived() }
     }
@@ -3782,13 +3800,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Project again if the heading is where it no longer belongs.
     private func refreshLiveHeading() {
         flushPendingProjection()
-        guard (liveHeadingID != nil) != (isTurnLive && !textFlow.isFlowing) else { return }
+        guard (liveHeadingID != nil) != showsLiveHeading else { return }
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
     }
 
     private func placeLiveHeading(in rows: inout [TranscriptItem]) {
         let previous = liveHeadingID
-        liveHeadingID = isTurnLive && !textFlow.isFlowing ? LiveHeading.place(in: &rows, folds: groupTools) : nil
+        liveHeadingID = showsLiveHeading ? LiveHeading.place(in: &rows, folds: groupTools) : nil
         if let previous, previous != liveHeadingID { shrinkHolds.headingLeft(previous) }
         firstLiveWorkID = LiveHeading.firstWorkID(under: liveHeadingID, in: rows)
     }

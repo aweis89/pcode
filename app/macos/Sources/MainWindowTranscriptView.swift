@@ -107,6 +107,7 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
     /// The session's own pane ends its transcript in the result; anywhere else (Peek,
     /// Conductor) the transcript ends at its last row.
     private func syncResultFooter(_ document: TranscriptDocumentView) {
+        (document.enclosingScrollView as? TranscriptScrollView)?.agentsTail.setCanOpen(showsResultFooter)
         guard showsResultFooter, let pane = nativePane,
               let workspace = WorkspaceController.existing?.workspace.presentation(for: pane)
         else {
