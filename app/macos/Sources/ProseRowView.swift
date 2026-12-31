@@ -36,6 +36,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
+    let done = AnswerDoneControl()
     let forkButton = BlockActionButton(
         title: "",
         symbol: GitHubSymbol.fork,
@@ -82,6 +83,8 @@ final class ProseRowView: NSView, TranscriptRowHosting {
 
     private var visibleAnswerButtons: [BlockActionButton] {
         var result: [BlockActionButton] = []
+        // First, so the others stay put as it comes and goes.
+        if showsCopyButton, done.isShown { result.append(done.button) }
         if showsCopyButton { result.append(copyButton) }
         if showsForkButton { result.append(forkButton) }
         if showsMoreButton { result.append(moreButton) }
@@ -123,6 +126,8 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
+
+        addSubview(done.button)
 
         forkButton.isHidden = true
         forkButton.toolTip = TurnActionTooltips.forkSession
@@ -234,6 +239,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         copyPayload = nil
         quoteCopyPayload = nil
         turnActions = nil
+        done.show(nil)
         copyButton.isHidden = true
         copyButton.frame = .zero
         copyButton.cancelCopiedFlash()
@@ -268,6 +274,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         theme: TranscriptTheme,
         selectedRange: NSRange?,
         turnActions: TurnRowActions? = nil,
+        done: AnswerDone? = nil,
         images: [MarkdownImage.Preview] = [],
         imageMaxWidth: CGFloat? = nil,
         showsImages: Bool = true,
@@ -329,6 +336,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             || (showsCopyButton != shouldShowAnswer)
             || (showsForkButton != shouldShowFork)
             || (showsMoreButton != shouldShowMore)
+            || (self.done.isShown != (shouldShowAnswer && done != nil))
         if modeChanged {
             isButtonHovered = false
             hoveredButton = nil
@@ -343,6 +351,7 @@ final class ProseRowView: NSView, TranscriptRowHosting {
         showsCopyButton = shouldShowAnswer
         showsForkButton = shouldShowFork
         showsMoreButton = shouldShowMore
+        self.done.show(shouldShowAnswer ? done : nil)
 
         quoteCopyButton.isHidden = !shouldShowQuote
         copyButton.isHidden = !shouldShowAnswer
@@ -408,8 +417,11 @@ final class ProseRowView: NSView, TranscriptRowHosting {
 
         let lastLine = textView.lastLineFrame
         let lastLineMaxXInRow = insets.left + lastLine.maxX
+        // Room for the done button even without it: it comes and goes on its own, which must
+        // not change the row's height.
+        let doneRoom = done == nil ? Self.idleButtonWidth + Self.buttonGap : 0
         let fitsOnLastLine = images.isEmpty && !lastLine.isEmpty
-            && (lastLineMaxXInRow + Self.minInlineGap + answerClusterWidth <= width - Self.buttonRightMargin)
+            && (lastLineMaxXInRow + Self.minInlineGap + doneRoom + answerClusterWidth <= width - Self.buttonRightMargin)
 
         let extraHeight: CGFloat
         if fitsOnLastLine {
@@ -480,28 +492,11 @@ final class ProseRowView: NSView, TranscriptRowHosting {
             return
         }
         guard showsCopyButton else { return }
-        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            for button in visibleAnswerButtons {
-                let isDirectlyHovered = (hoveredButton === button)
-                    || (hoveredButton == nil && isButtonHovered && button === copyButton)
-                let isFlashing = (button === copyButton && copyButton.isFlashingCopied)
-                let isMenuActive = (button === moreButton && isMoreMenuOpen)
-                let bg: NSColor = ((isDirectlyHovered || isMenuActive) && button.isEnabled) ? hoverFill : .clear
-                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
-
-                if !button.isEnabled {
-                    button.alphaValue = isRowHovered || isButtonHovered ? 0.30 : 0.22
-                } else if isDirectlyHovered || isFlashing || isMenuActive {
-                    button.alphaValue = 1.0
-                } else if isButtonHovered || isMoreMenuOpen {
-                    button.alphaValue = AnswerActionsRowView.buttonHoveredAlpha
-                } else if isRowHovered {
-                    button.alphaValue = AnswerActionsRowView.rowHoveredAlpha
-                } else {
-                    button.alphaValue = AnswerActionsRowView.idleButtonAlpha
-                }
-            }
+            AnswerActionsRowView.style(
+                visibleAnswerButtons, copy: copyButton, more: moreButton, done: done, hovered: hoveredButton,
+                isRowHovered: isRowHovered, isButtonHovered: isButtonHovered, isMenuOpen: isMoreMenuOpen,
+                theme: theme)
         }
     }
 
@@ -567,6 +562,7 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
+    let done = AnswerDoneControl()
     let forkButton = BlockActionButton(
         title: "",
         symbol: GitHubSymbol.fork,
@@ -596,7 +592,8 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
     override var isFlipped: Bool { true }
 
     private var visibleButtons: [BlockActionButton] {
-        var result: [BlockActionButton] = [copyButton]
+        // First, so the others stay put as it comes and goes.
+        var result: [BlockActionButton] = done.isShown ? [done.button, copyButton] : [copyButton]
         if showsForkButton { result.append(forkButton) }
         if showsMoreButton { result.append(moreButton) }
         return result
@@ -614,6 +611,8 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
+
+        addSubview(done.button)
 
         forkButton.isHidden = true
         forkButton.toolTip = TurnActionTooltips.forkSession
@@ -703,6 +702,7 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         showsForkButton = false
         showsMoreButton = false
         turnActions = nil
+        done.show(nil)
         forkButton.isHidden = true
         forkButton.frame = .zero
         moreButton.isHidden = true
@@ -724,10 +724,16 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         copyMarkdown: String,
         width: CGFloat,
         theme: TranscriptTheme,
-        turnActions: TurnRowActions? = nil
+        turnActions: TurnRowActions? = nil,
+        done: AnswerDone? = nil
     ) -> CGFloat {
         copyPayload = copyMarkdown
         self.turnActions = turnActions
+        if self.done.isShown != (done != nil) {
+            isButtonHovered = false
+            hoveredButton = nil
+        }
+        self.done.show(done)
         lastTheme = theme
         lastRowWidth = width
 
@@ -763,30 +769,45 @@ final class AnswerActionsRowView: NSView, TranscriptRowHosting {
         }
     }
 
+    /// The look of an answer's actions, here and inline on the prose row.
+    fileprivate static func style(
+        _ buttons: [BlockActionButton], copy: BlockActionButton, more: BlockActionButton, done: AnswerDoneControl,
+        hovered: BlockActionButton?, isRowHovered: Bool, isButtonHovered: Bool, isMenuOpen: Bool,
+        theme: TranscriptTheme
+    ) {
+        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
+        for button in buttons {
+            let isDirectlyHovered = hovered === button
+                || (hovered == nil && isButtonHovered && button === copy)
+            let isFlashing = button === copy && copy.isFlashingCopied
+            let isMenuActive = button === more && isMenuOpen
+            let fill: NSColor = (isDirectlyHovered || isMenuActive) && button.isEnabled ? hoverFill : .clear
+            let foreground = button === done.button
+                ? done.style(isHovered: isDirectlyHovered, idle: theme.secondaryForeground)
+                : theme.secondaryForeground
+            button.applyTheme(foreground: foreground, background: fill)
+
+            if !button.isEnabled {
+                button.alphaValue = isRowHovered || isButtonHovered ? 0.30 : 0.22
+            } else if isDirectlyHovered || isFlashing || isMenuActive {
+                button.alphaValue = 1.0
+            } else if isButtonHovered || isMenuOpen || (button === done.button && done.isDone) {
+                button.alphaValue = buttonHoveredAlpha
+            } else if isRowHovered {
+                button.alphaValue = rowHoveredAlpha
+            } else {
+                button.alphaValue = idleButtonAlpha
+            }
+        }
+    }
+
     private func applyButtonAppearance() {
         guard let theme = lastTheme else { return }
-        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            for button in visibleButtons {
-                let isDirectlyHovered = (hoveredButton === button)
-                    || (hoveredButton == nil && isButtonHovered && button === copyButton)
-                let isFlashing = (button === copyButton && copyButton.isFlashingCopied)
-                let isMenuActive = (button === moreButton && isMoreMenuOpen)
-                let bg: NSColor = ((isDirectlyHovered || isMenuActive) && button.isEnabled) ? hoverFill : .clear
-                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
-
-                if !button.isEnabled {
-                    button.alphaValue = isRowHovered || isButtonHovered ? 0.30 : 0.22
-                } else if isDirectlyHovered || isFlashing || isMenuActive {
-                    button.alphaValue = 1.0
-                } else if isButtonHovered || isMoreMenuOpen {
-                    button.alphaValue = AnswerActionsRowView.buttonHoveredAlpha
-                } else if isRowHovered {
-                    button.alphaValue = AnswerActionsRowView.rowHoveredAlpha
-                } else {
-                    button.alphaValue = AnswerActionsRowView.idleButtonAlpha
-                }
-            }
+            AnswerActionsRowView.style(
+                visibleButtons, copy: copyButton, more: moreButton, done: done, hovered: hoveredButton,
+                isRowHovered: isRowHovered, isButtonHovered: isButtonHovered, isMenuOpen: isMoreMenuOpen,
+                theme: theme)
         }
     }
 

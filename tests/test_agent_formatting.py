@@ -42,6 +42,8 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
         assert "Name states or options instead" in instructions
         assert "a user flow as one MP4" in instructions
         assert "never invented numbers, in a `chart` fence" in instructions
+        assert "Answer single-fact lookups directly" in instructions
+        assert "clarify what prose or tables" in instructions
         assert "never as ASCII art" in instructions
         assert "Prefer edit_file and write_file for file changes over shell tools." in instructions
         assert "GPT-6" not in instructions  # The rationale stays in the code comment.

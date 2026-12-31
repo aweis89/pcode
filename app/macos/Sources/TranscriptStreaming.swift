@@ -288,7 +288,7 @@ struct StreamingMessageDiffer {
             }
         }
 
-        let newBlocks = TranscriptMarkdown.parseBlocks(markdown)
+        let newBlocks = TranscriptMarkdown.parseBlocks(markdown, recoverDrawing: false)
         let common = Self.commonPrefixCount(old: blocks, new: newBlocks)
         rawMarkdown = markdown
         blocks = newBlocks

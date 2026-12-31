@@ -820,7 +820,7 @@ struct MarkdownReaderView: View {
 
     /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
     static func parseReaderBlocks(_ markdown: String) -> [MarkdownBlock] {
-        TranscriptMarkdown.parseBlocks(markdown).filter { block in
+        TranscriptMarkdown.parseBlocks(markdown, recoverDrawing: false).filter { block in
             if case .codeBlock(_, _, _, let chunkIndex, _, _) = block {
                 return chunkIndex == 0
             }

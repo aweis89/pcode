@@ -181,6 +181,35 @@ struct SidebarStoreTests {
         #expect(workspace.selected == pane.id)
     }
 
+    /// The button under a session's latest answer does what the one on its row does, in To Do only.
+    @Test func theAnswersDoneButtonFollowsTheRow() async throws {
+        let fixture = try Fixture(mode: .todo)
+        defer { fixture.tearDown() }
+        let (workspace, list) = (fixture.workspace, fixture.list)
+        let pane = fixture.panes[0]
+        let id = try #require(pane.sessionID)
+        defer { workspace.resources.sessionHistory.forgetDone([id]) }
+        let doc = TranscriptScrollView(
+            typography: .shared, theme: .make(background: .black, foreground: .white)).transcriptDocumentView
+        func shows(_ action: DoneAction?) async throws {
+            for _ in 0..<100 where doc.doneAction != action { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(doc.doneAction == action)
+            #expect(list.doneAction(for: .pane(pane)) == action)
+        }
+        doc.doneSync.connect(pane: pane, workspace: workspace)
+        try await shows(.markDone)
+        doc.doneSync.onDone?(.markDone)
+        try await shows(.reopen)
+        doc.doneSync.onDone?(.reopen)
+        try await shows(.markDone)
+        list.setGroupMode(.project)
+        try await shows(nil)
+        list.setGroupMode(.todo)
+        try await shows(.markDone)
+        doc.doneSync.disconnect()
+        #expect(doc.doneAction == nil)
+    }
+
     /// An opened reply stays in Unread until it is read, then is seen leaving for Read while still open.
     @Test func readingAnOpenReplyShowsItMovingToRead() throws {
         let fixture = try Fixture(mode: .status)

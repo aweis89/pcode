@@ -15,7 +15,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
-from pcode import chart_block, compare_block, drawing_block
+from pcode import chart_block, compare_block, drawing_block, svg_fence
 from pcode.block import RULE
 from pcode.row_marks import row_mark
 from pcode.smooth_scroll import MARK_BLOCK
@@ -221,9 +221,13 @@ class Markdown(RichMarkdown):
         hyperlinks: bool = True,
         inline_code_lexer: str | None = None,
         inline_code_theme: str | None = None,
+        *,
+        streaming: bool = False,
     ) -> None:
         self.markup = markup
-        self.parsed = _mark_callouts((_PARSER if hyperlinks else _PLAIN_PARSER).parse(markup))
+        parser = _PARSER if hyperlinks else _PLAIN_PARSER
+        tokens = parser.parse(markup) if streaming else svg_fence.final_tokens(parser, markup)
+        self.parsed = _mark_callouts(tokens)
         self.code_theme = code_theme
         self.justify: JustifyMethod | None = justify
         self.style = style

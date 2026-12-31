@@ -22,6 +22,7 @@ extension TranscriptDocumentView {
         if !live && resultFooterHeight > 0 { following.resultArrived() } else { following.resultLeft() }
         refreshLiveHeading()
         updateFooterLayout()
+        if doneAction != nil { mountViews(in: pcodeClipViewportRect) }
     }
 
     var showsLiveHeading: Bool { isTurnLive && !textFlow.isFlowing }

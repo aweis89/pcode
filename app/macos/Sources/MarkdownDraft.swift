@@ -101,7 +101,7 @@ enum MarkdownDraft {
         guard let first = tail.first(where: { !$0.isWhitespace }), first == "`" || first == "~",
               let end = tail.utf8.lastIndex(of: UInt8(ascii: "\n"))
         else { return nil }
-        let chunks = TranscriptMarkdown.parseBlocks(String(tail[...end])).prefix { block in
+        let chunks = TranscriptMarkdown.parseBlocks(String(tail[...end]), recoverDrawing: false).prefix { block in
             if case .codeBlock = block { return true }
             return false
         }

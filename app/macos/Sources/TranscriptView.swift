@@ -86,6 +86,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let canExpandWidth: Bool
         let isWidthExpanded: Bool
         let tableSort: TableSort?
+        /// What its done button does, on the one row that has it.
+        let done: DoneAction?
     }
 
     /// No `oldValue`, so element edits stay in place.
@@ -131,6 +133,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             lastMountedState = nil
             knownMarks = nil
             answerRuleRow = (false, nil)
+            doneSync.rowsChanged()
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
             if sessionAssetsState.onChange != nil { scheduleSessionAssetsRefresh() }
         }
@@ -346,6 +349,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var appliedStates: [String: AppliedRowState] = [:] {
         didSet { lastMountedState = nil }
     }
+    private(set) lazy var doneSync = TranscriptDoneSync(document: self)
     private(set) var rawItemIndexByID: [String: Int] = [:]
     var itemIndexByID: [String: Int] = [:]
     /// What is open, held open or folded.
@@ -887,6 +891,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             }
         }
         var actions: [NSAccessibilityCustomAction] = []
+        if let done = answerDone(forRow: item.id) { actions.append(action(done.action.title, done.perform)) }
         switch item.payload {
         case .prose:
             if let row = mountedViews[item.id] as? ProseRowView {
@@ -4710,6 +4715,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
 
         let markedRows = searchMarkRows()
+        let doneRowID = doneRowID
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
         releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
@@ -4751,7 +4757,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 appearanceGeneration: appearanceGeneration,
                 canExpandWidth: rowCanExpandWidth,
                 isWidthExpanded: rowIsWidthExpanded,
-                tableSort: tableSorts[item.id])
+                tableSort: tableSorts[item.id],
+                done: item.id == doneRowID ? doneAction : nil)
 
             // A watched job can remount the viewport between thinking deltas.
             // Keep the revision dirty until the next paint, but honor geometry changes.
@@ -5324,6 +5331,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 theme: theme,
                 selectedRange: localSel,
                 turnActions: actions,
+                done: answerDone(forRow: item.id),
                 images: previews,
                 imageMaxWidth: standaloneMaxImageWidth,
                 // Offscreen measurements need the same space but must not decode anything.
@@ -5337,7 +5345,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 copyMarkdown: copyMarkdown,
                 width: width,
                 theme: theme,
-                turnActions: actions)
+                turnActions: actions,
+                done: answerDone(forRow: item.id))
 
         case (let view as CodeBlockView, .codeBlock(let lang, let code, let fullCopy, let showHeader, _, _)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (code as NSString).length)
