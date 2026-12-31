@@ -157,32 +157,9 @@ struct TranscriptItem: Identifiable, Equatable {
         return promptSource == "worker" || promptSource == "worker_question" || promptSource == "worker_message"
     }
 
-    private static let workerReportPrefix = "worker-report-"
-
-    /// The row of the delegation whose report this is.
-    var reportingRowID: String? {
-        guard id.hasPrefix(Self.workerReportPrefix) else { return nil }
-        return String(id.dropFirst(Self.workerReportPrefix.count))
-    }
-
-    /// The line of its own a worker's question, message or report gets.
-    private func exchangeRow(for prompt: WorkerPrompt) -> Self {
-        Self(
-            id: prompt.source == "worker" ? Self.workerReportPrefix + id : id,
-            payload: .prompt(label: Self.promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
-            spacingAfter: 12, revision: revision, isMainTurnPrompt: false, promptSource: prompt.source)
-    }
-
-    /// The report of the sub-agent whose row this is, as a line of its own.
-    var workerReportRow: Self? {
-        guard case .tool(let call, _) = payload, !call.failed,
-              let prompt = call.workerPrompt, prompt.source == "worker" else { return nil }
-        return exchangeRow(for: prompt)
-    }
-
     /// Leave raw tool rows intact for inspectors, updates by call ID and replay.
     /// Questions should be visible even when the delegate's child tools are folded.
-    /// Keep its whole child block contiguous, then show questions before the report.
+    /// Keep its whole child block contiguous, then show its questions.
     static func projectWorkerPrompts(in items: [Self]) -> [Self] {
         guard items.contains(where: \.hasWorkerPrompt) else { return items }
         var output: [Self] = []
@@ -190,7 +167,6 @@ struct TranscriptItem: Identifiable, Equatable {
         for (index, item) in items.enumerated() { indexByID[item.id] = index }
         var arrivals: [Int: [Self]] = [:]
         var pending: [Self] = []
-        var pendingReports: [Self] = []
         // Consecutive exchanges read as one list, with normal spacing after the last.
         func appendExchange(_ row: Self) {
             if let last = output.last, last.kind == .prompt, last.hasWorkerPrompt {
@@ -198,43 +174,26 @@ struct TranscriptItem: Identifiable, Equatable {
             }
             output.append(row)
         }
-        // A report that came back with nothing said since its delegation: the sub-agent's own
-        // row shows it (`ToolCardView.agentStatusText`), so it needs no line of its own. An
-        // anchor that is gone proves nothing: a line already on screen must not vanish with it.
-        // Where such rows share one line, the grouping pass adds the report under it (`isAgentReceipt`).
-        func isShownByItsRow(_ prompt: WorkerPrompt, at index: Int) -> Bool {
-            guard prompt.source == "worker", items[index].depth == 0 else { return false }
-            guard let id = prompt.afterItemID else { return true }
-            guard let anchor = indexByID[id] else { return false }
-            return anchor <= index || items[(index + 1)...anchor].allSatisfy { item in
-                // Thoughts can be hidden, so they don't count as something said.
-                if item.depth > 0 || item.kind == .thinking { return true }
-                if case .tool(let call, _) = item.payload { return call.isDelegate }
-                return false
-            }
-        }
         for (index, item) in items.enumerated() {
-            if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
-                let isReport = prompt.source == "worker"
-                let row = item.exchangeRow(for: prompt)
-                if isReport { output.append(item) }
+            // A report has no line: its sub-agent's own row previews it, and the panel over the
+            // editor links to it (`AgentsPanel`).
+            if case .tool(let call, _) = item.payload, !call.failed,
+               let prompt = call.workerPrompt, prompt.source != "worker" {
                 let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
-                if !isShownByItsRow(prompt, at: index) {
-                    arrivals[max(index, anchor), default: []].append(row)
-                }
+                arrivals[max(index, anchor), default: []].append(Self(
+                    id: item.id,
+                    payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
+                    spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source))
             } else {
                 output.append(item)
             }
             for row in arrivals.removeValue(forKey: index) ?? [] {
-                if row.promptSource == "worker" { pendingReports.append(row) }
-                else if row.promptSource == "worker_message" { appendExchange(row) }
+                if row.promptSource == "worker_message" { appendExchange(row) }
                 else { pending.append(row) }
             }
             if index + 1 == items.count || items[index + 1].depth == 0 {
                 pending.forEach(appendExchange)
-                pendingReports.forEach(appendExchange)
                 pending.removeAll(keepingCapacity: true)
-                pendingReports.removeAll(keepingCapacity: true)
             }
         }
         return output

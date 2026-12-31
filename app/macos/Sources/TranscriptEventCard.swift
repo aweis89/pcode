@@ -143,13 +143,6 @@ struct TranscriptEventCard {
     /// An exchange only unfolds in place where there is no thread to open, or for a search match.
     var isThreadLine: Bool { !expanded && (source == "worker" || source == "worker_message" || source == "worker_question") }
 
-    /// Name a report by the worker's task, as its row above does, not by an ID shown nowhere else.
-    mutating func nameReporter(_ name: String) {
-        guard source == "worker", !name.isEmpty else { return }
-        title = "Report: " + name
-        target = ""
-    }
-
     /// The report's first words, past a heading like `## Summary` that says nothing by itself.
     static func reportPreview(_ body: Substring) -> String {
         var heading = ""

@@ -363,6 +363,8 @@ final class SessionPane: ObservableObject, Identifiable {
     let treeStore: ConversationTreeStore
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = ActiveAgentsUIState()
+    /// The sub-agents listed on top of the editor.
+    @MainActor private(set) lazy var agentsPanel = AgentsPanelState(pane: self)
     weak var workerEditor: ComposerTextView?
     /// The agent no longer waits for the user in the live browser.
     var onLiveHandedBack: (@MainActor () -> Void)?

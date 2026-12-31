@@ -63,34 +63,29 @@ extension TranscriptDocumentView {
 
     func threadMessageID(for item: TranscriptItem) -> String? {
         guard item.hasWorkerPrompt else { return nil }
-        if let row = item.reportingRowID { return "report:" + Self.callID(ofRow: row) }
         return "tool:" + Self.callID(ofRow: item.id)
     }
 
     private func workerCallID(for item: TranscriptItem) -> String? {
-        if let rowID = item.reportingRowID { return Self.callID(ofRow: rowID) }
         guard item.hasWorkerPrompt, let index = rawItemIndexByID[item.id], rawItems.indices.contains(index),
               case .tool(let call, _) = rawItems[index].payload else { return nil }
         return call.workerPrompt?.delegateCallID
     }
 
-    /// What an event's link opens: the reporting call, a schedule by its prompt, or the ID it names.
+    /// What an event's link opens: the sub-agent's call, a schedule by its prompt, or the ID it names.
     func eventTarget(of item: TranscriptItem) -> String {
         if let id = workerCallID(for: item) { return id }
         if item.promptSource == "schedule", case .prompt(_, let text, _) = item.payload { return text }
         return item.eventCard?.target ?? ""
     }
 
-    /// The row's event card, a report named by the task of the sub-agent that wrote it.
+    /// The row's event card, naming the sub-agent by its model.
     func shownEventCard(_ item: TranscriptItem) -> TranscriptEventCard? {
         guard var card = item.eventCard else { return nil }
-        if let id = workerCallID(for: item), let index = rawItemIndexByID[item.reportingRowID ?? "call-" + id],
-           rawItems.indices.contains(index), case .tool(let call, _) = rawItems[index].payload {
-            if card.source == "worker" {
-                card.nameReporter(call.delegateTitle)
-            } else if let model = call.workerIdentity?.model, !model.isEmpty {
-                card.title = TranscriptEventCard.workerTitle(card.source, WorkerIdentity.shortName(model))
-            }
+        if let id = workerCallID(for: item), let index = rawItemIndexByID["call-" + id],
+           rawItems.indices.contains(index), case .tool(let call, _) = rawItems[index].payload,
+           let model = call.workerIdentity?.model, !model.isEmpty {
+            card.title = TranscriptEventCard.workerTitle(card.source, WorkerIdentity.shortName(model))
         }
         return card
     }
@@ -112,7 +107,7 @@ extension ToolGrouper {
 
 extension ToolCardView {
     /// What a closed sub-agent row says after its task: how it ended, or that it waits. Not what
-    /// a running one is doing, which the agents section says where the work is (`AgentsTail`).
+    /// a running one is doing, which the panel over the editor says (`AgentsPanel`).
     static func agentStatusText(for call: PeekToolCall) -> String {
         if call.awaitsAnswer { return "Waiting for an answer" }
         if isEffectivelyRunning(call) { return "" }

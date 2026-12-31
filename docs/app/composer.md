@@ -87,7 +87,7 @@ Above the editor, the context meter tracks input tokens against the model's work
 
 ## Session Agents override
 
-While [sub-agents](../subagents.md) run, they are [listed at the end of the transcript](transcript.md). Click one to switch the transcript and editor to it, or **All agents** to open the [Sub-agent Overview](agents.md#sub-agent-overview). The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
+While [sub-agents](../subagents.md) run, they are [listed on top of the editor](transcript.md). Click one to switch the transcript and editor to it, or **All agents** to open the [Sub-agent Overview](agents.md#sub-agent-overview). The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
 
 To change delegation for just this session without touching your global defaults, use `/agents`:
 

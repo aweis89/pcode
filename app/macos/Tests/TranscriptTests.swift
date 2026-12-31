@@ -8276,23 +8276,22 @@ struct TranscriptTests {
                 #expect(pending.filter { $0.promptSource == "worker_question" }.count == 1)
             }
         }
-        let expected = ["worker_question", "worker_message", "worker_question", "worker"]
+        let expected = ["worker_question", "worker_message", "worker_question"]
         let links = doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map { doc.eventTarget(of: $0) }
-        #expect(links == ["d", "d", "d", "d"])
+        #expect(links == ["d", "d", "d"])
         #expect(doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map(\.promptSource) == expected)
         for raw in [history.rawItems, peek, doc.rawItems] {
             #expect(raw.filter { $0.kind == .tool }.count == 4)
             let projected = TranscriptItem.projectWorkerPrompts(in: raw)
             #expect(projected.filter { $0.kind == .tool }.count == 1)
             let prompts = projected.filter { $0.kind == .prompt && !$0.isMainTurnPrompt }
-            // Peek doesn't know when a report arrived, so there it shows on its row alone.
-            let shown = raw == peek ? 3 : 4
-            #expect(prompts.map(\.promptSource) == Array(expected.prefix(shown)))
+            // The report shows on the sub-agent's row.
+            #expect(prompts.map(\.promptSource) == expected)
             let text = prompts.compactMap { item -> String? in
                 guard case .prompt(_, let text, false) = item.payload else { return nil }
                 return text
             }
-            #expect(text == Array(["w1\nA or B?", "w1\nB", "w1\nSure?", "w1\n## Done\n\nWith B"].prefix(shown)))
+            #expect(text == ["w1\nA or B?", "w1\nB", "w1\nSure?"])
             #expect(prompts.allSatisfy { $0.withPayload($0.payload).promptSource == $0.promptSource })
         }
     }

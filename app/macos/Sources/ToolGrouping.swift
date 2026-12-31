@@ -417,7 +417,7 @@ struct ToolGroupPayload: Equatable {
     let isCommandSection: Bool
     let isEditSection: Bool
     /// Sub-agents handed out together: one line where they were delegated, which only ticks
-    /// them off. What they are doing now is in the agents section (`AgentsTail`).
+    /// them off. What they are doing now is in the panel over the editor (`AgentsPanel`).
     let isAgentReceipt: Bool
     /// Set on the row a finished turn's work folds into. Expanded, the rows it stands for
     /// follow it just as they were, at their own depth.
@@ -948,8 +948,6 @@ enum ToolGrouper {
         var groupMap = steps.owners
         // Collapsed tool groups' rows, for an expanded work group to show without their header.
         var toolGroupBodies: [String: [TranscriptItem]] = [:]
-        /// Sub-agents whose report already has a line where it arrived.
-        let reportedRowIDs = Set(rawItems.compactMap(\.reportingRowID))
         /// Settled calls auto-expand gave their own rows instead of folding them into a pill.
         var liftedIDs: Set<String> = []
 
@@ -1173,12 +1171,6 @@ enum ToolGrouper {
                         } else {
                             // Nested calls too: their own row is not on display to stand for them.
                             for raw in rawItems[firstRaw..<i] { groupMap[raw.id] = receiptID }
-                            // Reports the agents' own rows would have shown.
-                            let reports = rows.filter { $0.depth == item.depth && !reportedRowIDs.contains($0.id) }
-                                .compactMap(\.workerReportRow)
-                            for (index, report) in reports.enumerated() {
-                                out.append(index + 1 < reports.count ? report.withSpacingAfter(2) : report)
-                            }
                         }
                     } else if running + completed + unsuccessful > 1 {
                         let done = completed + unsuccessful
