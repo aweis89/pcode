@@ -79,7 +79,8 @@ Chrome is: guessing at a page from its layout is where bugs came from.
 - `LiveBrowserControl` then says whether it opens a dropdown, date or color. A right-click goes to
   the page first, and Pcode's short menu opens only if the page didn't show its own.
 - `⌘V` puts the Mac's clipboard on Chrome's, has Chrome paste, and wipes it, so the page gets a
-  real `paste` event and the agent can't read it after. Without HTTPS a page may have no
+  real `paste` event and the agent can't read it after. The agent waits
+  until the wipe is done, and if the page is frozen or gone, one of Chrome's own does it. Without HTTPS a page may have no
   clipboard: text is then typed in, and a picture refused.
 - Copies are reported by a script in every page (`LiveBrowserClipboard.watchCopies`), and taken
   only within 5 s of the user's input with the agent idle, so its copies leave the Mac's alone.
