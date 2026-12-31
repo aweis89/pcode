@@ -140,6 +140,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         setAccessibilityLabel(clickName)
         if let still {
             image = NSImage(cgImage: still, size: .zero)
+            if kind == .page { WebPage.outline(layer) }
             if animated?.contents == nil { imagePosition = .imageOnly }
         } else {
             showCard(detail)

@@ -991,6 +991,7 @@ final class ComparisonCanvas: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.quaternarySystemFill.cgColor
+        if spec.hasPages { WebPage.outline(layer) }
         if sideIndex == nil {
             shown.backgroundColor = NSColor.white.cgColor
             before.mask = shown

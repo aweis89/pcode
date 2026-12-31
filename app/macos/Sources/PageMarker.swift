@@ -106,8 +106,9 @@ struct PageMark {
                 + "\(Int(box.width)) × \(Int(box.height)) of what shows, \(Int(size.width)) × \(Int(size.height)) (\(file.path))"]
         }
         if let settings { lines.append("- the page was set to: `\(settings)`") }
+        // First, since the row above the editor only shows the start.
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !note.isEmpty { lines.append("My note: \(note)") }
+        if !note.isEmpty { lines.insert("My note: \(note)", at: 0) }
         var quote = ComposerQuote(text: lines.joined(separator: "\n"), origin: .reply)
         quote?.picture = picture
         return quote
@@ -247,12 +248,13 @@ private final class PageNoteBar: NSView, NSTextFieldDelegate {
         row.alignment = .trailing
         row.spacing = 8
         field.widthAnchor.constraint(equalTo: buttons.widthAnchor).isActive = true
-        row.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: 10),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: 10),
         ])
     }
 

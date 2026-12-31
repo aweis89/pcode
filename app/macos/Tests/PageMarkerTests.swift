@@ -109,12 +109,12 @@ import WebKit
         #expect(WorkspacePreview.active(in: shown.window) == nil)
 
         #expect(quotes[0].text == """
+            My note: Make it green
             a.html, this element (\(shown.file.path)):
             - selector: `#save`
             - size: 120x40 at 100,80
             - text: `Save 'it'`
             - the page was set to: `{"radius":12}`
-            My note: Make it green
             """)
         #expect(quotes[1].text.contains("the area at x 300, y 200, 100 × 60"))
         #expect(!quotes[1].text.contains("My note"))

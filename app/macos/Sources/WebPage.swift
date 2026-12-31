@@ -32,6 +32,12 @@ extension WebPage {
         return (try? handle.read(upToCount: headBytes)).flatMap(namedSize) ?? size
     }
 
+    /// Round a page's picture, which can be the very colour of the transcript.
+    @MainActor static func outline(_ layer: CALayer?) {
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.gray.withAlphaComponent(0.35).cgColor
+    }
+
     static func isPage(_ file: URL) -> Bool { MarkdownImage.Kind(file) == .page }
 
     // MARK: Its picture
