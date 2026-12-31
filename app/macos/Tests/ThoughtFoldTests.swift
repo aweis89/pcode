@@ -55,6 +55,8 @@ import Testing
         // Its last lines are still being read, and the model may think on.
         #expect(card?.look == .live)
         let open = height
+        // Check the standalone preview, without the enclosing step summary.
+        doc.groupTools = false
         // The calls it led to run under it.
         call("t1")
         #expect(card?.look == .live)
@@ -63,6 +65,7 @@ import Testing
         #expect(card?.look == .folded)
         #expect(card?.isExpandable == true)
         #expect(height < open / 3)
+        #expect(card?.textView.layer?.mask != nil)
 
         // The reader opens it and folds it again.
         doc.toggleExpansionForAccessibility(id: thoughts[0].id)

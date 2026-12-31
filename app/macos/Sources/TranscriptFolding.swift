@@ -25,6 +25,8 @@ final class TranscriptFolding {
     private var expandedNoteIDs: Set<String> = []
     /// Thoughts the reader folded or unfolded, against `TranscriptPreferences.foldThoughts`.
     private(set) var toggledThoughtIDs: Set<String> = []
+    /// Only deliberate opens block later folds after the reader scrolls away.
+    private var readerOpenedThoughts: Set<String> = []
     /// Event cards the reader switched from how they start.
     private(set) var toggledEventIDs: Set<String> = []
     /// Quote indices the reader expanded in each prompt row.
@@ -56,7 +58,7 @@ final class TranscriptFolding {
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         toggledEventIDs.removeAll()
-        toggledThoughtIDs.removeAll()
+        forgetToggledThoughts()
         expandedPromptQuotes.removeAll()
         absorbPulses.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
@@ -88,12 +90,20 @@ final class TranscriptFolding {
 
     func closeNote(_ id: String) { expandedNoteIDs.remove(id) }
 
-    func toggleThought(_ id: String) {
-        if !toggledThoughtIDs.insert(id).inserted { toggledThoughtIDs.remove(id) }
+    func toggleThought(_ id: String, byReader: Bool = true) {
+        if !toggledThoughtIDs.insert(id).inserted {
+            toggledThoughtIDs.remove(id)
+            readerOpenedThoughts.remove(id)
+        } else if byReader {
+            readerOpenedThoughts.insert(id)
+        }
     }
 
     /// The setting changed: every thought follows it again.
-    func forgetToggledThoughts() { toggledThoughtIDs.removeAll() }
+    func forgetToggledThoughts() {
+        toggledThoughtIDs.removeAll()
+        readerOpenedThoughts.removeAll()
+    }
 
     func isEventToggled(_ id: String) -> Bool { toggledEventIDs.contains(id) }
 
@@ -126,7 +136,7 @@ final class TranscriptFolding {
     /// Whether the reader opened the displayed row at `index` or has text in it selected.
     private func isRowInUse(at index: Int, in context: FoldContext) -> Bool {
         var item = context.rows[index]
-        if context.settings.foldsThoughts && toggledThoughtIDs.contains(item.id) { return true }
+        if context.settings.foldsThoughts && readerOpenedThoughts.contains(item.id) { return true }
         if expandedGroupIDs.contains(item.id) || expandedNoteIDs.contains(item.id) { return true }
         // A live edit opens by itself (`opensLiveEdit`), so open says nothing about the reader.
         if case .diff(let diff, true) = item.payload, !readerToggledDiffIDs.contains(item.id) {
@@ -476,7 +486,8 @@ final class TranscriptFolding {
                payload.isExpanded { continue }
             let surviving = newIDs ?? Set(projection.items.map(\.id))
             newIDs = surviving
-            let leaving = (index..<end).filter { !surviving.contains(rows[$0].id) }
+            // The heading follows the new step; its ID stays on screen indefinitely.
+            let leaving = (index..<end).filter { !LiveHeading.isOwnRow(rows[$0]) && !surviving.contains(rows[$0].id) }
             let rowIDs = leaving.map { rows[$0].id }
             let waits = turnFolds == .clearOfReader || context.isScrolledBack
                 ? turnFoldDisturbsReader(rowIDs, in: context)

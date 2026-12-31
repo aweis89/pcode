@@ -981,6 +981,7 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         self.onToggle = onToggle
         let isCaption = thinking.caption != nil
         setPulsing(thinking.isStreaming, isCaption: isCaption)
+        concealedTail = 0
         textView.layer?.mask = nil
         label.isHidden = isCaption
         well.isHidden = isCaption || look == .folded
@@ -1052,8 +1053,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         wellHeight = max(0, height - Self.wellMargin * 2)
         well.frame = CGRect(
             x: -Self.wellOutset, y: Self.wellMargin, width: width + Self.wellOutset * 2, height: wellHeight)
-        concealedTail = 0
-        textView.layer?.mask = nil
 
         let midY = baseline - header.opticalRise(header.labelFont(typography))
         glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)

@@ -57,7 +57,7 @@ extension TranscriptDocumentView {
         // Not while the reader has text in it selected, or scrolled back to read it.
         let isScrolledBackTo = following.mode == .userScrolledUp && !following.isHoldingAnswer && isRevealRowInView(id)
         if foldsThoughts, !folding.toggledThoughtIDs.contains(id), foldContext.isInUse(items[index]) || isScrolledBackTo {
-            folding.toggleThought(id)
+            folding.toggleThought(id, byReader: false)
         }
         if redraws { relayRestedThought(at: index) }
         return id

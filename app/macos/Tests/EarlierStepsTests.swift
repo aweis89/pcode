@@ -267,6 +267,10 @@ import Testing
         think("Something else entirely.")
         #expect(doc.item(withID: id) != nil)
         #expect((doc.mountedRow(forItemID: id) as? ThinkingCardView)?.look == .open)
+        doc.textSelection.select(nil)
+        think(String(repeating: ThoughtFoldTests.long, count: 5))
+        doc.scrollToBottomAndPin()
+        #expect(doc.folding.canFoldHeldSection(in: doc.foldContext))
     }
 
     /// Steps settle before the answer lands, so nothing under them pulls it up.

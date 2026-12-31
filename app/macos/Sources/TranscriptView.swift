@@ -1733,7 +1733,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         // If a parent settled before its last running nested child, animate the shift when
         // that child settles and collapses the nested group's 1-line preview.
         let nestedSettledLive = reveal && isNested && wasActiveBefore && !isActiveAfter
-        if let endingStep, endingStep.thoughtID != item.id {
+        if let endingStep, endingStep != item.id {
             startStep(item.id, foldingAway: endingStep, revealIDs: revealIDs)
             return itemIndexByID[item.id] ?? max(0, items.count - 1)
         }
@@ -1747,23 +1747,13 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
-    /// Project with a new step at the end, tucking the one before it into the row of earlier
-    /// steps in the same motion.
-    private func startStep(
-        _ id: String, foldingAway step: (thoughtID: String, rowIDs: [String], groupID: String), revealIDs: Set<String>
-    ) {
-        let folding = captureCollapseSnapshot(forGroupID: step.groupID, childIDs: step.rowIDs).map {
-            FoldSnapshot(
-                targetGroupID: $0.targetGroupID, rawItemID: step.thoughtID, contentLayer: $0.contentLayer,
-                originTopY: $0.originTopY, originBottomY: $0.originBottomY)
-        }
-        let tall = itemIndexByID[step.thoughtID].map {
-            layoutEngine.entries[$0].yOffset < pcodeClipViewportRect.minY
-        } ?? false
-        if following.followsBottom && tall {
-            settlingAtTrueBottom { syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: folding) }
+    /// Glide the heading, not a snapshot of the outgoing text over the incoming thought.
+    private func startStep(_ id: String, foldingAway previous: String, revealIDs: Set<String>) {
+        if following.followsBottom, let index = itemIndexByID[previous],
+           layoutEngine.entries[index].yOffset < pcodeClipViewportRect.minY {
+            settlingAtTrueBottom { syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: nil) }
         } else {
-            syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: folding, animateShift: true,
+            syncProjectedItems(revealNewIDs: revealIDs, foldSnapshot: nil, animateShift: true,
                                leavingRoomUnder: following.followsBottom ? id : nil)
         }
     }
@@ -3087,7 +3077,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func settleRowsAbove(messageID: String) {
         textArrived()
         // A reader may have put the last thought away already.
-        let closing = foldSettings.foldsStepsNow ? EarlierSteps.current(in: items)?.thoughtID : nil
+        let closing = foldSettings.foldsStepsNow ? EarlierSteps.current(in: items) : nil
         folding.closingThoughtID = closing
         restAwakeThought()
         flushDeferredSettles()

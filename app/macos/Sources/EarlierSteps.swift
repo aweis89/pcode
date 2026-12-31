@@ -24,23 +24,13 @@ enum EarlierSteps {
         item.depth == 0 && item.kind == .thinking && item.isWordlessTitle != true
     }
 
-    /// The step at the end of `rows` as shown, and the row it joins when the next one starts.
-    static func current(in rows: [TranscriptItem]) -> (thoughtID: String, rowIDs: [String], groupID: String)? {
-        var start: Int?
-        var first: Int?
-        var index = rows.count - 1
-        while index >= 0, belongsToRun(rows[index]) || LiveHeading.isOwnRow(rows[index]) {
-            if isRow(rows[index]) { break }
-            if startsStep(rows[index]) {
-                start = start ?? index
-                first = index
-            }
-            index -= 1
+    /// The last visible thought with only calls beneath it.
+    static func current(in rows: [TranscriptItem]) -> String? {
+        for row in rows.reversed() {
+            if startsStep(row) { return row.id }
+            if isRow(row) || !(belongsToRun(row) || LiveHeading.isOwnRow(row)) { break }
         }
-        guard let start, let first else { return nil }
-        let rowIDs = rows[start...].filter { !LiveHeading.isOwnRow($0) && !ToolGrouper.Projection.isLive($0) }.map(\.id)
-        let groupID = index >= 0 && isRow(rows[index]) ? rows[index].id : id(forFirstThoughtID: rows[first].id)
-        return (rows[start].id, rowIDs, groupID)
+        return nil
     }
 }
 
@@ -111,7 +101,7 @@ extension ToolGrouper.Projection {
                 }
                 guard count > 0 else { continue }
                 rows += items[copied..<first]
-                let title = closed && kept.isEmpty && !isExpanded
+                let title = closed && count == thoughts.count
                     ? (count == 1 ? "1 step" : "\(count) steps") : EarlierSteps.title(count: count)
                 rows.append(TranscriptItem(
                     id: id,
