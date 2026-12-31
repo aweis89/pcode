@@ -458,6 +458,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
     /// The turns, where unread rows start and the jumps still waiting to be made.
     let places = TranscriptPlaces()
+    var inlineQuestions = InlineQuestions()
     var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
     /// The guides joining expanded sub-agents and the live heading to the rows under them
     /// (`NestingGuides`). In the document from the first guide on.
@@ -1474,7 +1475,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     ) -> Int {
         // A revealed change may be held back against the rows on screen: make them current.
         if reveal { flushPendingProjection() }
-        if item.kind == .prompt { promptArrivals.takeOver(item.id) }
+        if item.kind == .prompt {
+            promptArrivals.takeOver(item.id)
+            refreshQuestionHistory(for: item)
+        }
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
@@ -4192,6 +4196,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
         guard !isPaneActive else { return }
         isPaneActive = true
+        inlineQuestions.refresh(returning: true)
         // The open paragraph isn't redrawn while away, and its text may have paused since.
         if liveTurn.message != nil { scheduleTextPause() }
 
@@ -4324,6 +4329,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Re-evaluate the control from the current distance and unread state. Cheap: the callback
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
+        inlineQuestions.refresh()
         let scrollView = enclosingScrollView
         let liveEndIsBelow = !isTurnLive ? nil : (scrollView.map { distanceFromBottom(in: $0) } ?? 0)
             >= Self.baseBottomPadding + ToolRowHeader.height
@@ -4717,14 +4723,16 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let rowView: any TranscriptRowHosting
             var isFreshMount = false
 
-            if let existing = mountedViews[item.id], existing.itemKind == item.kind {
+            let question = !item.inlineQuestions.isEmpty
+            if let existing = mountedViews[item.id], existing.itemKind == item.kind,
+               (existing is InlineQuestionRow) == question {
                 rowView = existing
             } else {
                 if let existing = mountedViews.removeValue(forKey: item.id) {
                     recycle(existing)
                 }
                 appliedStates.removeValue(forKey: item.id)
-                rowView = dequeueRowView(for: item.kind)
+                rowView = question ? InlineQuestionRow() : dequeueRowView(for: item.kind)
                 addSubview(rowView)
                 mountedViews[item.id] = rowView
                 isFreshMount = true
@@ -5023,6 +5031,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 continue
             }
 
+            // SwiftUI question forms measure on mount, not as generic tool cards.
+            if !item.inlineQuestions.isEmpty { continue }
             let view = measuringView(for: item.kind)
             let span = rowHorizontalSpan(for: item, column: column, availableWidth: availableWidth)
             let measured = applyRowView(
@@ -5232,6 +5242,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     ) -> CGFloat {
         let selection = textSelection.selection
         switch (rowView, item.payload) {
+        case (let view as InlineQuestionRow, .tool):
+            return view.configure(item, index: index, width: width, document: self)
         case (let view as PromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = textSelection.pasteboard
             var event = shownEventCard(item)
@@ -5785,7 +5797,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private func recycle(_ view: any TranscriptRowHosting) {
         view.resetForTranscriptReuse()
         view.removeFromSuperview()
-        guard reusePools[view.itemKind, default: []].count < Self.reusePoolLimitPerKind else { return }
+        guard !(view is InlineQuestionRow),
+              reusePools[view.itemKind, default: []].count < Self.reusePoolLimitPerKind else { return }
         reusePools[view.itemKind, default: []].append(view)
     }
 

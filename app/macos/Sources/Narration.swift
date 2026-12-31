@@ -111,7 +111,7 @@ enum Narration {
         for index in stride(from: count - 1, through: 0, by: -1) {
             toolAfter[index] = seenTool
             let item = rawItems[index]
-            if isTurnBoundary(item) {
+            if isTurnBoundary(item) || !item.inlineQuestions.isEmpty {
                 seenTool = false
             } else if isToolLike(item) {
                 seenTool = true

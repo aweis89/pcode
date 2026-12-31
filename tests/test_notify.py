@@ -89,6 +89,97 @@ def test_publish_writes_attention_and_event_and_clears(tmp_path, monkeypatch):
     assert notif.clear_attention(session_dir, sid) is False
 
 
+def test_partial_answers_are_bound_to_the_open_request(tmp_path):
+    from pcode.host import _Client
+    from pcode.mobile_sessions import _question_payload
+
+    directory = tmp_path / "session"
+    directory.mkdir()
+    event = notif.publish(
+        session_dir=tmp_path,
+        session_id=directory.name,
+        kind="question",
+        message="Store, Checks",
+        event_dir=tmp_path / "events",
+        questions=(notif.AskedQuestion("Which?", "Store"), notif.AskedQuestion("Run?", "Checks")),
+        tool_call_id="call-1",
+    )
+    session = SimpleNamespace(directory=directory, info=SimpleNamespace(id=directory.name))
+    sent = []
+
+    def submit(text, mode, *, source):
+        assert source == "question_reply"
+        if text == "fail":
+            raise RuntimeError("not accepted")
+        sent.append((text, mode))
+        notif.message_arrived(tmp_path, directory.name, source)
+
+    controller = SimpleNamespace(runtime=SimpleNamespace(session=session), submit=submit)
+    host = SimpleNamespace(
+        entry=SimpleNamespace(session_id=session.info.id),
+        controller=controller,
+        touch=lambda _: None,
+    )
+    client = _Client(host, 1)
+    checks = {"header": "Checks", "question": "Run?", "picked": [], "typed": "", "skipped": True}
+    store = {
+        "header": "Store",
+        "question": "Which?",
+        "picked": [],
+        "typed": "File",
+        "skipped": False,
+    }
+    with pytest.raises(RuntimeError, match="not accepted"):
+        client.submit("fail", "steering", event.id, 0, {"1": checks})
+    assert notif.load_attention(tmp_path, directory.name) == event
+    client.submit("first", "steering", event.id, 0, {"1": checks})
+    notif.message_arrived(tmp_path, directory.name, "job")
+    saved = notif.load_attention(tmp_path, directory.name)
+    assert saved.id == event.id and saved.tool_call_id == "call-1"
+    assert saved.sent_answers == {"1": checks}
+    mobile = _question_payload(saved, directory.name)
+    assert mobile["id"] != event.id and mobile["partial"] and not mobile["context"]
+    assert [q["header"] for q in mobile["questions"]] == ["Store"]
+    for identity, count in [(event.id, 0), (event.id, 1), ("other", 1)]:
+        with pytest.raises(ValueError, match="changed"):
+            client.submit("duplicate", "queue", identity, count, {"1": checks})
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("stale phone reply", "steering", event.id, 0)
+    client.submit("last", "queue", event.id, 1, {"0": store})
+    assert sent == [("first", "steering"), ("last", "queue")]
+    assert notif.load_attention(tmp_path, directory.name) is None
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("phone duplicate", "steering", event.id, 0)
+
+    newer = notif.publish(
+        session_dir=tmp_path,
+        session_id=directory.name,
+        kind="question",
+        message="New decision",
+        event_dir=tmp_path / "events",
+        questions=event.questions,
+    )
+    notif.message_arrived(tmp_path, directory.name, "question_reply")
+    assert notif.load_attention(tmp_path, directory.name) == newer
+    client.submit("phone", "steering", newer.id, 0)
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("mac duplicate", "steering", newer.id, 0, {"0": store, "1": checks})
+
+    latest = notif.publish(
+        session_dir=tmp_path,
+        session_id=directory.name,
+        kind="question",
+        message="Last decision",
+        event_dir=tmp_path / "events",
+        questions=event.questions,
+    )
+    client.submit("partial", "steering", latest.id, 0, {"1": checks})
+    notif.message_arrived(tmp_path, directory.name)  # Plain text closes the rest.
+    assert not notif.has_open_question(tmp_path, directory.name)
+    with pytest.raises(ValueError, match="changed"):
+        client.submit("stale", "queue", latest.id, 1, {"0": store})
+
+
 def test_info_kind_emits_event_without_attention_flag(tmp_path, monkeypatch):
     session_dir = tmp_path / "sessions"
     sid = "sess-info"
@@ -285,7 +376,8 @@ def test_ask_user_records_one_question_for_every_surface(tmp_path, monkeypatch):
         ],
         context="The cache needs a home.",
     )
-    assert "end your turn" in result
+    assert "displayed inline" in result
+    assert "new user messages" in result
     assert flag.kind == "question"
     assert flag.message == "The cache needs a home."
     # The menu bar and macOS alerts read only these two.

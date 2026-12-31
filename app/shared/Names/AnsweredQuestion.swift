@@ -2,7 +2,8 @@ import Foundation
 
 /// One answered question inside a user message sent from `ask_user`, shared by Mac and iOS
 /// so both format and parse the same clean plain-text wire representation.
-struct AnsweredQuestion: Equatable, Hashable, Sendable {
+struct AnsweredQuestion: Equatable, Hashable, Sendable, Codable {
+    static let pendingPrefix = "\n\nStill pending: "
     static let skippedText = "No preference, use your judgment"
 
     let header: String
@@ -90,6 +91,13 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable {
         var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
         while text.last == "\n" { text.removeLast() }
         guard !text.isEmpty, text.contains("→ ") else { return nil }
+        // Typed continuation lines are indented. Only a separate, final line can
+        // be the progress note on a partial reply.
+        if let note = text.range(of: pendingPrefix, options: .backwards),
+           !text[note.upperBound...].contains("\n"),
+           let structured = parseStructured(String(text[..<note.lowerBound])) {
+            return structured
+        }
         if let structured = parseStructured(text) {
             return structured
         }
