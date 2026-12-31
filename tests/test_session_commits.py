@@ -1,5 +1,6 @@
 """Which commits in a shared checkout are the session's own."""
 
+import asyncio
 import json
 import os
 import subprocess
@@ -8,12 +9,17 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai import Agent
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from test_worktree import git
 from test_worktree import repo as repo
 
 from pcode import change_events, commit_ci, session_commits, session_prs
+from pcode.agent import create_coder
 from pcode.board_git import _Checks
 from pcode.jobs import Job, JobRegistry
+from pcode.live import AgentRuntime
+from pcode.sessions import SavedSession
 
 
 @pytest.fixture
@@ -230,3 +236,37 @@ def test_a_strange_command_is_read_quickly(session):
     session_commits._MAKES.search("git" + " -c" * 60 + " x")
     session_commits._subjects("git commit " + "-c " * 5000 + '"' + "\\\\" * 5000)
     assert time.monotonic() - start < 2
+
+
+def test_the_shell_tool_saves_what_a_turn_commits(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.delenv("GIT_REFLOG_ACTION", raising=False)
+    saved = SavedSession.create("test:local", repo)
+    message = tmp_path / "message"
+    message.write_text("a subject the command has not\n")
+    (repo / "a.txt").write_text("x")
+    # Quiet, so only the action it was given in the log shows whose commit it is.
+    calls = iter([f"git add -A && git commit -qF {message}"])
+
+    async def model(messages, info):
+        if command := next(calls, None):
+            arguments = json.dumps({"command": command})
+            yield {0: DeltaToolCall(name="shell", json_args=arguments, tool_call_id="c")}
+        else:
+            yield "Done"
+
+    async def turn():
+        agent = Agent(FunctionModel(stream_function=model), capabilities=[create_coder(repo)])
+        runtime = AgentRuntime(agent, saved)
+        try:
+            async for _ in runtime.stream("go"):
+                pass
+        finally:
+            runtime.close()
+
+    asyncio.run(turn())
+    deadline = time.monotonic() + 10
+    while not rows(saved.directory) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [row["commit"] for row in rows(saved.directory)] == [head(repo)]
+    saved.close()
