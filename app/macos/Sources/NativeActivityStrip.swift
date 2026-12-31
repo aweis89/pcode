@@ -180,7 +180,7 @@ struct NativeActivityStrip: View {
             if status.busy && session.state.isOnlyMCPWork {
                 Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
                     .pcodeIdealWidth(atMost: density.textCap)
-            } else if status.busy, viewingWorker || hidesAgentsPanel, let agentsStore {
+            } else if status.busy, hidesAgentsPanel, let agentsStore {
                 // Otherwise the panel on the editor, or its caret, says it.
                 ActivityStripDetailView(
                     busy: status.busy,
