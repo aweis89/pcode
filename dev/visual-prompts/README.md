@@ -8,9 +8,11 @@ make visual-prompts                                  # every prompt on the three
 make visual-prompts ARGS='--only cards --model claude:claude-opus-5-6'
 ```
 
-It uses your own logins and quota: 54 short sessions, about 9 minutes. Each runs in a fresh copy
+It uses your own logins and quota: 54 short sessions, about 8 minutes. Each runs in a fresh copy
 of a small sample project (`shop`, `mobile`, `sales`) or an empty one, without your settings,
-extensions or memories, so the result doesn't depend on who runs it or what they work on.
+skills, extensions or memories, so the result doesn't depend on who runs it or what they work on.
+Two things are still shared: `/tmp`, where a model may come across mockups from an earlier run,
+and the Antigravity app's own folder, `~/.gemini`.
 
 [prompts.json](prompts.json) has the prompts, from backend, infrastructure, data, web and mobile
 work, and the visuals that would be right for each. An empty `wanted` means the answer should
@@ -27,16 +29,20 @@ This can't say whether people find the visuals useful. Only they can, in
 
 ## December 30, 2026
 
-One run of each prompt, so a difference of one or two means nothing.
+One run of each prompt, so a difference of one or two means little.
 
-| Model | Right kind |
+| Model | Right |
 | --- | --- |
 | `claude-opus-5-6` | 18 of 18 |
 | `gpt-6.3-astra` | 18 of 18 |
-| `gemini-4-neon` | 17 of 18: drew a diagram for `queues`, which asks for a recommendation |
+| `gemini-4-neon` | 15 of 18 |
 
-No block was unreadable to the script. Drawn in the app, three things were wrong for every
-model, all the app's fault and since fixed:
+Neon drew a diagram for `queues` and a chart for `best-month`, which each need only a sentence or
+two, and never closed the block of its `retries` diagram, which leaves it as code. An earlier run
+the same day, less well separated from the user's own setup, gave 18, 18 and 17: `queues` again.
+
+The answers of that earlier run, drawn in the app, showed three faults in the app itself,
+since fixed:
 
 - A mark between two times (`mark: 10:50` on hourly data) had no line, only its name beside the
   heading.

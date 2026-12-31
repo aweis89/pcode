@@ -93,6 +93,9 @@ struct ChartCasesTests {
         #expect(place("2026-03-02 12:00", ["2026-03-01", "2026-03-02", "2026-03-03"]) == 1.5)
         #expect(place("2026-02-15", ["2026-01", "2026-02", "2026-03"]) == 1.5)
         #expect(place("15", ["10", "20"]) == 0.5)
+        // The same moment, written another way.
+        #expect(place("9:00", hours) == 0 && place("9:00", ["08:00", "09:00"]) == 1)
+        #expect(place("2026-01-01", ["2026-01", "2026-02"]) == 0)
         // Before the start is not a day later, except on a clock.
         #expect(place("2019-01", ["2020-01", "2022-01", "2026-01"]) == nil)
         #expect(place("-100", ["0", "1000", "2000"]) == nil)

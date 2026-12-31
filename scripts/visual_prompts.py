@@ -29,8 +29,10 @@ PROMPTS = ROOT / "dev" / "visual-prompts"
 MODELS = ["claude:claude-opus-5-6", "openai-codex:gpt-6.3-astra", "antigravity:gemini-4-neon"]
 SECONDS = 900
 
-_FENCE = re.compile(r"^```(\w+)[^\n]*\n(.*?)^```", re.M | re.S)
+# One that is never closed takes in the rest of the answer, as it does in the apps.
+_FENCE = re.compile(r"^```(\w+)[^\n]*\n(.*?)(?:^```|\Z)", re.M | re.S)
 _FILE = re.compile(r"!\[[^\]]*\]\(<?(?:/|~/|file:)[^)>]*\.(\w+)>?\)")
+_PAGE = re.compile(r"((?:/|~/)[^)>\s|]+\.html?)\b")
 _BLOCKS = {"chart", "compare", "svg", "mermaid"}
 _FILES = {"html": "page", "htm": "page", "mp4": "clip", "mov": "clip", "m4v": "clip", "pdf": "pdf"}
 
@@ -47,7 +49,7 @@ def visuals(answer: str) -> set[str]:
     prose = _FENCE.sub("", answer)
     for suffix in _FILE.findall(prose):
         found.add(_FILES.get(suffix.lower(), "image"))
-    for path in re.findall(r"(/[^)>\s|]+\.html?)\b", answer):
+    for path in _PAGE.findall(answer):
         if found & {"page", "pages"} and _has_settings(Path(path)):
             found.add("settings")
     return found
@@ -68,54 +70,90 @@ def unreadable(answer: str) -> list[str]:
 
 def _has_settings(page: Path) -> bool:
     try:
-        return "pcodeState" in page.read_text(errors="replace")
+        return "pcodeState" in page.expanduser().read_text(errors="replace")
     except OSError:
         return False
 
 
-def shown(session: Path) -> str:
+def shown(transcript: Path) -> str:
     """All the text a session showed. A model may show its visuals first, ask which one is
     wanted, and end with a line that has none."""
-    records = map(json.loads, (session / "transcript.jsonl").read_text().splitlines())
-    texts = [record.get("markdown") for record in records if record.get("kind") == "Message"]
+    records = map(json.loads, transcript.read_text().splitlines())
+    texts = [
+        record.get("markdown")
+        for record in records
+        if record.get("kind") == "Message" and not record.get("parent_call_id")
+    ]
     return "\n\n".join(filter(None, texts))
+
+
+def environment(place: Path) -> dict[str, str]:
+    """What a session runs with: the logins of whoever runs this, and nothing else of theirs."""
+    config = place / "config"
+    config.mkdir()
+    # The default looks in the home folder.
+    (config / "preferences.json").write_text(json.dumps({"skill_dirs": ""}))
+    # A profile that the new config doesn't have would take the logins away.
+    kept = {name: value for name, value in os.environ.items() if not name.startswith("PCODE_")}
+    return kept | {
+        "PCODE_CONFIG_DIR": str(config),
+        # Where it is, never a copy: a copy that renews the login would end the real one.
+        "PCODE_CODEX_CREDENTIALS_FILE": str(credentials_path()),
+        "PCODE_SESSION_DIR": str(place / "sessions"),
+        "PCODE_HOST_DIR": str(place / "hosts"),
+        # Memories, tasks, schedules and usage.
+        "XDG_STATE_HOME": str(place / "state"),
+    }
+
+
+def keep_pages(answer: str, place: Path) -> str:
+    """Copy the pages `answer` shows to `place`, and name the copies. Models write theirs where
+    another's may have the same name."""
+    kept: dict[str, str] = {}
+    for path in _PAGE.findall(answer):
+        page = Path(path).expanduser()
+        if path not in kept and page.is_file():
+            folder = place / "pages" / str(len(kept))
+            folder.mkdir(parents=True)
+            kept[path] = str(shutil.copy(page, folder / page.name))
+    return _PAGE.sub(lambda found: kept.get(found[0], found[0]), answer)
 
 
 def ask(model: str, prompt: dict, out: Path) -> dict:
     """The answer to one prompt, and how it did."""
-    place = out / model.partition(":")[2] / prompt["id"]
+    row = {"model": model, "id": prompt["id"], "wanted": prompt["wanted"]}
+    try:
+        return row | _ask(model, prompt, out / re.sub(r"[^\w.-]+", "-", model) / prompt["id"])
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return row | {"error": str(error)}
+
+
+def _ask(model: str, prompt: dict, place: Path) -> dict:
     work = place / "project"
     if "project" in prompt:
         shutil.copytree(PROMPTS / prompt["project"], work)
     else:
         work.mkdir(parents=True)
-    commit = ["-c", "user.name=Sample", "-c", "user.email=sample@example.com", "commit", "-q"]
-    for arguments in (["init", "-q"], ["add", "-A"], [*commit, "--allow-empty", "-m", "Start"]):
-        subprocess.run(["git", *arguments], cwd=work, check=True)
-    env = os.environ | {
-        "PCODE_CONFIG_DIR": str(place / "config"),
-        # Where it is, never a copy: a copy that renews the login would end the real one.
-        "PCODE_CODEX_CREDENTIALS_FILE": str(credentials_path()),
-        "PCODE_SESSION_DIR": str(place / "sessions"),
-        "PCODE_HOST_DIR": str(place / "hosts"),
-    }
+    # As nobody in particular: a signature or a hook of the user's could stop it.
+    git = ["git", "-c", "user.name=Sample", "-c", "user.email=sample@example.com"]
+    git += ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    for arguments in (["init"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "Start"]):
+        subprocess.run([*git, *arguments], cwd=work, check=True, capture_output=True)
     command = [str(ROOT / ".venv/bin/pcode"), "--model", model, "--no-worktree", "-p"]
-    row = {"model": model, "id": prompt["id"], "wanted": prompt["wanted"]}
-    try:
+    with (place / "log.txt").open("w") as log:
         done = subprocess.run(
             [*command, prompt["prompt"]],
-            cwd=work, env=env, capture_output=True, text=True, timeout=SECONDS,
+            cwd=work, env=environment(place), stdout=log, stderr=log, timeout=SECONDS,
         )  # fmt: skip
-    except subprocess.TimeoutExpired:
-        return row | {"error": f"no answer in {SECONDS} s"}
-    (place / "log.txt").write_text(done.stdout + done.stderr)
-    said = "\n\n".join(filter(None, map(shown, (place / "sessions").glob("*-*"))))
+    said = "\n\n".join(filter(None, map(shown, (place / "sessions").glob("*/transcript.jsonl"))))
     if done.returncode or not said:
-        return row | {"error": f"exit {done.returncode}, {len(said)} characters of answer"}
+        return {"error": f"exit {done.returncode}, {len(said)} characters of answer"}
+    said = keep_pages(said, place)
     (place / "answer.md").write_text(said)
     found = visuals(said)
+    broken = unreadable(said)
     is_right = bool(found & set(prompt["wanted"])) if prompt["wanted"] else not found
-    return row | {"found": sorted(found), "right": is_right, "broken": unreadable(said)}
+    return {"found": sorted(found), "right": is_right and not broken, "broken": broken}
 
 
 def main() -> None:
@@ -126,14 +164,22 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=6, help="how many to ask at once")
     options = parser.parse_args()
     prompts = json.loads((PROMPTS / "prompts.json").read_text())
+    if unknown := set(options.only or ()) - {prompt["id"] for prompt in prompts}:
+        parser.error(f"no prompt named {', '.join(sorted(unknown))}")
     if options.only:
         prompts = [prompt for prompt in prompts if prompt["id"] in options.only]
     # Outside the checkout and the home folder, whose AGENTS.md files a session would read.
-    out = options.out or Path(tempfile.mkdtemp(prefix="visual-prompts-", dir="/tmp"))
+    out = (options.out or Path(tempfile.mkdtemp(prefix="visual-prompts-", dir="/tmp"))).resolve()
+    if out.is_relative_to(Path.home()) or out.is_relative_to(ROOT):
+        parser.error("--out must be outside the home folder and the checkout, such as in /tmp")
     models = options.model or MODELS
     with ThreadPoolExecutor(options.jobs) as pool:
-        asked = [pool.submit(ask, model, prompt, out) for prompt in prompts for model in models]
-        rows = [answer.result() for answer in asked]
+        # One model after another on a prompt: together, they may write to the same file in /tmp.
+        asked = [
+            pool.submit(lambda prompt: [ask(model, prompt, out) for model in models], prompt)
+            for prompt in prompts
+        ]
+        rows = [row for answers in asked for row in answers.result()]
     (out / "results.json").write_text(json.dumps(rows, indent=2))
     for row in rows:
         mark = "error" if "error" in row else "right" if row["right"] else "wrong"

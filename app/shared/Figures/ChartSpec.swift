@@ -134,6 +134,8 @@ struct ChartSpec: Equatable, Sendable {
                 guard values.last.map({ $0 < value }) ?? true else { return nil }
                 values.append(value)
             }
+            // The first label, written another way: `9:00` for `09:00`.
+            if at == values.first { return 0 }
             for at in [at, at + lap] where values.count > 1 && at > values[0] {
                 guard let next = values.firstIndex(where: { $0 >= at }) else { return nil }
                 return Double(next - 1) + (at - values[next - 1]) / (values[next] - values[next - 1])
