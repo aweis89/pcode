@@ -2353,7 +2353,7 @@ struct TranscriptTests {
             output: "## Findings\n\n- **cache** is `stale`")
 
         let compact = ToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compact.string == "Auditing the cache\nSub-agent completed")
+        #expect(compact.string == "Auditing the cache  Sub-agent completed")
         #expect(!compact.string.contains("delegate_task"))
 
         let expanded = ToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
@@ -5307,6 +5307,7 @@ struct TranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.foldsFinishedWork = false
         doc.groupTools = true
+        doc.foldsThoughts = false
         doc.showThinking = true
         let reducer = TranscriptEventReducer(documentView: doc)
 

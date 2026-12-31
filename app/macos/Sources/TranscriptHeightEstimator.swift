@@ -9,6 +9,7 @@ struct TranscriptHeightEstimator {
     /// Event cards the reader flipped from their default expansion.
     let toggledEventIDs: Set<String>
     let siblingInfoByTurnID: [String: TurnSiblingInfo]
+    let thoughtLook: (TranscriptItem) -> ThinkingCardView.Look
 
     private static func utf8LineCount(of text: String, cap: Int = Int.max) -> Int {
         var lines = 1
@@ -73,7 +74,6 @@ struct TranscriptHeightEstimator {
 
     func height(for item: TranscriptItem) -> CGFloat {
         switch item.payload {
-        case .tool(let call, false) where call.isDelegate: return ToolCardView.agentRowHeight(typography)
         case .tool: return ToolRowHeader.height
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
@@ -160,12 +160,19 @@ struct TranscriptHeightEstimator {
                 let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: thinking.steps == nil ? 4 : 1)
                 return ThinkingCardView.captionTopPadding + CGFloat(lines) * typography.lineHeight(scale: scale)
             }
-            // Always shown in full, so long thoughts need an honest estimate.
+            if thoughtLook(item) == .folded {
+                let scale = ToolRowHeader.lineScale
+                let lines = Self.wrappedLineCount(
+                    of: thinking.text, charsPerLine: charsPerLine(scale: scale), cap: ThinkingCardView.maxFoldedLines)
+                return ThinkingCardView.foldedPadding * 2 + CGFloat(lines) * typography.lineHeight(scale: scale)
+            }
+            // Shown in full, long thoughts need an honest estimate.
             let lines = Self.wrappedLineCount(
                 of: thinking.text,
                 charsPerLine: charsPerLine(scale: ThinkingCardView.bodyScale),
                 cap: 400)
-            return ThinkingCardView.verticalPadding * 2
+            return (ThinkingCardView.wellMargin + ThinkingCardView.wellPadding) * 2
+                + typography.lineHeight(scale: ToolRowHeader.lineScale)
                 + CGFloat(lines) * typography.lineHeight(scale: ThinkingCardView.bodyScale)
         }
     }

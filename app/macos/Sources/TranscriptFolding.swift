@@ -22,6 +22,8 @@ final class TranscriptFolding {
     private var collapsedGroupIDs: Set<String> = []
     /// `.narration` row IDs the user expanded back into the message's own rows.
     private var expandedNoteIDs: Set<String> = []
+    /// Thoughts the reader folded or unfolded, against `TranscriptPreferences.foldThoughts`.
+    private(set) var toggledThoughtIDs: Set<String> = []
     /// Event cards the reader switched from how they start.
     private(set) var toggledEventIDs: Set<String> = []
     /// Quote indices the reader expanded in each prompt row.
@@ -52,6 +54,7 @@ final class TranscriptFolding {
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         toggledEventIDs.removeAll()
+        toggledThoughtIDs.removeAll()
         expandedPromptQuotes.removeAll()
         absorbPulses.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
@@ -82,6 +85,13 @@ final class TranscriptFolding {
     func openNote(_ id: String) { expandedNoteIDs.insert(id) }
 
     func closeNote(_ id: String) { expandedNoteIDs.remove(id) }
+
+    func toggleThought(_ id: String) {
+        if !toggledThoughtIDs.insert(id).inserted { toggledThoughtIDs.remove(id) }
+    }
+
+    /// The setting changed: every thought follows it again.
+    func forgetToggledThoughts() { toggledThoughtIDs.removeAll() }
 
     func isEventToggled(_ id: String) -> Bool { toggledEventIDs.contains(id) }
 
@@ -664,7 +674,18 @@ final class TranscriptFolding {
         var opened = false
         for projectedItem in projection.items {
             guard let payload = newClosedGroup(projectedItem, in: context) else { continue }
-            if payload.isWorkGroup {
+            if payload.isAgentReceipt {
+                // A second sub-agent joined one the reader has open.
+                let isOver = payload.entries.contains { entry in
+                    guard let index = context.indexByID[entry.id], items.indices.contains(index),
+                          case .tool(_, true) = items[index].payload else { return false }
+                    return true
+                }
+                if isOver {
+                    expandedGroupIDs.insert(projectedItem.id)
+                    opened = true
+                }
+            } else if payload.isWorkGroup {
                 if hasOpenChild(payload, in: context) {
                     expandedGroupIDs.insert(projectedItem.id)
                     opened = true

@@ -10,8 +10,6 @@ final class NarrationRowView: NSView, TranscriptRowHosting {
     static let headerScale: CGFloat = 0.8
     static let maxCollapsedLines = 2
     static let verticalPadding: CGFloat = 2
-    /// Width of the fade standing in for an ellipsis at the end of the last visible line.
-    private static let fadeWidth: CGFloat = 56
 
     let itemKind: TranscriptItem.Kind = .narration
     let textView = TextKit2BlockView()
@@ -175,7 +173,7 @@ final class NarrationRowView: NSView, TranscriptRowHosting {
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: textX, y: top, width: textWidth, height: ceil(visibleHeight))
             totalHeight = ceil(visibleHeight) + top * 2
-            applyFadeMask(lastLine: hasMoreLines ? lines.last : nil)
+            if hasMoreLines, let last = lines.last { textView.fadeEnd(ofLine: last) } else { textView.layer?.mask = nil }
             let firstLine = lines.first ?? CGRect(x: 0, y: 0, width: textWidth, height: visibleHeight)
             // On the letters, as tool rows hang theirs, not on the line's taller box.
             firstLineMidY = header.textMidY(of: textView) ?? top + firstLine.midY
@@ -204,39 +202,6 @@ final class NarrationRowView: NSView, TranscriptRowHosting {
         tapButton.setAccessibilityLabel(payload.isExpanded ? "Collapse this note" : "Show the whole note")
         applyColors(animated: false)
         return totalHeight
-    }
-
-    /// Fade the trailing end of the last visible line, standing in for an ellipsis.
-    private func applyFadeMask(lastLine: CGRect?) {
-        guard let lastLine, let textLayer = textView.layer else {
-            textView.layer?.mask = nil
-            return
-        }
-        let bounds = textView.bounds
-        let fadeEnd = min(bounds.width, lastLine.maxX)
-        let fadeW = min(Self.fadeWidth, max(0, lastLine.width * 0.5))
-        let fadeStart = max(0, fadeEnd - fadeW)
-        let mask = CALayer()
-        mask.frame = bounds
-        let solidAbove = CALayer()
-        solidAbove.backgroundColor = NSColor.black.cgColor
-        solidAbove.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, lastLine.minY))
-        let solidLine = CALayer()
-        solidLine.backgroundColor = NSColor.black.cgColor
-        solidLine.frame = CGRect(x: 0, y: lastLine.minY, width: fadeStart, height: bounds.height - lastLine.minY)
-        let fade = CAGradientLayer()
-        fade.colors = [NSColor.black.cgColor, NSColor.black.withAlphaComponent(0).cgColor]
-        fade.startPoint = CGPoint(x: 0, y: 0.5)
-        fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.frame = CGRect(x: fadeStart, y: lastLine.minY, width: fadeEnd - fadeStart, height: bounds.height - lastLine.minY)
-        mask.addSublayer(solidAbove)
-        mask.addSublayer(solidLine)
-        mask.addSublayer(fade)
-        mask.isGeometryFlipped = textLayer.isGeometryFlipped
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        textLayer.mask = mask
-        CATransaction.commit()
     }
 
     private func applyColors(animated: Bool) {

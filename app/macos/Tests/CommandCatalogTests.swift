@@ -129,7 +129,7 @@ struct CommandCatalogTests {
             .init(text: "now", replaceLength: 1, display: "now", meta: "Compact right away"),
             .init(text: "never", replaceLength: 1, display: "never", meta: ""),
         ])
-        #expect(texts(catalog.completions(before: "/show-thinking ")) == ["on", "off"])
+        #expect(texts(catalog.completions(before: "/show-thinking ")) == ["on", "auto", "off"])
         #expect(catalog.completions(before: "/show-thinking o ").isEmpty)
     }
 

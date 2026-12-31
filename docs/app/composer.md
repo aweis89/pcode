@@ -87,7 +87,7 @@ Above the editor, the context meter tracks input tokens against the model's work
 
 ## Session Agents override
 
-While [sub-agents](../subagents.md) run, click the agent count (`2 agents`) to open the [Sub-agent Overview](agents.md#sub-agent-overview). Click a worker icon or use the adjacent menu to switch the transcript and editor to that worker. On narrow panes, use the menu for both actions. The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
+While [sub-agents](../subagents.md) run, they are [listed at the end of the transcript](transcript.md). Click one to switch the transcript and editor to it, or **All agents** to open the [Sub-agent Overview](agents.md#sub-agent-overview). The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
 
 To change delegation for just this session without touching your global defaults, use `/agents`:
 
@@ -178,6 +178,6 @@ Want the screenshot in a new conversation instead? Press `⌘N` while the hint i
 
 Each image shows as a thumbnail above the editor and as a small icon where you put it in the text. With several, the icons and thumbnails are numbered, so you can tell which is which in "make 1 look like 2". Click a thumbnail to enlarge it, or its **×** to take it out. The sent message shows the pictures below its text, and names one in the text only when it is part of a sentence.
 
-Above the composer, the status strip surfaces live state without shifting the transcript: the turn's time in the **Stop** button, a clickable badge when a sub-agent needs your answer, a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), and the **`Plan n/m`** progress checklist (`⇧⌘K`). [MCP servers](../mcp.md) and the **Thinking** switch are in the title bar's **ⓘ** card (`⌃⌘I`); in Peek they stay above the composer. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
+Above the composer, the status strip surfaces live state without shifting the transcript: the turn's time in the **Stop** button, a clickable **Jobs** pill that jumps straight to running or failed background jobs in [Activity](activity.md), and the **`Plan n/m`** progress checklist (`⇧⌘K`). [MCP servers](../mcp.md) and the **Thinking** switch are in the title bar's **ⓘ** card (`⌃⌘I`); in Peek they stay above the composer. Repository trust prompts and turn-recovery actions (such as **Sign in & Continue** on expired logins) appear inline right above the strip; pending approvals appear here in Activity and under **Needs you** in Results.
 
 For all composer keys (`Shift+Return` newlines, completion navigation, `Ctrl` shortcuts), see [keyboard shortcuts](shortcuts.md). To enable Vi editing and leader bindings in the native composer, see [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).

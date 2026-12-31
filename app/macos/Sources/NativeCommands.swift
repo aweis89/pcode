@@ -71,8 +71,8 @@ enum NativeCommands {
         case copy
         /// `/config list|diff|get|set|unset ...`: `pcode config` run for its output.
         case config([String])
-        /// `/show-thinking [on|off]`, as the `show_thinking` mode to set: nil toggles.
-        case thinking(String?)
+        /// `/show-thinking [on|auto|off]`: nil toggles between hidden and shown.
+        case thinking(ThinkingDisplay?)
         /// `/group-tools [on|off]`: nil toggles.
         case groupTools(Bool?)
         /// `/prompt-style [band|left-wash|right-pill|bar]`: nil cycles.
@@ -209,14 +209,12 @@ enum NativeCommands {
         case "/show-commands":
             return .unsupported("Pcode.app keeps shell output in the Activity tab of the Session Inspector.")
         case "/show-thinking":
-            // The app shows thinking in the transcript or not at all, so `on` is the
-            // terminal's `scrollback` (still accepted, as it's what preferences hold).
-            switch argument {
-            case "": return .thinking(nil)
-            case "on", "scrollback": return .thinking("scrollback")
-            case "off": return .thinking("off")
-            default: return .usage("Usage: /show-thinking [on|off]")
+            // `scrollback` is what preferences hold for thinking that shows.
+            if argument.isEmpty { return .thinking(nil) }
+            if let display = ThinkingDisplay(rawValue: argument == "scrollback" ? "on" : argument) {
+                return .thinking(display)
             }
+            return .usage("Usage: /show-thinking [on|auto|off]")
         case "/group-tools":
             switch argument {
             case "": return .groupTools(nil)
@@ -315,21 +313,25 @@ enum NativeCommands {
             showCopy(context: context)
         case .config(let arguments):
             runConfig(arguments, context: context)
-        case .thinking(let mode):
+        case .thinking(let wanted):
             let current: String
             if let shown = context.showThinking() {
                 current = shown ? "scrollback" : "off"
             } else {
                 current = context.state().thinkingMode
             }
-            let next = mode ?? nextThinkingMode(after: current)
+            let next = wanted.map { $0 == .hidden ? "off" : "scrollback" } ?? nextThinkingMode(after: current)
+            // Whether thoughts fold is the app's own; the host only knows shown or not.
+            let preferences = TranscriptPreferences.shared
+            if let wanted, wanted != .hidden { preferences.foldThoughts = wanted == .autoCollapsed }
             // Tell the host so it asks the provider for what the mode needs and syncs any
             // attached terminals, and update this pane's transcript directly so detached/stopped
             // sessions and live panes re-render without waiting on a round-trip.
             context.notify("set_thinking", [next])
             context.savePreference("show_thinking", next)
             context.perform(.setThinking(ThinkingVisibility.isShown(mode: next)))
-            context.toast("Thinking: \(next == "off" ? "off" : "on").")
+            let display = ThinkingDisplay(shown: ThinkingVisibility.isShown(mode: next), folds: preferences.foldThoughts)
+            context.toast("Thinking: \(display.rawValue).")
         case .groupTools(let wanted):
             let preferences = TranscriptPreferences.shared
             preferences.groupTools = wanted ?? !preferences.groupTools
@@ -369,7 +371,7 @@ enum NativeCommands {
     static func chooseModel(
         values: [String], providers: [String], current: String?,
         teams: [ModelTeamInfo] = [], auto: AutoPickInfo? = nil, context: Context,
-        completion: @escaping (String?) -> Void
+        frequent: [String]? = nil, completion: @escaping (String?) -> Void
     ) -> TerminalPicker {
         let picker = TerminalPicker(preferModelsFrom: current)
         var answered = false
@@ -380,7 +382,9 @@ enum NativeCommands {
         }
         // A pick calls `onPick` then `onClosed`; a cancel only `onClosed`.
         picker.onClosed = { finish(nil) }
-        picker.showLocal(modelList(values, providers: providers, current: current, teams: teams, auto: auto)) { id, _ in finish(id) }
+        picker.showLocal(modelList(
+            values, providers: providers, current: current, teams: teams, auto: auto, frequent: frequent
+        )) { id, _ in finish(id) }
         // A list the picker couldn't read would leave nothing to cancel: answer now.
         guard picker.payload != nil else {
             finish(nil)

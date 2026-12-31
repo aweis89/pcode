@@ -471,6 +471,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     private var demoteNotesCancellable: AnyCancellable?
     private var foldFinishedWorkCancellable: AnyCancellable?
     private var foldSectionsCancellable: AnyCancellable?
+    private var foldThoughtsCancellable: AnyCancellable?
 
     /// Find searches the rows on display, so finished work unfolds while its bar is up.
     /// `nonisolated` only to match how callers outside the main actor's types read the
@@ -591,6 +592,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
             transcriptDocumentView.liveHeadingView?.isHidden = !isContentVisible
             notifyLatestChanged()
             liveHeadingMoved()
+            agentsTail.place()
         }
     }
     /// What pauses this transcript's bottom-following: focus, or only being covered.
@@ -670,6 +672,15 @@ final class TranscriptScrollView: VirtualizedScrollView {
     }
 
     private weak var turnPane: SessionPane?
+    /// The running sub-agents at the transcript's end. Their header brings its own Latest.
+    private(set) lazy var agentsTail: AgentsTailController = {
+        let controller = AgentsTailController(scrollView: self)
+        controller.onStuckChange = { [weak self] in
+            // This can run inside a SwiftUI update.
+            DispatchQueue.main.async { self?.applyJumpToBottomVisibility() }
+        }
+        return controller
+    }()
     private var turnSubscription: AnyCancellable?
 
     /// A parked transcript can be remounted in another presentation of the same pane.
@@ -678,6 +689,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         // Another pane's turn is another session's: its heading must not stay.
         if turnPane !== pane { transcriptDocumentView.setTurnLive(false) { _ in NSView() } }
         turnPane = pane
+        agentsTail.follow(pane)
         jumpControlInRow = (pane?.jumpControlRows ?? 0) > 0
         turnSubscription = pane?.composer.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -723,7 +735,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         }
     }
 
-    var showsLatest: Bool { isContentVisible && jumpToBottomWanted && jumpControlInRow }
+    var showsLatest: Bool { isContentVisible && jumpToBottomWanted && jumpControlInRow && !agentsTail.isStuck }
 
     private func notifyLatestChanged() {
         guard let pane = turnPane, pane.transcriptScrollView === self else { return }
@@ -733,6 +745,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
     private func applyJumpToBottomVisibility() {
         notifyLatestChanged()
         jumpToBottomButton.isHidden = !jumpToBottomWanted || jumpControlInRow || isJumpToBottomSuppressed
+            || agentsTail.isStuck
     }
 
     /// What the plan drawer covers at the top. A transcript that fills the pane stays put, and
@@ -870,6 +883,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         transcriptDocumentView.onReturnToPreviousVisibilityChanged = { [weak self] visible in
             self?.returnToPreviousButton.isHidden = !visible
         }
+        transcriptDocumentView.onAgentsTailPlaced = { [weak self] in self?.agentsTail.place() }
         transcriptDocumentView.liveHeading.onPlaced = { [weak self] in self?.liveHeadingMoved() }
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
@@ -905,6 +919,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         ) { [weak self] _ in
             self?.transcriptDocumentView.handleBoundsDidChange()
             self?.liveHeadingMoved()
+            self?.agentsTail.place()
         })
 
         subscribeTypography(typography)
@@ -940,6 +955,10 @@ final class TranscriptScrollView: VirtualizedScrollView {
                     self?.transcriptDocumentView.foldsSections = fold
                 }
         }
+        foldThoughtsCancellable = TranscriptPreferences.shared.$foldThoughts
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.transcriptDocumentView.foldsThoughts = $0 }
         promptStyleCancellable = TranscriptPreferences.shared.$promptStyle
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -1127,6 +1146,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
+        agentsTail.sync()
     }
 
     @objc private func returnToPreviousPressed() {
@@ -1301,6 +1321,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         jumpToBottomButton.frame = CGRect(x: x, y: jumpY, width: side, height: side)
         // The viewport can shrink or grow over the heading without scrolling.
         liveHeadingMoved()
+        agentsTail.place()
     }
 }
 

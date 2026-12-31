@@ -103,25 +103,6 @@ extension ComposerTests {
         #expect(SessionAgents.pillWorker(policy: fixed, lead: Self.fable, team: team, spillRoute: nil) == nil)
     }
 
-    @Test func agentsPillIsHiddenWhenIdleAndCountsActiveWorkers() {
-        #expect(SessionAgentsPillDisplay.make(activeCount: 0) == nil)
-        #expect(SessionAgentsPillDisplay.make(activeCount: -1, waitingCount: 2) == nil)
-
-        let one = SessionAgentsPillDisplay.make(activeCount: 1)
-        #expect(one?.label == "1 agent")
-        #expect(one?.tone == .active)
-        #expect(one?.tooltip.contains("Sub-agent Overview") == true)
-
-        let waiting = SessionAgentsPillDisplay.make(activeCount: 2, waitingCount: 5)
-        #expect(waiting?.label == "2 agents")
-        #expect(waiting?.tone == .waiting)
-        #expect(waiting?.waitingCount == 2)
-        #expect(waiting?.icon == "questionmark.circle.fill")
-
-        let passive = SessionAgentsPillDisplay.make(activeCount: 3, interactive: false)
-        #expect(passive?.tooltip.contains("click") == false)
-    }
-
     @MainActor private func openCard(on model: String, team: ModelTeamInfo? = nil)
         -> (TerminalPicker, ComposerSession, () -> [String?])
     {
@@ -134,7 +115,7 @@ extension ComposerTests {
         let picker = NativeCommands.chooseModel(
             values: ["team:duo", Self.fable, Self.neon, Self.opus], providers: ["claude", "antigravity", "team"],
             current: model,
-            context: NativeCommandsTests.context(NativeCommandsTests.Recorder())) { box.answers.append($0) }
+            context: NativeCommandsTests.context(NativeCommandsTests.Recorder()), frequent: []) { box.answers.append($0) }
         return (picker, session, { box.answers })
     }
 

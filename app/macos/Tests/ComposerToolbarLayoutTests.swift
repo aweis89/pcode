@@ -35,7 +35,6 @@ struct ComposerToolbarLayoutTests {
         Layout.Content(
             model: model,
             effort: "default",
-            activeAgentCount: conductor ? 0 : 2,
             badge: badge,
             context: "21.1k/1m",
             access: conductor ? nil : "Full access",
@@ -66,15 +65,8 @@ struct ComposerToolbarLayoutTests {
         }
     }
 
-    @Test func reservesTheActualWorkerAndAgentCount() {
-        var content = Self.content(model: Self.workerPair)
-        let wide = Layout.preset(.wide)
-        let paired = Layout.requiredWidth(content, layout: wide, scale: 1)
-        #expect(content.model?.isTeam == false && content.model?.worker != nil)
-        content.activeAgentCount = 12
-        #expect(Layout.requiredWidth(content, layout: wide, scale: 1) > paired)
-        content.activeAgentCount = 0
-        #expect(Layout.requiredWidth(content, layout: wide, scale: 1) < paired - 60)
+    @Test func theTightestTierDropsTheWorker() {
+        #expect(Self.content(model: Self.workerPair).model?.worker != nil)
         #expect(Layout.preset(.minimal).modelDisplay(Self.workerPair).worker == nil)
     }
 
@@ -99,13 +91,9 @@ struct ComposerToolbarLayoutTests {
         let tiers = [340, 400, 500, 550].map { pane in
             Layout.make(width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: Self.single)).tier
         }
-        // With two workers the status pill takes the last of the room at 340pt.
-        #expect(tiers == [.minimal, .narrow, .narrow, .compact])
+        #expect(tiers == [.narrow, .narrow, .compact, .wide])
         // The provider's logo goes at `narrow`, so it never costs effort or access their place.
         #expect(Layout.preset(.compact).showsLogo && !Layout.preset(.narrow).showsLogo)
-        var idle = Self.content(model: Self.single)
-        idle.activeAgentCount = 0
-        #expect(Layout.make(width: Self.toolbarWidth(paneWidth: 340), content: idle).tier == .narrow)
         let wide = Layout.make(width: Self.toolbarWidth(paneWidth: 900), content: Self.content(model: Self.single))
         #expect(wide.tier == .wide)
         #expect(wide.showsProvider && wide.effort == .full && wide.access == .full)
@@ -147,7 +135,7 @@ struct ComposerToolbarLayoutTests {
         #expect(narrow.effort == .icon && narrow.access == .icon)
 
         let minimal = Layout.make(
-            width: Self.toolbarWidth(paneWidth: 340), content: Self.content(model: Self.longPaired), scale: Self.largeFont)
+            width: Self.toolbarWidth(paneWidth: 270), content: Self.content(model: Self.longPaired), scale: Self.largeFont)
         #expect(minimal.tier == .minimal)
         #expect(minimal.effort == .menu && minimal.access == .menu && minimal.clear == .menu)
         #expect(minimal.showsOverflow)

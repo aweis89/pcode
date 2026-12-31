@@ -586,14 +586,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
         self.onShowAll = onShowAll
         let agentCard = isExpanded ? nil : agentCard
         let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
-        let compactDelegate = call.isDelegate && !isExpanded
-        // Only the text changes; leave the clock and spinning glyph undisturbed.
-        if compactDelegate, !expansionChanged, let previous = currentCall, previous.id == call.id,
-           Self.isEffectivelyRunning(previous), Self.isEffectivelyRunning(call) {
-            if previous.nestedSummary?.activeTicker != call.nestedSummary?.activeTicker {
-                Motion.crossfadeSettle(textView)
-            }
-        } else if expansionChanged || currentCall?.id != call.id {
+        if expansionChanged || currentCall?.id != call.id {
             cancelSettle()
         }
         self.onToggle = onToggle
@@ -693,16 +686,12 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
-        // A sub-agent's second line runs on under its model and clock.
-        let isAgentRow = call.isDelegate && !isExpanded
         let textWidth: CGFloat = if isExpanded {
             max(1, width - textX - Self.expandedTrailingPad)
-        } else if isAgentRow {
-            header.maxTextWidth(rowWidth: width - picturesWidth, durationWidth: nil, controlsWidth: reserveControls)
         } else {
             maxTextWidth
         }
-        let renderedText = isCommand || isAgentRow
+        let renderedText = isCommand
             ? CommandCard.withTitleTrailingReserve(
                 attributedText,
                 reserve: textWidth - maxTextWidth,
@@ -719,7 +708,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
 
         // A command's own line closes it again; its window keeps that line in view.
         let showBottomCollapse = canExpand && isExpanded && !isCommand
-        let contentHeight = isAgentRow ? Self.agentRowHeight(typography) : isExpanded
+        let contentHeight = isExpanded
             ? max(header.height, textHeight + topPad + (isCommand
                 ? CommandCard.bottomPad + (showsAll ? Self.bottomCollapseBarHeight : 0)
                 : Self.expandedBottomPad))
@@ -757,9 +746,7 @@ final class ToolCardView: NSView, TranscriptRowHosting {
             metaWidth: metaWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: header.height,
-            blockWidth: isAgentRow ? textWidth : nil,
-            blockMaxY: isAgentRow ? contentHeight - 3 : nil)
+            headerHeight: header.height)
         hugRect = layout.hugRect
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's
@@ -1291,6 +1278,19 @@ final class ToolGroupCardView: NSView, TranscriptRowHosting {
     }
 
     static func statusLabel(for payload: ToolGroupPayload) -> String {
+        if payload.isAgentReceipt {
+            let states = payload.entries.compactMap { entry -> RowDisclosureGlyph.Status? in
+                guard case .tool(let call) = entry.content else { return nil }
+                return ToolCardView.glyphStatus(for: call)
+            }
+            func count(_ matching: RowDisclosureGlyph.Status...) -> Int {
+                states.reduce(0) { $0 + (matching.contains($1) ? 1 : 0) }
+            }
+            return ToolGrouper.sectionHeadingParts(
+                "\(count(.succeeded)) of \(states.count) sub-agents done",
+                [(count(.failed, .stopped), "did not finish"), (count(.waiting), "waiting for an answer")]
+            ).joined(separator: ", ")
+        }
         if let title = payload.sectionTitle {
             return title + (payload.failedCount > 0 ? " completed with failures" : " completed")
         }

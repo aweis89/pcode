@@ -90,7 +90,6 @@ final class LiveTranscriptController: ObservableObject {
     /// before the session host has attached.
     var onPlanPreloaded: (([PlanItem]) -> Void)?
     var onActiveAgentCount: ((Int) -> Void)?
-    var onWorkerActivity: (([WorkerActivity]) -> Void)?
     /// Live `thinking_mode` already known by an attached composer session (covers hosts
     /// started before `HostEntry.show_thinking` existed, without waiting for `welcome`).
     var liveThinkingMode: (() -> String?)?
@@ -350,7 +349,6 @@ final class LiveTranscriptController: ObservableObject {
 
         let newReducer = TranscriptEventReducer(documentView: documentView)
         newReducer.onActiveAgentCount = onActiveAgentCount
-        newReducer.onWorkerActivity = onWorkerActivity
         self.reducer = newReducer
 
         guard normalizedSession != nil || normalizedHost != nil else {
@@ -505,7 +503,6 @@ final class LiveTranscriptController: ObservableObject {
         bufferedInspectorLiveEvents.removeAll()
         reducer = nil
         onActiveAgentCount?(0)
-        onWorkerActivity?([])
         documentView?.onHasItemsChange = nil
         documentView = nil
         if hasItems { hasItems = false }
