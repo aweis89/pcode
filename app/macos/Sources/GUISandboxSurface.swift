@@ -285,7 +285,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
         }
         if session?.inputLimited == true {
             target = pid
-            if button == .left { _ = AXElement.press(at: point, pid: pid) }
+            if button == .left { _ = AXElement.control(at: point, pid: pid)?.pressOrFocus() }
             return
         }
         (pressed[button], target, lastPoint) = (pid, pid, point)

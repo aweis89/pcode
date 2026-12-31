@@ -208,9 +208,9 @@ struct SidebarReviewButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: hovered && badge.isWarning ? "xmark.circle.fill" : Self.symbol(for: badge.status))
+            Image(symbol: hovered && badge.isWarning ? "xmark.circle.fill" : badge.symbol)
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
-                .foregroundStyle(badge.status.tint)
+                .foregroundStyle(badge.showsUnmerged ? Color.pcodeAttention : badge.status.tint)
                 .frame(width: compact ? 13 : SidebarRowLayout.reviewButtonWidth, height: compact ? 14 : 16)
                 // A wider hit area than the glyph, without widening the row layout.
                 .padding(.horizontal, 4)
@@ -222,17 +222,6 @@ struct SidebarReviewButton: View {
         .onHover { hovered = $0 }
         .help("\(badge.help)\n\(badge.isWarning ? "Click to dismiss" : "Click to inspect change")")
         .accessibilityLabel(badge.help)
-    }
-
-    /// Without its label the badge is just a glyph, so it avoids the ones the
-    /// leading attention mark (triangle, raised hand) and the schedule clock use.
-    static func symbol(for status: WorkSnapshot.Status) -> String {
-        switch status {
-        case .blocked: return "exclamationmark.octagon.fill"
-        case .waiting: return "hourglass"
-        case .manual: return "person.crop.circle.badge.questionmark"
-        case .done, .review, .unverified: return status.symbol
-        }
     }
 }
 

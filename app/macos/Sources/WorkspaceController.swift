@@ -86,6 +86,10 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate {
         // The window keeps its own size; by default the controller shrinks it
         // to SwiftUI's ideal size, which for a split view is tiny.
         hosting.sizingOptions = [.minSize]
+        // `WorkspaceView` draws its own title bar. With the system's safe area, every plain
+        // `.background(color)` below it spreads up under the icons: clipping hides that, but it
+        // still takes their clicks (except in full screen, which has no such area).
+        hosting.safeAreaRegions = []
         window.contentViewController = hosting
         window.setContentSize(NSSize(width: 1200, height: 800))
         window.center()

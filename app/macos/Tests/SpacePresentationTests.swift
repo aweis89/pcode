@@ -258,6 +258,51 @@ struct SpacePresentationTests {
         #expect(workspace.selectedPane === panes[2])
     }
 
+    /// The session's background once spread up under the title bar, unseen, and took the clicks.
+    @Test @MainActor func titleBarIconsOverTheSessionTakeClicks() async throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = Workspace(ghostty: ghostty)
+        let root = Paths.normalize("/tmp/title-bar-\(UUID())")
+        let session = ComposerSession(
+            directory: root, resumeSessionID: nil, launchHostID: "c01c0009", existingHostID: "c01c0009")
+        let pane = SessionPane(composer: session, directory: root, projectPath: root, sessionID: "title-bar")
+        let autoHide = workspace.sidebar.autoHide
+        defer {
+            workspace.sidebar.autoHide = autoHide
+            session.stop()
+        }
+        workspace.presentedSpaceID = workspace.spaceStore.activeSpaceID
+        workspace.resources.panes = [pane]
+        workspace.selected = pane.id
+        // Without a sidebar the session reaches the window's left edge, under these icons.
+        workspace.sidebar.autoHide = true
+
+        let controller = WorkspaceController(workspace: workspace)
+        let window = try #require(controller.window)
+        window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        window.orderBack(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+
+        // The sidebar button comes after the traffic lights and any tabs.
+        let icon = NSPoint(
+            x: WindowTitleBar.windowInset(for: workspace)
+                + DestinationLayout.compactWidth(sidebarVisible: false, tabCount: workspace.tabs().count)
+                + WindowTitleBarMetrics.toggleWidth / 2,
+            y: content.bounds.height - workspace.titlebarHeight / 2)
+        // The first clicks may come before the window has laid out.
+        for _ in 0..<20 where workspace.sidebar.autoHide {
+            try await Task.sleep(for: .milliseconds(100))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: icon, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        #expect(!workspace.sidebar.autoHide)
+    }
+
     /// ⌘W takes the focused pane off the screen, and ends a session only when it is alone.
     @Test @MainActor func closingAndMaximizingPanesNeverEndsASession() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)

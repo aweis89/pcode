@@ -93,8 +93,21 @@ struct SidebarRowPropsTests {
         #expect(Badge(blocked, activity: .waiting) == nil)
         #expect(Badge(blocked, activity: .failed) == nil)
         #expect(Badge(blocked, activity: .idle)?.status == .blocked)
-        let local = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
+        let local = WorkSnapshot(sessionID: "s", status: .done, reason: "Merged into main", source: .local)
         #expect(Badge(local, activity: .failed) == nil)
+        #expect(Badge(local, activity: .idle)?.symbol == GitHubSymbol.merge)
+        let pushed = WorkSnapshot(sessionID: "s", status: .done, reason: "Pushed to origin", source: .local)
+        #expect(Badge(pushed, activity: .idle)?.symbol == "arrow.triangle.branch")
+        var pr = WorkSnapshot(sessionID: "s", status: .done, reason: "", source: .pullRequest, prState: "OPEN")
+        let open = try #require(Badge(pr, activity: .idle))
+        #expect(open.symbol == "arrow.triangle.branch")
+        #expect(open.showsUnmerged && !open.isWarning)
+        #expect(open.help == "Pull request · Open")
+        pr.prState = "MERGED"
+        let merged = try #require(Badge(pr, activity: .idle))
+        #expect(merged.symbol == GitHubSymbol.merge)
+        #expect(!merged.showsUnmerged)
+        #expect(merged.help == "Pull request · Merged")
         for source in [WorkSnapshot.Source.session, .local, .pullRequest] {
             for status in [WorkSnapshot.Status.done, .unverified] {
                 let quiet = WorkSnapshot(sessionID: "s", status: status, reason: "", source: source)

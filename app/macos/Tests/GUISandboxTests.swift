@@ -266,6 +266,15 @@ struct GUISandboxTreeTests {
         #expect(AXElement.action(named: "AXPress", in: actions) == nil)
     }
 
+    /// Messages adds a pressed conversation to the selection instead of opening it.
+    @Test @MainActor func aRowSelectedBesideAnotherIsNoticed() {
+        let rows = (1...3).map { AXElement(AXUIElementCreateApplication(pid_t(4_000_000 + $0)), pid: 1) }
+        #expect(GUIGuards.added(rows[0], to: rows[1], in: [rows[1], rows[0]]))
+        #expect(!GUIGuards.added(rows[0], to: rows[1], in: [rows[0]]))
+        #expect(!GUIGuards.added(rows[0], to: rows[1], in: [rows[1]]))
+        #expect(!GUIGuards.added(rows[0], to: rows[1], in: [rows[1], rows[2]]))
+    }
+
     @Test func textThatWentMissingIsNoticed() {
         #expect(GUIGuards.holds("Old text. Here’s what it looks like — nice…", typed: "here's what it looks like -- nice..."))
         #expect(!GUIGuards.holds("and looks like after", typed: "Here's what Surf & Sand looks like after"))
