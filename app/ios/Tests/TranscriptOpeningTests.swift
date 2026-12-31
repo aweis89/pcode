@@ -42,6 +42,7 @@ import UIKit
         defer { gateway.disconnect() }
         try await until { gateway.status == .connected }
 
+        gateway.show("s")
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: NavigationStack { TranscriptView(session: "s") }

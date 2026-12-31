@@ -224,6 +224,7 @@ struct SessionListView: View {
             if overlays { makeWay() } else if madeWay { visibility = .all }
             if !overlays { madeWay = false }
         }
+        .onChange(of: selection, initial: true) { gateway.show(selection) }
         .onChange(of: selection) { opened() }
         .onChange(of: openReadSession, initial: true) { _, id in
             guard let id else { return }
