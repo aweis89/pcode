@@ -17,6 +17,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexProvider
 
+from pcode.compaction import compaction_trigger
 from pcode.model_metadata import (
     CATALOG_TTL,
     CODEX_CATALOG_VERSION,
@@ -674,7 +675,8 @@ def test_codex_catalog_version_uses_cache_only_as_a_version_hint(
     assert ContextCatalog().window("openai-codex:example") is None
 
 
-def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
+@pytest.mark.parametrize("slug", ["gpt-6-astra", "gpt-6.3-astra", "gpt-astra-latest"])
+def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch, slug):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "models_cache.json").write_text(json.dumps({"client_version": "0.171.0"}))
 
@@ -688,7 +690,7 @@ def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
             if request.url.params.get("client_version") == "0.171.0":
                 models = [
                     {
-                        "slug": "gpt-6-astra",
+                        "slug": slug,
                         "context_window": 272_000,
                         "max_context_window": 872_000,
                     }
@@ -696,9 +698,14 @@ def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
             return httpx2.Response(200, json={"models": models})
 
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-            model = OpenAICodexModel("gpt-6-astra", provider=codex(client).provider)
+            model = OpenAICodexModel(slug, provider=codex(client).provider)
             service = ContextCatalog()
             await service.refresh_native(model)
+            window = service.window(model)
+            assert window == 872_000
+            assert compaction_trigger(window, 0, None) == 400_000
+            assert compaction_trigger(window, 0, 700_000) == 700_000
+            monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "272000")
             assert service.window(model) == 272_000
             monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "1050000")
             assert service.window(model) == 872_000
