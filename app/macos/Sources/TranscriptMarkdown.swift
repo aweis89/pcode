@@ -171,15 +171,27 @@ enum TranscriptMarkdown {
     /// Each top-level prose element (paragraph, heading, list, blockquote, thematic break)
     /// becomes its own `.prose` block so settled streaming blocks are laid out once at final
     /// geometry and never re-laid-out when later paragraphs arrive.
-    static func parseBlocks(_ markdown: String) -> [MarkdownBlock] {
+    static func parseBlocks(_ markdown: String, recoverDrawing: Bool = true) -> [MarkdownBlock] {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
 
-        let document = Document(parsing: markdown, options: [])
-        let lines = splitMarkdownLines(markdown)
+        let (document, lines) = displayDocument(markdown, recoverDrawing: recoverDrawing)
         let refDefs = extractLinkReferenceDefinitions(from: lines, document: document)
         return blocks(for: document.children, lines: lines, referenceDefinitions: refDefs)
+    }
+
+    /// Supply the missing closer only to the display and snippet parsers, never to whole-answer
+    /// copy or the streaming settler, which needs the original byte offsets.
+    private static func displayDocument(_ markdown: String, recoverDrawing: Bool) -> (Document, [Substring]) {
+        let document = Document(parsing: markdown, options: [])
+        var lines = splitMarkdownLines(markdown)
+        guard recoverDrawing, markdown.contains("```svg"), markdown.contains("</svg>"),
+              let code = Array(document.children).last as? CodeBlock, code.language == "svg",
+              NestedCodeSplitter.isUnclosedFence(code, lines: lines), let start = code.range?.lowerBound.line,
+              let end = Drawing.missingFence(in: lines, opening: start - 1) else { return (document, lines) }
+        lines.insert("```", at: end)
+        return (Document(parsing: lines.joined(separator: "\n"), options: []), lines)
     }
 
     /// Parse complete lines once. Keep the *whole* last AST child open, not just its last
@@ -706,8 +718,7 @@ enum TranscriptMarkdown {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ("", [])
         }
-        let lines = splitMarkdownLines(markdown)
-        let document = Document(parsing: markdown, options: [])
+        let (document, lines) = displayDocument(markdown, recoverDrawing: true)
         var walker = CopySnippetWalker(lines: lines)
         walker.visit(document)
         return (unwrapMarkdown(markdown), walker.snippets)

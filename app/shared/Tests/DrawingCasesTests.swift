@@ -23,14 +23,35 @@ struct DrawingCasesTests {
         var testDescription: String { name }
     }
 
-    private struct Fixture: Decodable { let blocks: [Block] }
+    struct Fence: Decodable, Sendable, CustomTestStringConvertible {
+        let name, source: String
+        let recover: Bool
+        var testDescription: String { name }
+    }
+
+    private struct Fixture: Decodable { let blocks: [Block], fences: [Fence] }
     private final class Anchor {}
 
-    static let blocks: [Block] = {
+    private static let fixture: Fixture = {
         guard let url = Bundle(for: Anchor.self).url(forResource: "drawing_cases", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode(Fixture.self, from: data))?.blocks ?? []
+              let data = try? Data(contentsOf: url) else { return Fixture(blocks: [], fences: []) }
+        return (try? JSONDecoder().decode(Fixture.self, from: data)) ?? Fixture(blocks: [], fences: [])
     }()
+
+    static let blocks = fixture.blocks
+    static let fences = fixture.fences
+
+    @Test(arguments: fences) func missingFence(_ test: Fence) {
+        let lines = test.source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        #expect((Drawing.missingFence(in: lines, opening: 0) != nil) == test.recover)
+        let settler = MarkdownSettler()
+        for character in test.source { _ = settler.append(String(character)) }
+        _ = settler.finish()
+        #expect(settler.lastParsedBlocks == TranscriptMarkdown.parseBlocks(test.source))
+        if test.recover {
+            #expect(settler.lastParsedBlocks.count >= 2)
+        }
+    }
 
     private static let colors = Dictionary(uniqueKeysWithValues: ThemedDrawing.colorNames.map { ($0, "#ff0000") })
 

@@ -327,6 +327,7 @@ enum MarkdownBlock: Equatable {
                 || trimmed.hasPrefix("```") && !trimmed.drop(while: { $0 == "`" }).contains("`") {
                 flush()
                 if isStreaming, index == lines.count { break }
+                let opening = index - 1
                 let fence = String(trimmed.prefix { $0 == trimmed.first })
                 var code: [String] = []
                 var isOpen = true
@@ -345,7 +346,13 @@ enum MarkdownBlock: Equatable {
                     code.append(String(next.dropFirst(extra)))
                 }
                 let language = trimmed.dropFirst(fence.count).split(separator: " ").first ?? ""
-                blocks.append(.code(String(language), code.joined(separator: "\n"), isOpen: isOpen))
+                if isOpen, !isStreaming, !isQuoted, language == "svg",
+                   let end = Drawing.missingFence(in: lines, opening: opening) {
+                    blocks.append(.code("svg", lines[(opening + 1)..<end].joined(separator: "\n")))
+                    index = end // Let the usual parser read the prose below the drawing.
+                } else {
+                    blocks.append(.code(String(language), code.joined(separator: "\n"), isOpen: isOpen))
+                }
             } else if trimmed.isEmpty {
                 flush()
                 // A real blank line outside a fence ends the block. Lists are the

@@ -74,7 +74,16 @@ def shown_files(markdown: str) -> list[str]:
     def end_block() -> None:
         found.extend(side.path for side in compare_block.parse("\n".join(compared or ())) or ())
 
-    for line in markdown.split("\n"):
+    lines = markdown.split("\n")
+    if "```svg" in markdown and "</svg>" in markdown:
+        from markdown_it import MarkdownIt
+
+        from pcode.svg_fence import missing_before
+
+        lines = re.split(r"\r\n?|\n", markdown)
+        if (end := missing_before(lines, MarkdownIt().parse(markdown))) is not None:
+            lines.insert(end, "```")
+    for line in lines:
         text = line.strip()
         in_quote = text.startswith(">")
         while text.startswith(">"):
