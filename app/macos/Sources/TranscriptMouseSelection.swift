@@ -14,9 +14,11 @@ extension TranscriptDocumentView {
         if wasDwelling {
             unpinFromBottom()
         }
-        let unit = TranscriptSelectionController.Unit(clickCount: event.clickCount)
+        let point = convert(event.locationInWindow, from: nil)
+        // Quick clicks on a heading each sort, rather than select its words.
+        let unit = tableHeading(at: point) == nil ? TranscriptSelectionController.Unit(clickCount: event.clickCount) : .character
         textSelection.press(
-            at: selectionPosition(at: convert(event.locationInWindow, from: nil), by: unit),
+            at: selectionPosition(at: point, by: unit),
             unit: unit,
             extending: event.modifierFlags.contains(.shift),
             text: plainTextForCopy(at:))
@@ -49,6 +51,9 @@ extension TranscriptDocumentView {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 textSelection.select(nil)
                 onReturnFocusToComposer?()
+                if let heading = tableHeading(at: point), event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]) {
+                    sortTable(by: heading)
+                }
                 if pressMayAsk, let question = answerQuestion(at: point) { askAfterClick(about: question) }
             }
         }

@@ -85,6 +85,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let appearanceGeneration: UInt64
         let canExpandWidth: Bool
         let isWidthExpanded: Bool
+        let tableSort: TableSort?
     }
 
     /// No `oldValue`, so element edits stay in place.
@@ -384,6 +385,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var draftedCodeIDs: Set<String> = []
     /// Top-level blocks the reader expanded inline past the prose column (`codeBlockGroupID ?? id`).
     var expandedRowWidths: Set<String> = []
+    /// How the reader sorted a table, by row (`TableSorting`).
+    var tableSorts: [String: TableSort] = [:]
+    /// The table with a heading under the pointer.
+    weak var headingHover: TableBlockView?
     /// Two-image comparisons auto-promoted from slider to side-by-side on inline expand.
     var autoSideBySideOnExpand: Set<String> = []
     private var naturalWidthCache: [String: (revision: UInt64, typography: TypographySnapshot, measure: NaturalMeasure)] = [:]
@@ -691,8 +696,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     override func mouseMoved(with event: NSEvent) {
-        var question: AnswerQuestion?
-        defer { hoverQuestion(question) }
+        var question: AnswerQuestion?, heading: TableHeading?
+        defer {
+            hoverQuestion(question)
+            hoverHeading(heading)
+        }
         // Resting on a scrollable peek keeps it (and its row's hover) open.
         if isPointerOverRowPeek(event.locationInWindow) {
             updateRowPeekHover(at: convert(event.locationInWindow, from: nil))
@@ -718,6 +726,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             NSCursor.pointingHand.set()
         } else if let found = answerQuestion(at: point) {
             question = found
+            NSCursor.pointingHand.set()
+        } else if let found = tableHeading(at: point) {
+            heading = found
             NSCursor.pointingHand.set()
         } else if let idx = layoutEngine.itemIndex(atY: point.y),
                   items.indices.contains(idx),
@@ -760,6 +771,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     func clearRowHover() {
         hoverQuestion(nil)
+        hoverHeading(nil)
         setHoveredItemID(nil)
     }
 
@@ -879,6 +891,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 }
             }
         case .table(let table):
+            actions += tableSortActions(for: table, row: item.id).map(action)
             if let chart = ChartSpec(table: table) {
                 actions.append(action(TableBlockView.chartActionTitle) { [weak self] in
                     guard let self else { return }
@@ -1044,6 +1057,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             imagePreviews.clearChosen(row: id)
         }
         expandedRowWidths.removeAll(keepingCapacity: false)
+        tableSorts.removeAll(keepingCapacity: false)
         autoSideBySideOnExpand.removeAll(keepingCapacity: false)
         following.rowsReplaced(passing: pinToBottom ? latestAnswerID : nil)
         reportGlide()
@@ -4710,7 +4724,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 width: effectiveWidth,
                 appearanceGeneration: appearanceGeneration,
                 canExpandWidth: rowCanExpandWidth,
-                isWidthExpanded: rowIsWidthExpanded)
+                isWidthExpanded: rowIsWidthExpanded,
+                tableSort: tableSorts[item.id])
 
             // A watched job can remount the viewport between thinking deltas.
             // Keep the revision dirty until the next paint, but honor geometry changes.
@@ -5338,6 +5353,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             let canExpandWidth = canExpandRowWidth(for: item, column: column)
             return view.configure(
                 table: table,
+                sort: tableSorts[item.id],
                 width: width,
                 metrics: naturalMeasure(for: item).tableMetrics,
                 typography: typography,
@@ -6322,7 +6338,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):
-            return table.plainText
+            // As shown, so what is selected is what is copied.
+            return table.sorted(by: tableSorts[item.id]).plainText
         case .tool(let call, let isExpanded):
             return cachedToolAttributedString(for: item.id, call: call, isExpanded: isExpanded).string
         case .toolGroup(let payload):
