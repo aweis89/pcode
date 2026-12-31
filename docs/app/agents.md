@@ -10,14 +10,14 @@ Sign in once under **Settings > Providers** (`⌘,`) or with `/login`, and every
 | --- | --- | --- |
 | **Claude** | `claude:` | Anthropic's Claude Agent SDK and Claude Code login (`/login claude`); scrubs API-key env vars so runs bill your subscription. |
 | **Antigravity** | `antigravity:` | Google's unmodified `agy acp` CLI over ACP (`/login antigravity`); scrubs Gemini and Google Cloud API keys. |
-| **OpenAI Codex** | `openai-codex:` | ChatGPT OAuth PKCE (`/login openai-codex`), with read-only fallback to Codex CLI auth on the Default profile. |
+| **OpenAI Codex** | `openai-codex:` | [Sign in with ChatGPT](../providers.md#authentication) (`/login openai-codex`). |
 
 API and local providers (`anthropic:`, `openai:`, `google:`, `openrouter:`, `bedrock:`, Ollama, and others) sit in the same picker. Switch models mid-conversation with `⌘L`, route a single prompt inline with `$provider:model+effort`, configure [Sub-agents](../subagents.md) or [`/advisor`](../model-teams.md#advisor), or set automatic **Rate-Limit Backups** across providers.
 
 ![Slim Plan Usage panel showing Claude, Codex, and Antigravity limits](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
 ![Slim Plan Usage panel showing Claude, Codex, and Antigravity limits](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
 
-*Live subscription meters for Claude, Codex, and Antigravity in the slim Plan Usage panel (`⇧⌘U`): rolling limits, even-pace markers, and reset timers you can leave open beside the transcript. See [settings, profiles and usage](settings.md) for usage details and profile isolation.*
+*Live subscription meters for Claude and Antigravity in the slim Plan Usage panel (`⇧⌘U`): rolling limits, even-pace markers, and reset timers you can leave open beside the transcript. See [settings, profiles and usage](settings.md) for usage details and profile isolation.*
 
 ## Delegation vs. handoff
 

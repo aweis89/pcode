@@ -27,12 +27,11 @@ def test_codex_uses_native_model_with_only_wire_dialect_overrides(tmp_path, monk
     monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
     with (
         patch("pcode.agent.Agent") as constructor,
-        patch("pydantic_ai.models.openai_codex.OpenAICodexModel") as model,
+        patch("pcode.llm_proxy.ChatGPTModel") as model,
     ):
         create_agent("openai-codex:gpt-5.6-luna", tmp_path)
-    model.assert_called_once_with(
-        "gpt-5.6-luna", profile={"openai_supports_prompt_cache_breakpoints": False}
-    )
+    assert model.call_args.args == ("gpt-5.6-luna",)
+    assert model.call_args.kwargs["provider"].base_url.rstrip("/") == "https://api.openai.com/v1"
     assert constructor.call_args.args == (model.return_value,)
     assert isinstance(constructor.call_args.kwargs["capabilities"][0], CombinedCapability)
 

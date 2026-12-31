@@ -358,12 +358,8 @@ Deferral is only half a contract: a model whose profile claims `ToolSearchTool`
 but no `tool_deferral_mode` sends `tool_search` on the wire and withholds the
 deferred schemas instead of declaring them, which OpenAI Responses rejects with
 `400 tools.tool_search requires at least one deferred tool` — for every request
-of that session, not just the one. Before AI 2.49.0 the Codex provider took
-the first from `openai_model_profile` and never got the second, which only
-`OpenAIProvider.model_profile` sets; since
-[pydantic-ai#8693](https://github.com/pydantic/pydantic-ai/pull/8693),
-`OpenAICodexProvider.model_profile` layers that first-party profile under the
-Codex dialect, so `agent.codex_model` overrides only cache breakpoints.
+of that session, not just the one. For ChatGPT plan usage, disable native tool search
+entirely and send local functions via developer `additional_tools` input items.
 `tests/test_tool_search_profiles.py` checks the pairing for every model pcode
 can build, so a provider that drifts apart again fails there first.
 `AgentRuntime.stream` also treats such a 400 as a request shape rather than a
@@ -403,14 +399,12 @@ them back in pieces and took 15.3s and 14,100 tokens per task.
 
 ### Codex sign-in
 
-`src/pcode/codex_login.py` uses the installed Pydantic AI public
-`OpenAICodexOAuthFlow` and `OpenAICodexCredentialSource` APIs. Pydantic owns PKCE,
-token exchange, the localhost:1455 callback, and refresh; pcode owns browser
-opening and an atomic owner-only credential store. No Codex CLI or Python Codex
-SDK is required for this flow. Provider `load()` / `save()` callbacks persist
-rotated tokens. The CLI credential loader remains the fallback when pcode's
-file is absent, including when `PCODE_LLM_PROXY` is configured. The stores stay
-separate and pcode never writes or deletes the CLI's file.
+`src/pcode/chatgpt_oauth.py` handles [registration and consent](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+`codex_login.py` owns per-account registration, file locking and refresh. `llm_proxy.py`
+uses the public Responses API, with the subscription profile but **not** Pydantic AI's
+Codex provider or OAuth client. Verify [preview restrictions](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+against the serialized body on upgrades. In particular the route is streaming-only and
+accepts neither hosted `tool_search` nor persistent HTTP history references.
 
 ## Verification workflow and known pitfalls
 
@@ -437,7 +431,7 @@ Specific traps already encountered here:
 - `src/pcode/repo_context.py` uses a private Harness inventory API. Recheck it
   against installed source and the repository-context tests on upgrades.
 - `src/pcode/llm_proxy.py` uses Pydantic AI's private provider ownership hooks
-  (`_own_http_client`, `_http_client_factory`, and Codex auth/client fields) so
+  (`_own_http_client`, `_http_client_factory`, and dedicated client fields) so
   injected proxy clients close and reopen with the agent. Verified with 2.43.0
   and httpx2 2.13.0; rerun `tests/test_llm_proxy.py` on upgrades. Codex requires
   httpx2, not legacy httpx. Static models require entering the agent context;
@@ -538,22 +532,11 @@ point.
   Use the actual SDK client to preserve base URL, auth and credential rotation.
   Subscription OAuth needs its existing beta headers and must not borrow
   direct-API fallback limits. This does not imply official support for third-party subscription use.
-- Codex: [first-party models endpoint implementation](https://github.com/openai/codex/blob/f1affbac/codex-rs/codex-api/src/endpoint/models.rs),
-  `GET /models?client_version=…` relative to the provider's Codex base URL.
-  The live backend filters model availability by version: 0.99.0 omitted
-  `gpt-6-astra`, whereas 0.154.0 returned its 272k default / 872k maximum;
-  0.162.0 omitted `gpt-6.3-astra`, which 0.170.0 returns.
-  Use verified fallback 0.170.0 or a newer semantic `client_version` from
-  `$CODEX_HOME/models_cache.json` (default `~/.codex/`); read only the version hint,
-  never reuse cached limits/availability from a potentially different account.
-  When that version omits the model, retry once as `999.0.0` (verified to list
-  the same models as 0.170.0, December 2026) so a newly
-  launched model gets its window without waiting for a pin bump.
-  This is a versioned backend protocol, not a stable public API. Reverify on
-  upgrades. Use `context_window` as the default and `max_context_window` only for
-  explicit overrides. Never map `openai-codex` to `openai`.
+- ChatGPT: use `GET https://api.openai.com/v1/models` with the selected profile's plan token,
+  without CLI version parameters. Use `context_window` as the default and `max_context_window`
+  only for explicit overrides. Never map `openai-codex` to `openai`.
 - Verified Pydantic AI 2.43.0 (project) and 2.44.0 (installed tool) provide `Model.provider`, provider context-manager
-  ownership, and `provider.client`. Codex's httpx2 auth handles credential loading,
+  ownership, and `provider.client`. `PlanAuth` handles credential loading,
   refresh, and one-shot 401 replay; use that same SDK client, including its proxy.
   Verified `AsyncOpenAI.get` / `AsyncAnthropic.get` accept `cast_to=dict[str, Any]`
   and per-request `timeout`, `max_retries`, headers and query parameters. Bare

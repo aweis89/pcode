@@ -8,18 +8,25 @@ providers in any direction.
 
 ## Authentication
 
-For `openai-codex:` models, run `/login openai-codex` to sign in with your
-ChatGPT account in the browser (no Codex CLI required). Credentials save to
-`codex-credentials.json` under `$PCODE_CONFIG_DIR` or
-`$XDG_CONFIG_HOME/pcode` (default `~/.config/pcode`;
-`PCODE_CODEX_CREDENTIALS_FILE` overrides the path).
+For `openai-codex:` models, run `/login openai-codex` and choose **Continue with ChatGPT**.
+The browser opens a local consent page and then OpenAI's sign-in flow. Eligible requests
+use your ChatGPT plan or credits through the [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+Manage usage in ChatGPT settings. No Codex CLI or `OPENAI_API_KEY` is needed or used.
 
-- pcode's own login takes priority; without it, pcode falls back read-only to
-  the Codex CLI's `auth.json` (`CODEX_HOME` honored). `/logout openai-codex`
-  removes only pcode's login.
-- The browser callback uses port 1455. On a headless machine, run
-  `codex login --device-auth` instead.
-- `openai-codex:` never falls back to `OPENAI_API_KEY`.
+**Upgrading?** Sign in again on each host and profile. Existing model names still work
+if your account offers them. pcode ignores old `codex-credentials.json` files and the
+Codex CLI's login. You can remove the old pcode files after signing in.
+
+- The default login is `chatgpt-credentials.json` under `$PCODE_CONFIG_DIR` or
+  `$XDG_CONFIG_HOME/pcode` (usually `~/.config/pcode`). `PCODE_CODEX_CREDENTIALS_FILE`
+  overrides that path. Keep it private and local. `/logout openai-codex` removes the
+  tokens and requests revocation. The registration ID stays for the next sign-in.
+- For another account or workspace, use `/login openai-codex@work`, then select
+  `openai-codex@work:MODEL`. ChatGPT accounts never rotate. Wildcard selection is
+  disabled and fallback chains skip other ChatGPT accounts after the first.
+- Use only your own runtime, including for remote hosts. Only authorize scheduled
+  or background tasks you want charged to your plan. Don't share the runtime or
+  use one person's plan for other people's requests.
 
 For API providers, export the provider's key (`OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY`, etc.), add it in **Settings > Providers** in
@@ -40,9 +47,9 @@ below exists (it never reads values or makes network calls when opening).
 | Prefix | Enabled by | Catalog |
 | --- | --- | --- |
 | `anthropic` | `ANTHROPIC_API_KEY` | yes |
-| `openai-codex` | pcode login, then CLI credential file (`CODEX_HOME` honored) | yes (all OpenAI IDs) |
+| `openai-codex` | Sign in with ChatGPT | yes (account catalog when available) |
 | `openai`, `openai-chat`, `openai-responses` | `OPENAI_API_KEY` | yes |
-| `claude` | Claude Code config (`~/.claude`, `~/.claude.json`, or `CLAUDE_CONFIG_DIR`) or `claude` on `PATH` | yes (Anthropic IDs) |
+| `claude` | Claude Code config (`~/.claude`, `~/.claude.json`, or `CLAUDE_CONFIG_DIR`), `claude` on `PATH`, or `PCODE_CLAUDE_AUTH=cli` | yes (Anthropic IDs) |
 | `antigravity` | `agy` CLI on `PATH` (sign in with `/login antigravity`) | yes (models offered by your Google AI Pro/Ultra subscription) |
 | `grok` | `grok` CLI on `PATH` (sign in with `/login grok`) | yes (models your Grok Build account offers) |
 | `google` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | yes |
@@ -110,7 +117,7 @@ with room left, so a session doesn't start on a plan that is about to run out:
 
 ```text
 ❯ /model auto
-Auto picked openai-codex:gpt-6.3-astra. Codex: 70% left (weekly); passed over
+Auto picked antigravity:gemini-4-neon. Antigravity: 70% left (weekly); passed over
 claude-opus-5-6 (8% left (5h), resets in 2h 10m). This session only.
 ```
 
@@ -140,7 +147,7 @@ subscriptions. Set your own order, best first:
 Antigravity and Grok Build run their own agent loop without some of pcode's tools, so leave
 them out of the order if you only want them on request. Usage is read for each provider's
 default account, at most every five minutes; a plan that can't be read is only used when
-the others are empty. An API-key model in the order counts as always having room.
+the others are empty. ChatGPT does not expose a quota meter here, so its remaining budget is unknown. An API-key model in the order counts as always having room.
 
 ## Fallback chains, sub-agents, and advisor
 
@@ -211,7 +218,7 @@ also ends persistent mode.
 
 ## Claude Code provider
 
-A `claude:` model uses your Claude subscription through Claude Code's own login,
+By default a `claude:` model uses your Claude subscription through Claude Code's own login,
 with no proxy to install or run:
 
 ```sh
@@ -234,10 +241,38 @@ immediately. pcode never reads or stores the credential. You can switch accounts
 mid-turn with `/login claude` (or `claude auth login` in another terminal);
 Claude Code rereads its login roughly every 30 seconds.
 
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, and Claude
-Code's cloud routing variables (`CLAUDE_CODE_USE_BEDROCK`,
-`CLAUDE_CODE_USE_VERTEX`, etc.) are stripped for `claude:` calls, so an API key
-can never bill or redirect a subscription request.
+By default (`PCODE_CLAUDE_AUTH=subscription`), `/login claude` requests a
+subscription login and pcode clears `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL` and Claude Code's cloud routing variables for `claude:`
+requests. Exporting an API key for `anthropic:` won't redirect those requests.
+
+### Using Claude Code's API or cloud credentials
+
+To let the bundled CLI use its normal credentials and routing environment,
+start pcode with `PCODE_CLAUDE_AUTH=cli`. **This can bill an API account or
+cloud project instead of your subscription.** For example, with your AWS
+credentials and region already configured:
+
+```sh
+PCODE_CLAUDE_AUTH=cli CLAUDE_CODE_USE_BEDROCK=1 pcode -m claude:sonnet
+```
+
+The same opt-in works with `ANTHROPIC_API_KEY`, a gateway or
+`CLAUDE_CODE_USE_VERTEX=1`. No browser login is needed for environment
+credentials. `/login claude` runs plain `claude auth login` in this mode;
+environment credentials may take precedence. For a Console login, use a
+separate Claude Code config directory so the saved login won't also be used
+for subscription sessions:
+
+```sh
+CLAUDE_CONFIG_DIR="$HOME/.claude-console" claude auth login --console
+CLAUDE_CONFIG_DIR="$HOME/.claude-console" PCODE_CLAUDE_AUTH=cli pcode -m claude:claude-sonnet-5
+```
+
+The first command requires `claude` on `PATH`. The opt-in changes authentication,
+not tools or instructions: pcode still runs its own tools and doesn't load
+Claude Code settings files. `/usage claude` checks subscription limits, not API
+or cloud spend.
 
 ### What carries over
 
@@ -363,8 +398,8 @@ sessions on other providers can delegate to `grok:` models.
 
 ## Model-only HTTP proxy
 
-Set `PCODE_LLM_PROXY` to route `openai-codex:` model requests (including token
-refresh and delegated Codex workers) through an HTTP/HTTPS proxy without
+Set `PCODE_LLM_PROXY` to route `openai-codex:` model and catalog requests (including
+delegated workers, but not OAuth login or refresh) through an HTTP/HTTPS proxy without
 affecting other providers, Exa, or shell commands:
 
 ```sh

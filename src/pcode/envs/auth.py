@@ -6,10 +6,8 @@ provider says how its login reaches an environment, never the environment:
 - API-key providers (`anthropic`, `openai`, `google`, `openrouter`, ... every
   `pcode.models.ENV_PROVIDERS` entry): their variables, from this terminal's
   environment.
-- `openai-codex`: pcode's stored ChatGPT login (or the Codex CLI's
-  `auth.json`), copied as a file. Both copies then refresh on their own; if
-  the provider rotates refresh tokens one of them can be signed out, and
-  `pcode env login NAME openai-codex` gives the environment its own login.
+- `openai-codex`: never copy ChatGPT credentials between hosts. Each user-controlled
+  host needs its own sign-in and host ID.
 - `google-cloud`: the Application Default Credentials file and project.
 - `claude`, `antigravity`: their CLIs keep logins in this machine's keychain,
   so nothing is copied; the official login runs in the environment instead
@@ -25,7 +23,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
 
 # Variables beyond `ENV_PROVIDERS`, by provider.
 _EXTRA_ENV = {
@@ -76,11 +73,9 @@ def collect(providers: list[str], environ: dict[str, str] | None = None) -> Auth
     environ = dict(os.environ if environ is None else environ)
     bundle = AuthBundle()
     for provider in providers:
-        if provider == "openai-codex":
-            _codex(bundle)
-        elif provider == "google-cloud":
+        if provider == "google-cloud":
             _google_cloud(bundle, environ)
-        elif provider in ("claude", "antigravity"):
+        elif provider in LOGIN_THERE:
             bundle.notes.append(
                 f"{provider}: its login stays on this machine; run "
                 f"`pcode env login ENV {provider}` once to log in there."
@@ -99,21 +94,6 @@ def collect(providers: list[str], environ: dict[str, str] | None = None) -> Auth
             continue
         bundle.sent.append(provider)
     return bundle
-
-
-def _codex(bundle: AuthBundle) -> None:
-    from pcode.codex_login import credentials_path
-
-    stored = credentials_path()
-    if stored.is_file():
-        bundle.files[f"{REMOTE_CONFIG}/codex-credentials.json"] = stored.read_bytes()
-        return
-    codex_home = os.environ.get("CODEX_HOME", "").strip()
-    cli = (Path(codex_home).expanduser() if codex_home else Path.home() / ".codex") / "auth.json"
-    if cli.is_file():
-        bundle.files[".codex/auth.json"] = cli.read_bytes()
-        return
-    bundle.notes.append("openai-codex: no ChatGPT login here; `pcode env login ENV openai-codex`.")
 
 
 def _google_cloud(bundle: AuthBundle, environ: dict[str, str]) -> None:

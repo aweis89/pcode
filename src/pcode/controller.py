@@ -4035,6 +4035,10 @@ class SessionController:
                 provider, profile = tokens[1], tokens[2]
             else:
                 raise ValueError("Usage: /accounts remove PROVIDER@PROFILE")
+            if provider == "openai-codex":
+                # Revocation can wait on the network. Use the async logout path.
+                self.logins.logout(f"{provider}@{profile}")
+                return
             removed = remove_profile(provider, profile)
             if removed:
                 self.session_model.refresh(

@@ -12,6 +12,8 @@ import re
 import subprocess
 
 from pcode.auth import LoginError
+from pcode.claude_sdk.cli import auth_env
+from pcode.models import claude_cli_auth
 
 LOGIN_TIMEOUT_SECONDS = 300.0
 RETRY = "/login claude"
@@ -55,14 +57,9 @@ async def claude_login(
     notify,
     executable: str | None,
     *,
-    extra_env: dict[str, str] | None = None,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> dict:
-    """Run `claude auth login --claudeai` and return its auth status.
-
-    `extra_env` overrides the inherited environment for both the login and the
-    status check.
-    """
+    """Run login and status with the same auth overrides as model requests."""
     if executable is None:
         raise LoginError(f"Claude Code (`claude`) was not found. Install it, then retry {RETRY}.")
     if remote_session():
@@ -70,12 +67,13 @@ async def claude_login(
             "This looks like a remote session, so the browser cannot finish signing in here. "
             f"Run `{manual_login_command()}` in a terminal on this machine, then retry."
         )
-    env = {**os.environ, **(extra_env or {})}
+    cli_auth = claude_cli_auth()
+    env = {**os.environ, **auth_env(cli_auth)}
     process = await asyncio.create_subprocess_exec(
         executable,
         "auth",
         "login",
-        "--claudeai",
+        *([] if cli_auth else ["--claudeai"]),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

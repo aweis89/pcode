@@ -4,10 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pydantic_ai.exceptions import UserError
 from pydantic_ai.providers.openai_codex import CredentialsRefreshError
 
-from pcode.agent import create_agent
 from pcode.app import forked_note, main
 from pcode.live import error_message
 from pcode.sessions import SavedSession, list_sessions
@@ -395,18 +393,19 @@ def test_invalidated_login_shows_safe_error_code_only():
     error = CredentialsRefreshError("HTTP 401: refresh_token_invalidated; sensitive-body-sentinel")
     message = error_message(error)
     assert "refresh_token_invalidated" in message
-    assert "codex login" in message
+    assert "/login openai-codex" in message
     assert "sensitive-body-sentinel" not in message
 
 
 def test_missing_login_has_actionable_message_without_dumping_auth(monkeypatch, tmp_path):
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    with pytest.raises(UserError) as raised:
-        create_agent("openai-codex:gpt-5.6-luna", tmp_path)
-    assert error_message(raised.value) == (
-        "Provider login missing or invalid. "
-        "Run `/login openai-codex` (or `codex login`, then restart pcode)."
-    )
+    import asyncio
+
+    from pcode.auth import LoginError
+    from pcode.codex_login import access_token
+
+    with pytest.raises(LoginError) as raised:
+        asyncio.run(access_token(tmp_path / "missing.json"))
+    assert "/login openai-codex" in error_message(raised.value)
 
 
 def test_help_hides_old_aliases_and_legacy_flags(monkeypatch, capsys):

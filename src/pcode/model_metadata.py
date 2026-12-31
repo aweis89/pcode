@@ -25,38 +25,6 @@ CATALOG_TTL = 24 * 60 * 60
 NATIVE_TTL = 60 * 60
 RETRY_DELAY = 60
 REQUEST_TIMEOUT = 3
-# Protocol version verified against OpenAI's models endpoint implementation.
-# This is NOT the pcode version; the backend uses it to pick its catalog schema
-# and which models to list.
-CODEX_CATALOG_VERSION = "0.170.0"
-# The backend hides models newer than the client asking, so every new model
-# launch would leave its window unknown until the pin above is bumped. When the
-# pinned version omits a model, ask once more as a far-future client.
-CODEX_LATEST_VERSION = "999.0.0"
-
-
-def codex_catalog_version() -> str:
-    """Use the newest verified/catalog client version, not pcode's own version.
-
-    The backend filters out newer models for older clients. The local Codex cache
-    is useful for its protocol version only: never borrow its account's limits,
-    instructions, credentials, or model availability. No CLI subprocess needed.
-    """
-    version = CODEX_CATALOG_VERSION
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    try:
-        with (home / "models_cache.json").open() as file:
-            raw = file.read(8_000_001)
-        if len(raw) > 8_000_000:
-            return version
-        data = json.loads(raw)
-        candidate = data.get("client_version") if isinstance(data, dict) else None
-        if isinstance(candidate, str) and re.fullmatch(r"\d{1,3}\.\d{1,4}\.\d{1,4}", candidate):
-            if tuple(map(int, candidate.split("."))) > tuple(map(int, version.split("."))):
-                version = candidate
-    except OSError, ValueError:
-        pass
-    return version
 
 
 class ContextWindowError(ValueError):
@@ -244,7 +212,7 @@ def catalog_key(model: str | Model, routes: dict[str, str] | None = None) -> str
         canonical = {
             "anthropic": "https://api.anthropic.com",
             "openai": "https://api.openai.com/v1",
-            "openai-codex": "https://chatgpt.com/backend-api/codex",
+            "openai-codex": "https://api.openai.com/v1",
         }.get(provider) or (routes or {}).get(provider)
         # Use the client's actual URL, not an SDK default that may hide an
         # injected client/proxy. Require scheme, port and path to match too.
@@ -474,20 +442,8 @@ class ContextCatalog:
                     client = provider.client
                     options = {"max_retries": 0, "timeout": REQUEST_TIMEOUT}
                     if provider.name == "openai-codex":
-                        pinned = await asyncio.to_thread(codex_catalog_version)
-                        limits = None
-                        for version in dict.fromkeys((pinned, CODEX_LATEST_VERSION)):
-                            data = await client.get(
-                                "/models",
-                                cast_to=dict[str, Any],
-                                options={
-                                    **options,
-                                    "params": {"client_version": version},
-                                },
-                            )
-                            limits = parse_codex(data, model.model_name, now)
-                            if limits is not None:
-                                break
+                        data = await client.get("/models", cast_to=dict[str, Any], options=options)
+                        limits = parse_codex(data, model.model_name, now)
                     else:
                         # Raw JSON works with installed SDKs predating these fields.
                         data = await client.get(

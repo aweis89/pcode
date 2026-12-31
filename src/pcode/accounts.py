@@ -1,13 +1,9 @@
 """Multi-account profiles (`PROVIDER@PROFILE` and `PROVIDER@*`) and credential storage.
 
-Named profiles live beside pcode's existing single-account credentials without
-moving or breaking them:
-- The existing default login (`codex-credentials.json`, CLI `auth.json`, or a
-  provider's environment API key) is treated as the `"default"` profile.
-- Named profiles store owner-only (`0600`) credential files under
-  `<config_dir>/accounts/<provider>/<profile>.json`.
-- Priority order for wildcard rotation (`PROVIDER@*:MODEL`) is stored in
-  `<config_dir>/accounts.json` (no secrets).
+Named API keys live in `accounts/<provider>/<profile>.json`. ChatGPT logins
+use `chatgpt-credentials.json` in the config directory (default) or a dedicated
+`accounts/openai-codex/<profile>/` directory and never participate in wildcard
+rotation. `accounts.json` holds ordering only, not secrets.
 """
 
 from __future__ import annotations
@@ -182,10 +178,13 @@ def profile_credentials_path(provider: str, profile: str) -> Path:
     bucket = account_provider(provider)
     if not supports_named_profiles(bucket):
         raise ValueError(f"Provider '{provider}' does not support named account profiles.")
-    if profile == DEFAULT_PROFILE and bucket == "openai-codex":
-        from pcode.codex_login import credentials_path
+    if bucket == "openai-codex":
+        if profile == DEFAULT_PROFILE:
+            from pcode.codex_login import credentials_path
 
-        return credentials_path()
+            return credentials_path()
+        validate_profile_name(profile)
+        return accounts_dir() / bucket / profile / "chatgpt-credentials.json"
     validate_profile_name(profile, allow_default=False)
     return accounts_dir() / bucket / f"{profile}.json"
 
@@ -252,12 +251,7 @@ def has_default_credential(provider: str) -> bool:
     if bucket == "openai-codex":
         from pcode.codex_login import have_credentials
 
-        codex_home = os.environ.get("CODEX_HOME", "").strip()
-        directory = Path(codex_home).expanduser() if codex_home else Path.home() / ".codex"
-        try:
-            return bool(have_credentials() or (directory / "auth.json").is_file())
-        except OSError:
-            return False
+        return have_credentials()
     if bucket == "anthropic":
         return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
     if bucket == "claude":
@@ -281,6 +275,15 @@ def stored_profiles(provider: str) -> list[str]:
     try:
         if not directory.is_dir():
             return []
+        if bucket == "openai-codex":
+            return sorted(
+                entry.name
+                for entry in directory.iterdir()
+                if entry.is_dir()
+                and _PROFILE_NAME_RE.fullmatch(entry.name)
+                and entry.name != DEFAULT_PROFILE
+                and profile_credentials_path(bucket, entry.name).is_file()
+            )
         names = [
             entry.stem
             for entry in directory.iterdir()
@@ -404,21 +407,20 @@ def read_api_key_profile(provider: str, profile: str) -> str:
         ) from None
 
 
-def remove_profile(provider: str, profile: str) -> bool:
+def remove_profile(provider: str, profile: str, *, warn=None) -> bool:
     """Remove a stored profile and drop it from `accounts.json`."""
     bucket = account_provider(provider)
     if not supports_named_profiles(bucket):
         raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     validate_profile_name(profile, allow_default=True)
-    if profile == DEFAULT_PROFILE:
-        if bucket == "openai-codex":
-            from pcode.codex_login import credentials_path, delete_credentials
+    if bucket == "openai-codex":
+        from pcode.codex_login import delete_credentials
 
-            removed = delete_credentials(credentials_path())
-        else:
-            raise ValueError(
-                f"Cannot remove '{bucket}@default': it comes from your environment, not pcode."
-            )
+        removed = delete_credentials(profile_credentials_path(bucket, profile), warn=warn)
+    elif profile == DEFAULT_PROFILE:
+        raise ValueError(
+            f"Cannot remove '{bucket}@default': it comes from your environment, not pcode."
+        )
     else:
         path = profile_credentials_path(bucket, profile)
         try:
@@ -453,6 +455,9 @@ def rename_profile(provider: str, old_name: str, new_name: str) -> None:
     new_path = profile_credentials_path(bucket, new_name)
     if not old_path.is_file():
         raise ValueError(f"Profile '{bucket}@{old_name}' does not exist.")
+    if bucket == "openai-codex":
+        # Move the client registration with its tokens, never over another registration.
+        old_path, new_path = old_path.parent, new_path.parent
     if new_path.exists():
         raise ValueError(f"Profile '{bucket}@{new_name}' already exists.")
     index_path = accounts_index_path()
@@ -505,6 +510,8 @@ def expand_wildcard_profiles(spec: str) -> list[str]:
     parsed = parse_model_spec(spec)
     if not parsed.is_wildcard:
         return [spec]
+    if parsed.provider == "openai-codex":
+        raise ValueError("Choose a ChatGPT account explicitly with openai-codex@PROFILE:MODEL.")
     profiles = configured_profiles(parsed.provider)
     if not profiles:
         raise ValueError(

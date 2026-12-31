@@ -16,7 +16,8 @@ from openai import omit
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, UserPromptPart
 from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.models.openai_codex import OpenAICodexModel
+
+from pcode.llm_proxy import ChatGPTModel
 
 _TIMING = {"reasoning_deadline", "current_time_reminder", "clock_call", "clock_call_output"}
 # Mapping a request doesn't receive the settings, and the model instance is
@@ -170,7 +171,7 @@ class AstraResponsesModel(OpenAIResponsesModel):
                 context.openai_messages.append(cutoff["item"])
 
 
-class AstraCodexModel(OpenAICodexModel):
+class AstraCodexModel(ChatGPTModel):
     """Codex 0.177.3 uses a client clock, not the Responses beta clock tool.
 
     See codex-rs/protocol/src/openai_models/reasoning_effort.rs and

@@ -1534,6 +1534,7 @@ wheels = [
 name = "pcode"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "anthropic" },
     { name = "cryptography" },
     { name = "filelock" },
@@ -1545,6 +1546,7 @@ dependencies = [
     { name = "psutil" },
     { name = "pydantic-ai-harness", extra = ["codemode", "coder", "exa", "playwright", "skills"] },
     { name = "pydantic-ai-slim", extra = ["anthropic", "bedrock", "duckduckgo", "google", "groq", "mcp", "openai", "web-fetch", "xai"] },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "rich" },
     { name = "websockets" },
     { name = "yappi" },
@@ -1569,6 +1571,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "anthropic", specifier = ">=2.7.0,<3" },
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.180,<0.3" },
     { name = "cryptography", specifier = ">=45" },
@@ -1581,6 +1584,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=6,<8" },
     { name = "pydantic-ai-harness", extras = ["codemode", "coder", "exa", "playwright", "skills"], specifier = ">=0.83.0,<0.84" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "bedrock", "duckduckgo", "google", "groq", "mcp", "openai", "web-fetch", "xai"], specifier = ">=2.83.0,<3" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },
     { name = "rich", specifier = ">=15,<16" },
     { name = "websockets", specifier = ">=15.0.1,<18" },
     { name = "yappi", specifier = ">=1.7.6,<2" },

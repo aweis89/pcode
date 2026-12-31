@@ -50,7 +50,7 @@ brew install --cask aweis89/tap/pcode
 <div class="pcode-meta-row">
   <div class="pcode-meta-item">
     <p class="pcode-meta-item__value">Your subscriptions, combined</p>
-    <p class="pcode-meta-item__label">Use Claude, Antigravity, and ChatGPT plans together through official SDKs and CLIs, and let one delegate to another.</p>
+    <p class="pcode-meta-item__label">Connect Claude Code, Antigravity, and ChatGPT, and let one delegate to another.</p>
   </div>
   <div class="pcode-meta-item">
     <p class="pcode-meta-item__value">Smooth native rendering</p>
@@ -74,9 +74,9 @@ brew install --cask aweis89/tap/pcode
 
 ## Use your subscriptions together
 
-Mix Claude, Antigravity (Gemini), and ChatGPT (Codex) inside one window and even inside one turn, alongside 25+ API and local providers. Every subscription connects through the provider's official integration (Claude Agent SDK, unmodified `agy acp`, and Codex OAuth) with API keys scrubbed so requests bill the subscription you picked.
+Mix Claude, Antigravity (Gemini), and ChatGPT (Codex) inside one window and even inside one turn, alongside 25+ API and local providers. Claude Code and Antigravity handle their own sign-ins. For ChatGPT, use `/login openai-codex`.
 
-Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prompt inline with `$provider:model+effort`, delegate with [Sub-agents](subagents.md) or [`/advisor`](model-teams.md#advisor), or set automatic rate-limit backups. Live meters in the title bar track **Claude**, **Codex**, and **AGY** session and weekly pace side by side.
+Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prompt inline with `$provider:model+effort`, delegate with [Sub-agents](subagents.md) or [`/advisor`](model-teams.md#advisor), or set automatic rate-limit backups. Live meters in the title bar track **Claude** and **AGY** session and weekly pace side by side.
 
 [Providers and models →](providers.md){ .pcode-feature-row__link }
 </div>

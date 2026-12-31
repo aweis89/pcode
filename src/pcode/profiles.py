@@ -380,7 +380,7 @@ def profile_env(profile: Profile) -> dict[str, str]:
     if not profile.is_default:
         base = profile_dir(profile.id)
         env["CLAUDE_CONFIG_DIR"] = str(base / "claude")
-        env["PCODE_CODEX_CREDENTIALS_FILE"] = str(base / "codex-credentials.json")
+        env["PCODE_CODEX_CREDENTIALS_FILE"] = str(base / "chatgpt-credentials.json")
         env["CODEX_HOME"] = str(base / "codex")
         env[ANTIGRAVITY_APP_DATA_DIR_ENV] = str(base / "antigravity")
         env[MCP_CREDENTIALS_ENV] = str(base / "mcp-credentials.json")
@@ -506,18 +506,21 @@ def delete_profile_data(profile_id: str) -> None:
 
 
 def _claude_status() -> dict:
-    from pcode.claude_sdk import LOGIN_ENV, cli_path
+    from pcode.claude_sdk import cli_path
+    from pcode.claude_sdk.cli import LOGIN_ENV, auth_env
     from pcode.claude_sdk.login import auth_status
-    from pcode.models import claude_sdk_installed
+    from pcode.models import claude_cli_auth, claude_sdk_installed
 
     if not claude_sdk_installed():
         return {"signed_in": False, "detail": "Claude CLI not installed", "can_sign_out": False}
     executable = cli_path()
     if executable is None:
         return {"signed_in": False, "detail": "Claude CLI not found", "can_sign_out": False}
-    env = {**os.environ, **LOGIN_ENV}
-    status = auth_status(executable, env)
+    cli = claude_cli_auth()
+    status = auth_status(executable, {**os.environ, **auth_env(cli)})
     if status.get("loggedIn") is True:
+        if cli and any(os.environ.get(name) for name in LOGIN_ENV if name != "ANTHROPIC_BASE_URL"):
+            return {"signed_in": True, "detail": "Claude Code environment", "can_sign_out": False}
         plan = status.get("subscriptionType")
         detail = f"{plan} plan" if plan else "Signed in"
         return {"signed_in": True, "detail": detail, "can_sign_out": True}
@@ -529,10 +532,6 @@ def _codex_status(is_default: bool) -> dict:
 
     if have_credentials(credentials_path()):
         return {"signed_in": True, "detail": "Signed in", "can_sign_out": True}
-    if is_default:
-        codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
-        if (codex_home / "auth.json").is_file():
-            return {"signed_in": True, "detail": "Signed in (CLI)", "can_sign_out": False}
     return {"signed_in": False, "detail": "Not signed in", "can_sign_out": False}
 
 
@@ -600,7 +599,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
 
     try:
         if provider == "claude":
-            from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
+            from pcode.claude_sdk import MISSING_SDK, cli_path
             from pcode.claude_sdk.login import claude_login
             from pcode.models import claude_sdk_installed
 
@@ -611,7 +610,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
                 cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
                 if cfg_dir:
                     ensure_private_dir(Path(cfg_dir))
-            status = await claude_login(notify, cli_path(), extra_env=LOGIN_ENV)
+            status = await claude_login(notify, cli_path())
             plan = status.get("subscriptionType")
             message = (
                 f"Signed in to Claude Code ({plan} plan)." if plan else "Signed in to Claude Code."
@@ -624,7 +623,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
             if not is_default:
                 ensure_private_dir(profile_dir(os.environ.get(PROFILE_ID_ENV, "")))
             await codex_login(notify=notify)
-            notify("Signed in to OpenAI Codex.")
+            notify("Signed in with ChatGPT.")
             return 0
         if provider == "antigravity":
             from pcode.antigravity_login import antigravity_login
@@ -689,11 +688,9 @@ def _run_profile_logout(provider: str, is_default: bool) -> int:
     if provider == "openai-codex":
         from pcode.codex_login import credentials_path, delete_credentials
 
-        delete_credentials(credentials_path())
-        if not is_default:
-            codex_home = os.environ.get("CODEX_HOME", "").strip()
-            if codex_home:
-                shutil.rmtree(codex_home, ignore_errors=True)
+        delete_credentials(
+            credentials_path(), warn=lambda message: print(message, file=sys.stderr, flush=True)
+        )
         return 0
     if provider == "antigravity":
         if not is_default:

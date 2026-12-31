@@ -164,7 +164,7 @@ OWN_HELPERS = {
         "_message_worker",
         "_stop_worker",
     },
-    "pcode.llm_proxy.ProxiedCodexProvider": {"_new_http_client"},
+    "pcode.llm_proxy.ChatGPTProvider": {"_new_http_client", "_create_http_client"},
     "pcode.pcode_docs.PcodeDocs": {"_index"},
     "pcode.repo_context.AutomaticRepoContext": {
         "_inventory_context",
