@@ -93,8 +93,9 @@ import WebKit
             let found = try #require(await shown.page.element(at: CGPoint(x: button.midX, y: button.midY)))
             #expect(found.selector == "#save" && whole.selector != "#save")
             #expect(abs(found.rect.width - 240) < 2 && abs(found.rect.midX - button.midX) < 2)
-            // What shows there is red.
-            let picture = try #require(await shown.page.picture(of: found.rect.insetBy(dx: 100, dy: 36)))
+            // The button's own red shows there, away from its words and border.
+            let corner = CGRect(x: found.rect.minX + 12, y: found.rect.minY + 12, width: 10, height: 10)
+            let picture = try #require(await shown.page.picture(of: corner))
             let color = try #require(NSBitmapImageRep(cgImage: picture).colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
             #expect(color.redComponent > 0.8 && color.blueComponent < 0.4)
         }
