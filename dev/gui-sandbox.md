@@ -186,6 +186,13 @@ Catalyst apps (Messages) in the background have traps of their own, measured on 
   from the app while ⌘ is down, so UIKit takes it as still held. Typed text goes as key 0, which
   is A, so after ⌘A its first event (20 characters) vanished every time. `GUIInput.letGo` posts
   the release again without ⌘.
+- **Posted left clicks are ignored** on rows, buttons and unfocused fields. Pauses, pressure, event
+  numbers, another event source and telling the app its window is key (`SLPSPostEventRecordTo`)
+  made no difference. So a click at a point presses the control there (`AXElement.control`). The
+  user's own clicks in the Apps tab are still posted.
+- **`AXPress` on a row can add it to the selection** (Messages' conversations) instead of opening
+  it. `press` compares the list's `AXSelectedChildren` and presses the one other row to deselect
+  it. With several selected already it leaves them.
 - **`AXFocused` can be set and do nothing.** `focus` then presses the field.
 - **A posted right click sometimes opens no menu in Messages**, where `AXShowMenu` does. `openMenu`
   tries both and says whether a window appeared. A message partly out of sight opens none either way.

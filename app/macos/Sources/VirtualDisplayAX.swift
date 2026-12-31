@@ -423,6 +423,25 @@ final class AXElement: GUIAXNode {
         return AXElement(hit, pid: pid)
     }
 
+    /// The closest thing at a point that can be pressed: the hit is often its text or icon.
+    static func control(at point: CGPoint, pid: pid_t) -> AXElement? {
+        var current = hit(at: point, pid: pid)
+        for _ in 0..<5 {
+            guard let element = current, !["AXWindow", "AXWebArea", "AXApplication"].contains(element.role) else { return nil }
+            if element.actions.contains(kAXPressAction as String) { return element }
+            current = element.parent
+        }
+        return nil
+    }
+
+    var selectedChildren: [AXElement] { elements(kAXSelectedChildrenAttribute) }
+
+    /// Whether this is an iPad app built for the Mac, which takes synthetic input differently.
+    var isCatalyst: Bool {
+        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+        return Bundle(url: url)?.object(forInfoDictionaryKey: "UIDeviceFamily") != nil
+    }
+
     var isInWebPage: Bool {
         var current: AXElement? = self
         let deadline = Date(timeIntervalSinceNow: 0.5)
