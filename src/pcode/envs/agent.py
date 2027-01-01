@@ -8,6 +8,7 @@
   where pcode and the provider CLIs look for them, readable by this user alone.
 - `receive-chatgpt-login`: saves the ChatGPT login read from stdin, made for this
   machine by `pcode env login NAME openai-codex`, under this machine's host ID.
+- `login PROVIDER`: runs a model provider's own sign-in on this terminal.
 - `spawn --spawn-only=MODE ARGS...`: starts a host as `pcode --host` with
   those arguments does, with the logins' variables in its environment, and
   prints where it is (`pcode.app_spawn`).
@@ -39,6 +40,8 @@ CHUNK = 1 << 16
 def root() -> Path:
     path = Path.home() / ROOT
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The install made it first, or an older pcode did, open to the machine's other users.
+    path.chmod(0o700)
     return path
 
 
@@ -50,6 +53,8 @@ def main(argv: list[str]) -> int:
         return install_auth(json.loads(sys.stdin.buffer.read() or b"{}"))
     if command == "receive-chatgpt-login" and not args:
         return receive_chatgpt_login()
+    if command == "login" and len(args) == 1:
+        return login(args[0])
     if command == "spawn":
         return spawn(args)
     if command == "idle-watch" and len(args) == 1:
@@ -58,11 +63,27 @@ def main(argv: list[str]) -> int:
         return ensure_idle_watch(float(args[0]))
     print(
         "usage: pcode env-agent bridge SOCKET|HOST_ID | install-auth | "
-        "receive-chatgpt-login | spawn ARGS... | "
+        "receive-chatgpt-login | login PROVIDER | spawn ARGS... | "
         "idle-watch MINUTES | ensure-idle-watch MINUTES",
         file=sys.stderr,
     )
     return 2
+
+
+def login(provider: str) -> int:
+    if provider == "claude":
+        from pcode.auth import LoginError
+        from pcode.claude_sdk.cli import cli_path
+        from pcode.claude_sdk.login import login_in_terminal
+
+        try:
+            return login_in_terminal(cli_path())
+        except LoginError as error:
+            print(error, file=sys.stderr)
+            return 1
+    from pcode.profiles import run_profile_auth_cli
+
+    return run_profile_auth_cli(["login", provider])
 
 
 def receive_chatgpt_login() -> int:
