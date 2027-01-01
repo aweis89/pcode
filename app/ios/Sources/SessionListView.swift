@@ -136,8 +136,9 @@ struct SessionListView: View {
                             .overlay(alignment: .top) {
                                 if section.id != sections.first?.id { Divider() }
                             }
-                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                            .listRowBackground(sidebarColor)
+                            .padding(.horizontal, 16)
+                            .background(sidebarColor)
+                            .listRowInsets(EdgeInsets())
                         }
                         .listSectionSeparator(.hidden)
                     }
@@ -195,8 +196,10 @@ struct SessionListView: View {
                     ContentUnavailableView {
                         Label("Select a session", systemImage: "text.bubble")
                     } actions: {
-                        Button("Show Sessions") { visibility = .all }
-                            .buttonStyle(.bordered)
+                        if visibility == .detailOnly {
+                            Button("Show Sessions") { visibility = .all }
+                                .buttonStyle(.bordered)
+                        }
                         if canStart {
                             Button("New Session") { isStarting = true }
                                 .buttonStyle(.borderedProminent)
@@ -223,6 +226,9 @@ struct SessionListView: View {
         .onChange(of: overlays) {
             if overlays { makeWay() } else if madeWay { visibility = .all }
             if !overlays { madeWay = false }
+        }
+        .onChange(of: hasHighlight(in: sections)) { _, present in
+            if !present { highlighted = nil }
         }
         // Not at first, with none: another window can have one open.
         .onChange(of: selection) {
@@ -330,6 +336,11 @@ struct SessionListView: View {
         visibility = .all
         isSearching = true
         searchFocused = true
+    }
+
+    private func hasHighlight(in sections: [SessionSection]) -> Bool {
+        guard let highlighted else { return false }
+        return sections.contains { section in rows(in: section).contains { $0.id == highlighted } }
     }
 
     /// Preview a search hit without opening it (and marking it read) until Return.
@@ -677,13 +688,13 @@ struct SessionListView: View {
                         .focused($searchFocused)
                         .onAppear { searchFocused = true }
                         .onChange(of: search) { highlighted = nil }
+                        .onChange(of: project) { highlighted = nil }
+                        .onChange(of: unreadOnly) { highlighted = nil }
                         .onKeyPress(.downArrow) { highlight(true) }
                         .onKeyPress(.upArrow) { highlight(false) }
                         .onKeyPress(.escape) { closeSearch(); return .handled }
                         .onSubmit {
-                            guard let highlighted, sections.contains(where: { section in
-                                rows(in: section).contains { $0.id == highlighted }
-                            }) else { return }
+                            guard let highlighted, hasHighlight(in: sections) else { return }
                             selection = highlighted
                             self.highlighted = nil
                             searchFocused = false

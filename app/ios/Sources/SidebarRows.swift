@@ -399,7 +399,14 @@ struct SidebarFilterBar<More: View>: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "folder")
-                    Text(project?.name ?? "All Projects").lineLimit(1).truncationMode(.middle)
+                    if let project {
+                        Text(project.name).lineLimit(1).truncationMode(.middle)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            Text("All Projects").fixedSize()
+                            Text("All")
+                        }
+                    }
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold))
                 }
                 .font(.subheadline.weight(.medium))
