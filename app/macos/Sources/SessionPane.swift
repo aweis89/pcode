@@ -839,8 +839,8 @@ final class SessionPane: ObservableObject, Identifiable {
                     if action == "ask" {
                         self.composer.askForBrowser(id: id, reason: params["reason"] as? String ?? "", completion: completion)
                     } else {
-                        self.composer.endBrowserRequest(id: id)
-                        completion(["ok": true])
+                        let ended = self.composer.endBrowserRequest(id: id)
+                        completion(ended ? ["ok": true] : ["ok": false, "error": "That question isn't here."])
                     }
                     return
                 }

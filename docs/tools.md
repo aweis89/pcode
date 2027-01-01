@@ -224,7 +224,7 @@ For a good comparison, both pictures should show the same window size, theme and
 | `/browser attach` | Use the Chrome or Edge you already have open, signed in as you | Same |
 | `/browser off` | Close the browser, or the agent's tab in yours, and take away its browser tools | Same |
 
-Browser tools are off until you open a browser, and are for that conversation only. In Pcode.app, the agent can also [ask you for one](app/browser.md#when-the-agent-asks-for-a-browser) in the middle of its work. Changes you make yourself take effect after the current turn finishes. To change from one browser to another, run `/browser off` first.
+Browser tools are off until you open a browser, and are for that conversation only. In Pcode.app, the agent can also [ask you for one](app/browser.md#when-the-agent-asks-for-a-browser) in the middle of its work. One you open yourself is the agent's after the current turn finishes; `/browser off` stops it at once. To change from one browser to another, run `/browser off` first.
 
 The agent's window runs [the browser you chose](app/browser.md#choose-the-browser), Chrome by default, with a profile of its own that keeps its logins between sessions (one session at a time can use it). Without an installed browser it falls back to Playwright's Chromium. It and `attach` give the agent Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context.
 

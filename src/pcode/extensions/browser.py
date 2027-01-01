@@ -236,6 +236,16 @@ class _OfferedToolset(AbstractToolset):
         return await toolset.call_tool(name, tool_args, ctx, (await toolset.get_tools(ctx))[name])
 
 
+def _message_watch():
+    """Whether a message has come since, when a sub-agent is the one waiting.
+
+    To the session, whose own agent is the one to read it, or to the sub-agent itself. The
+    session's own waits learn of theirs by steering.
+    """
+    sent, worker = notif.messages_sent(), current_worker()
+    return lambda: worker is not None and (notif.messages_sent() != sent or bool(worker.inbox))
+
+
 async def _ask_for_browser(pcode, ctx, reason: str) -> str:
     """The user's pick, "live" or "own"; otherwise raises `_NoBrowser` with why not."""
     token = uuid4().hex
@@ -249,7 +259,7 @@ async def _ask_for_browser(pcode, ctx, reason: str) -> str:
     try:
         async with asyncio.timeout_at(deadline):
             asking = pcode.ui.browser_action("ask", {"id": token, "reason": reason.strip()})
-            result = await wait_unless_steered(ctx, asking, since=since)
+            result = await wait_unless_steered(ctx, asking, since=since, messaged=_message_watch())
         answered = True
     except TimeoutError:
         raise _NoBrowser(_UNANSWERED) from None
@@ -468,11 +478,7 @@ def _capability(pcode, toolset, request=None):
         """
         if STATE.live is None:  # A side question from before the agent moved to a window.
             return "The agent uses another browser now. Ask the user to do it there."
-        since, sent, worker = steering_mark(ctx), notif.messages_sent(), current_worker()
-
-        def messaged() -> bool:
-            # To the session, whose own agent is the one to read it, or to this sub-agent.
-            return worker is not None and (notif.messages_sent() != sent or bool(worker.inbox))
+        since, messaged, worker = steering_mark(ctx), _message_watch(), current_worker()
 
         await _start(pcode)
         if STATE.session.page is None:  # Its own page, if Chrome was closed meanwhile.
@@ -551,11 +557,9 @@ def _capability(pcode, toolset, request=None):
             # Chrome starts on the first browser tool, for the parent and the
             # sub-agent alike, on the loop the tools run on.
             if tool_def.name in own_names or tool_def.name in toolset.tools:
-                if not STATE.enabled:
-                    if STATE.session is None:
-                        raise SkipToolExecution(_USER_QUIT if request is None else _NOT_OPEN)
-                    if STATE.live is not None:
-                        raise SkipToolExecution(_USER_QUIT)  # Closes when the turn ends.
+                if not STATE.enabled:  # At once, though it only closes when the turn ends.
+                    offered = request is not None and STATE.session is None
+                    raise SkipToolExecution(_NOT_OPEN if offered else _USER_QUIT)
                 await _start(pcode, acting=True)
             return args
 
@@ -621,9 +625,13 @@ def setup(pcode) -> None:
                 if STATE.session is not None:
                     return _CLOSING
                 choice = await _ask_for_browser(pcode, ctx, reason)
-                # They may have opened one from the title bar meanwhile.
+                # They may have opened one from the title bar meanwhile, or quit that too.
                 if not STATE.enabled:
+                    if STATE.session is not None:
+                        return _CLOSING
                     await open_picked(choice)
+                    if not STATE.enabled:  # Quit while it was starting.
+                        return _CLOSING
         except _NoBrowser as why:
             return str(why)
         return f"The browser is {STATE.describe()}.\n\n{_guidance()}"
@@ -694,8 +702,8 @@ def setup(pcode) -> None:
         elif argument == "off":
             if not STATE.enabled:
                 raise ValueError("The browser is already off.")
-            pcode.ui.request_reload()
-            # The reload's `setup` closes it: a running turn keeps the tools until then.
+            pcode.ui.request_reload(quiet=True)
+            # Refuses the agent's calls at once; the reload's `setup` closes it.
             STATE.enabled = False
             pcode.ui.flash("Browser off.")
 

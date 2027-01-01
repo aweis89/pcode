@@ -105,7 +105,7 @@ def test_on_adds_the_tools_and_a_subagent_sharing_one_session(tmp_path, fresh_st
 def test_command_toggles_state_and_requests_a_reload(tmp_path, fresh_state, monkeypatch):
     reloads = []
     notices = []
-    ui = ExtensionUI(lambda text, level: notices.append(level), lambda: reloads.append(True))
+    ui = ExtensionUI(lambda text, level: notices.append(level), lambda **_: reloads.append(True))
     _, extension = browser_extension(tmp_path, ui)
     (command,) = extension.commands
 
@@ -1536,3 +1536,86 @@ def test_a_message_or_the_clis_limit_takes_the_question_down(tmp_path, fresh_sta
         assert said in asyncio.run(scenario())
         (ask, end) = app.actions
         assert end == ("ask_end", {"id": ask[1]["id"]})
+
+
+@pytest.mark.parametrize("choice", ["live", "own"])
+def test_one_they_opened_and_quit_while_asked_is_not_reused(
+    tmp_path, fresh_state, navigated, choice
+):
+    """It closes with the turn, so a second would leak it or hand the agent the wrong one."""
+
+    async def opened_and_quit():
+        fresh_state.live = live[0]
+        fresh_state.open()
+        return {"ok": True, "choice": choice}
+
+    live = [_LiveBrowser(tmp_path)]
+    app = _App(opened_and_quit)
+    (reply,) = _run_offered(tmp_path, app, REQUEST)
+    assert "until the turn ends" in reply
+    assert fresh_state.live is live[0] and not fresh_state.attach and app.reloads == []
+
+
+def test_turning_it_off_stops_the_agent_at_once(tmp_path, fresh_state, monkeypatch, navigated):
+    monkeypatch.setenv("PCODE_BROWSER_CDP_URL", "http://127.0.0.1:9222")
+    app = _App({"ok": True, "choice": "own"})
+    monkeypatch.setattr(
+        fresh_state, "ensure_chrome", AsyncMock(side_effect=["", "", AssertionError])
+    )
+    navigate = BrowserState.open
+
+    def then_off(self):
+        toolset = navigate(self)
+        go = toolset.tools["navigate"].function
+
+        async def once(url, timeout_ms=None):
+            fresh_state.enabled = False  # `/browser off`, in their signed-in browser.
+            return await go(url)
+
+        toolset.tools["navigate"].function_schema.function = once
+        return toolset
+
+    monkeypatch.setattr(BrowserState, "open", then_off)
+    _, page, refused = _run_offered(tmp_path, app, REQUEST, NAVIGATE, NAVIGATE)
+    assert page == "at https://example.com" and "closed the browser" in refused
+    assert len(navigated) == 1
+
+
+def test_a_message_ends_a_workers_question(tmp_path, fresh_state, monkeypatch):
+    async def never():
+        await asyncio.Event().wait()
+
+    app = _App(never)
+    _, extension = browser_extension(tmp_path, app.ui)
+    request = extension.capabilities[0].get_toolset().toolsets[0].tools["browser_request"]
+    worker = SimpleNamespace(inbox=[])
+    monkeypatch.setitem(request.function.__globals__, "current_worker", lambda: worker)
+
+    async def scenario():
+        asking = asyncio.create_task(request.function(SimpleNamespace(), "look"))
+        await asyncio.sleep(0.05)
+        worker.inbox.append("stop that")
+        return await asyncio.wait_for(asking, 5)
+
+    assert "A message arrived" in asyncio.run(scenario())
+
+
+def test_taking_a_question_down_reaches_the_app_that_shows_it():
+    """The latest client may be another window on the same session."""
+    from pcode.host import HostView
+
+    def client(answer):
+        return SimpleNamespace(
+            headless=False, peer=SimpleNamespace(request=AsyncMock(return_value=answer))
+        )
+
+    latest = client({"ok": False, "error": "That question isn't here."})
+    showing = client({"ok": True})
+    view = HostView.__new__(HostView)
+    view._host = SimpleNamespace(
+        running_command=None,
+        latest_client=lambda: latest,
+        clients={"a": latest, "b": showing},
+    )
+    assert asyncio.run(view.browser_action("ask_end", {"id": "x"})) == {"ok": True}
+    showing.peer.request.assert_awaited_once()

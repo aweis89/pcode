@@ -30,8 +30,10 @@ extension ComposerSession {
     }
 
     /// The agent stopped waiting: take its question down, unless a newer one has its place.
-    func endBrowserRequest(id: String) {
-        guard let browserRequest, browserRequest.id == id else { return }
+    /// False when it isn't here: with two apps on one session, the other has it.
+    func endBrowserRequest(id: String) -> Bool {
+        guard let browserRequest, browserRequest.id == id else { return false }
         resolveApproval(.cancel, id: browserRequest.approval)
+        return true
     }
 }

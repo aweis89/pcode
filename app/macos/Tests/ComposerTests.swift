@@ -352,9 +352,9 @@ struct ComposerTests {
         let card = try #require(session.pendingApproval).id
         ask("c")  // Never replaces the one shown.
         #expect(replies.last == "none given" && session.pendingApproval?.id == card)
-        session.endBrowserRequest(id: "a")
+        #expect(!session.endBrowserRequest(id: "a"))
         #expect(session.pendingApproval?.id == card)
-        session.endBrowserRequest(id: "b")
+        #expect(session.endBrowserRequest(id: "b"))
         #expect(session.pendingApproval == nil && replies.count == 6)
     }
 

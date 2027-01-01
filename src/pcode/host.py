@@ -1206,10 +1206,11 @@ class HostView:
                     last_error = str(error)
                     continue
                 if isinstance(result, dict):
-                    if result.get("ok") is False and "requires Pcode.app" in str(
-                        result.get("error", "")
-                    ):
-                        last_error = str(result["error"])
+                    error = str(result.get("error", ""))
+                    # `ask_end` is for whichever app shows the question.
+                    passed = action == "ask_end" or "requires Pcode.app" in error
+                    if result.get("ok") is False and passed:
+                        last_error = error
                         continue
                 return result
         return {"ok": False, "error": last_error}
