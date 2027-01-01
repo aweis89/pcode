@@ -69,7 +69,11 @@ def receive_chatgpt_login() -> int:
     from pcode.codex_login import receive_transfer
 
     try:
-        receive_transfer(sys.stdin.buffer.read())
+        if not receive_transfer(sys.stdin.buffer.read()):
+            print(
+                "The account it replaced may still be signed in at OpenAI. Disconnect Pcode in "
+                "that account's ChatGPT Settings."
+            )
     except Exception as error:  # noqa: BLE001 - the text could hold a token.
         print(f"Could not save the ChatGPT login ({type(error).__name__}).", file=sys.stderr)
         return 1

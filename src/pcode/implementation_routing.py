@@ -224,10 +224,17 @@ def _switches_account(model, worker) -> bool:
     OpenAI forbids moving work to another ChatGPT account when one nears its limit.
     """
     from pcode.accounts import DEFAULT_PROFILE, parse_model_spec
+    from pcode.fallback_chains import expand_failover_plan, is_chain_spec
     from pcode.live import model_spec
 
     if not isinstance(worker, str):
         return False
+    if is_chain_spec(worker):
+        try:
+            members = expand_failover_plan(worker)
+        except ValueError:
+            return False  # Unusable, which the worker check says.
+        return any(_switches_account(model, member.spec) for member in members)
     lead, worker = parse_model_spec(model_spec(model)), parse_model_spec(worker)
     if worker.provider != "openai-codex":
         return False

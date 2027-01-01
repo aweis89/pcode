@@ -39,6 +39,10 @@ class PlanAuth(httpx2.Auth):
             response = yield request
         if response.status_code == 429:
             await self._stop_at_usage_limit(response)
+        elif response.status_code == 200 and request.method == "POST":
+            from pcode.auto_model import clear_limited
+
+            await asyncio.to_thread(clear_limited, "openai-codex")
 
     async def _stop_at_usage_limit(self, response) -> None:
         """Keep the SDK from resending to a used-up plan, and Auto from picking it again."""

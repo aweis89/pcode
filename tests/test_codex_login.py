@@ -681,7 +681,9 @@ def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key)
     assert codex_login.read_credentials(path) == third
 
 
-def sign_in(monkeypatch, *, subject, other=False, sign_in=codex_login.login, **options):
+def sign_in(
+    monkeypatch, *, subject, other=False, sign_in=codex_login.login, granted=None, **options
+):
     """Click through a sign-in as `subject`; the authorize query, the page and the result."""
     from urllib.parse import parse_qsl, urlsplit
 
@@ -690,7 +692,11 @@ def sign_in(monkeypatch, *, subject, other=False, sign_in=codex_login.login, **o
     from pcode import chatgpt_oauth as oauth
 
     monkeypatch.setattr(
-        oauth, "exchange", lambda form: grant(id_token="id", refresh_token=f"refresh-{subject}")
+        oauth,
+        "exchange",
+        lambda form: grant(
+            id_token="id", refresh_token=f"refresh-{subject}", scope=granted or oauth.SCOPES
+        ),
     )
     monkeypatch.setattr(
         oauth, "identity", lambda *_: {"sub": subject, "email": f"{subject}@<example>"}
@@ -801,12 +807,30 @@ def test_a_login_for_another_machine_is_its_own_session(monkeypatch, tmp_path):
     query, _, login = sign_in(monkeypatch, subject="a", sign_in=codex_login.login_for_transfer)
     assert query["client_id"] == "client-a"
     assert codex_login.read_credentials(path) == mine
-    # There, it takes that machine's host ID.
+    # There, it takes that machine's host ID, and another account's place.
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "there"))
-    codex_login.receive_transfer(codex_login.transfer_payload(login))
+    there = tokens(client_id="client-b", refresh_token="refresh-b")
+    codex_login.write_credentials(codex_login.credentials_path(), there)
+    revoked = []
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *args: revoked.append(args) or True)
+    assert codex_login.receive_transfer(codex_login.transfer_payload(login))
+    assert revoked == [("client-b", "refresh-b")]
     received = codex_login.read_credentials(codex_login.credentials_path())
     assert received.refresh_token == login.refresh_token
     assert received.ext_agent_host_id != login.ext_agent_host_id
+
+
+def test_a_transfer_without_plan_use_ends_and_asks_for_it_next_time(monkeypatch):
+    revoked = []
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *args: revoked.append(args) or True)
+    transfer = dict(subject="a", sign_in=codex_login.login_for_transfer)
+    with pytest.raises(LoginError, match="Run the command again"):
+        sign_in(monkeypatch, granted="openid offline_access", **transfer)
+    assert revoked == [("client-a", "refresh-a")]
+    query, _, _ = sign_in(monkeypatch, **transfer)
+    assert query["client_id"] == "client-a" and query["prompt"] == "consent"
+    query, _, _ = sign_in(monkeypatch, **transfer)
+    assert "prompt" not in query
 
 
 def test_login_timeout_preserves_old_store(tmp_path):

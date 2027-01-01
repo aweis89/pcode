@@ -107,7 +107,7 @@ def test_a_turn_compacts_to_fit_the_backup_once_the_plan_is_nearly_used_up(big_w
 def test_a_turn_keeps_its_whole_history_when_no_smaller_backup_is_near(big_window, windows, why):
     spend(claude=50 if why == "plan has room" else 95)
     if why == "backup used up":
-        auto_model.forget_usage(SMALL)
+        auto_model.mark_limited("openai-codex")
     if why == "backup is as big":
         windows[SMALL] = 1_000_000
     summaries = []

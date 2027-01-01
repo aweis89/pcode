@@ -105,6 +105,8 @@ class Budget:
             return "limits not shown to pcode"
         if self.left is None:
             return "usage unknown"
+        if self.provider in UNMETERED and self.left == 0:
+            return "limit reached recently"  # Possibly only pcode's share of the plan.
         now = time.time() if now is None else now
         text = f"{self.left}% left"
         if self.window:
@@ -176,15 +178,25 @@ def record_usage(provider: str, summary: dict, path: Path | None = None) -> None
 def forget_usage(spec: str) -> None:
     """`spec` just hit its limit: whatever was last read about its plan is out of date."""
     provider = spec.partition(":")[0].partition("@")[0]
-    if provider in UNMETERED:
-        mark_limited(provider)
-    elif provider in USAGE_PROVIDERS:
+    # Any rate limit ends up here. An `UNMETERED` plan has nothing read to forget, and
+    # its own refusals say when it is used up (`mark_limited`).
+    if provider in USAGE_PROVIDERS and provider not in UNMETERED:
         _write_usage(provider, {"at": 0, "tried": 0}, _cache_path())
 
 
 def mark_limited(provider: str) -> None:
-    """An `UNMETERED` plan refused a request as used up: pass it over for a while."""
+    """An `UNMETERED` plan refused a request as over its limit: pass it over for a while.
+
+    For every account of the provider: Auto must not answer one's limit with another.
+    """
     _write_usage(provider, {"limited_at": time.time()}, _cache_path())
+
+
+def clear_limited(provider: str) -> None:
+    """`provider` answered again, or has a new sign-in."""
+    path = _cache_path()
+    if _load_usage(path).get(provider, {}).get("limited_at"):
+        _write_usage(provider, {"limited_at": 0}, path)
 
 
 def _read(provider: str, path: Path) -> None:

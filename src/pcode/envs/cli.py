@@ -261,13 +261,17 @@ async def login_chatgpt(env) -> int:
     except LoginError as error:
         raise EnvError(str(error)) from None
     try:
-        await env.run([*pcode, "env-agent", "receive-chatgpt-login"], input=transfer_payload(login))
+        received = await env.run(
+            [*pcode, "env-agent", "receive-chatgpt-login"], input=transfer_payload(login)
+        )
     except BaseException:
         # It reached nobody, so end it rather than leave it signed in.
         if not await discard_transfer(login):
             _note("Could not end the unused session. Disconnect Pcode in ChatGPT Settings.")
         raise
     print(f"Signed in with ChatGPT in {env.name}.")
+    if note := received.stdout.decode(errors="replace").strip():
+        print(note)
     return 0
 
 

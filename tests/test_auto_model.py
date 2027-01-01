@@ -149,6 +149,12 @@ def test_a_refusal_survives_the_next_reading():
     auto_model.mark_limited("openai-codex")
     auto_model.record_usage("openai-codex", {"windows": []})
     assert auto_model.watch_budget(CODEX).left == 0
+    assert auto_model.watch_budget(CODEX).text() == "limit reached recently"
+    auto_model.clear_limited("openai-codex")
+    assert auto_model.watch_budget(CODEX).has_room
+    # A rate limit that isn't the plan's says nothing about it.
+    auto_model.forget_usage(CODEX)
+    assert auto_model.watch_budget(CODEX).has_room
 
 
 def test_a_provider_that_is_not_set_up_is_never_picked():
