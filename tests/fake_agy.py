@@ -202,13 +202,14 @@ def prompt(request):
         if "wrapped" in call:  # As agy calls a tool without `alwaysLoad`.
             report["name"] = "call_mcp_tool"
             report["rawInput"] = {
-                "ServerName": "pcode",
+                "ServerName": call.get("server", "pcode"),
                 "ToolName": call["name"],
                 "Arguments": call["arguments"],
             }
             if call["wrapped"] == "late":
                 update(session, {k: v for k, v in report.items() if k != "rawInput"})
                 report["sessionUpdate"] = "tool_call_update"
+                del report["name"]  # Only the first report has to name it.
         update(session, report)
         result = call_mcp(
             servers[session][0], call["name"], call["arguments"], call.get("cancel_after")

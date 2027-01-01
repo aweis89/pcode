@@ -124,6 +124,14 @@ def test_a_tool_called_through_agys_wrapper_shows_once(fake_agy, tmp_path, wrapp
 
 
 @pytest.mark.parametrize("wrapped", ["now", "late"])
+def test_another_servers_wrapped_call_keeps_its_name(fake_agy, tmp_path, wrapped):  # noqa: F811
+    call = {"name": "nope", "arguments": {"key": "x"}, "wrapped": wrapped, "server": "github"}
+    started, settled = run(stream(tmp_path, "MCP " + json.dumps(call)))
+    assert started.name == settled.name == "call_mcp_tool"
+    assert json.loads(started.arguments)["serverName"] == "github"
+
+
+@pytest.mark.parametrize("wrapped", ["now", "late"])
 def test_a_refused_call_through_agys_wrapper_keeps_its_row(fake_agy, tmp_path, wrapped):  # noqa: F811
     call = {"name": "nope", "arguments": {"key": "x"}, "wrapped": wrapped}
     started, settled = run(stream(tmp_path, "MCP " + json.dumps(call)))
