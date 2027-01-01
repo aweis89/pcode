@@ -1487,6 +1487,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
+        if item.kind == .thinking { prepareThoughtReveal(item, reveal: reveal) }
         let index = applyUpsert(item, insertAt: insertAt, reveal: reveal)
         // A tool call after a held answer makes it narration (folded or not): follow again.
         if following.isHoldingAnswer, Narration.isToolLike(item) {
@@ -2872,9 +2873,17 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }
     }
 
-    private func scheduleTextPause() {
+    func scheduleTextPause(thoughtID: String? = nil) {
         textPauseTimer?.cancel()
-        let timer = DispatchWorkItem { [weak self] in self?.textPaused() }
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if let thoughtID {
+                self.reveals.textPaused(thoughtID)
+                self.wakeRevealIfVisible()
+            } else {
+                self.textPaused()
+            }
+        }
         textPauseTimer = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + LiveTurn.textPause, execute: timer)
     }
@@ -2956,7 +2965,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Leaving the pane finishes a drafted row's reveal. Pick it up past the text already
     /// shown, so what comes next types out without fading anything on screen again.
-    private func resumeDraftRevealIfNeeded(for item: TranscriptItem) {
+    func resumeDraftRevealIfNeeded(for item: TranscriptItem) {
         guard reveals.state(of: item.id) == nil, isRevealRowInView(item.id),
               let row = mountedViews[item.id]
         else { return }

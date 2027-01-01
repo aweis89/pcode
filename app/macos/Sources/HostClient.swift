@@ -1971,18 +1971,16 @@ final class TranscriptEventReducer {
                 reveal: reveal)
 
         case .thinking(let text, let elapsedSeconds):
-            let id: String
-            if let existing = activeThinkingID {
-                id = existing
-            } else {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                id = beginThinking(text, in: doc)
+            // An empty end marker must still release the open reveal ahead of the answer.
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                settleActiveThinking(in: doc, reveal: reveal)
+                return
             }
+            let id = activeThinkingID ?? beginThinking(text, in: doc)
             let measured = elapsedSeconds ?? activeThinkingStartedAt.map { Date().timeIntervalSince($0) }
             activeThinkingID = nil
             activeThinkingText = ""
             activeThinkingStartedAt = nil
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             upsertThinking(
                 id: id,
                 ThinkingPayload(text: text, isStreaming: false, elapsedSeconds: measured),

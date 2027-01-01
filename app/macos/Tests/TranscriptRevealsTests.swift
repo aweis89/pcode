@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -33,6 +34,47 @@ struct TranscriptRevealsTests {
         cap: CGFloat? = nil
     ) -> Reveals.Frame {
         reveals.advance(by: dt, in: window, span: span, cap: { _ in cap })
+    }
+
+    @Test @MainActor func thinkingKeepsItsFrontierAcrossDeltasAndReleasesTheAnswer() throws {
+        let scroll = TranscriptScrollView(typography: .shared, theme: .make(background: .white, foreground: .black))
+        scroll.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.setPaneActive(true)
+        doc.showThinking = true
+        doc.reveals.paceMode = .typed
+        let reducer = TranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.thinkingDelta("Checking the first part"), reveal: true)
+        let id = try #require(doc.items.first(where: \.isStreamingThought)?.id)
+        let card = try #require(doc.subviews.compactMap { $0 as? ThinkingCardView }.first)
+        #expect(card.primaryTextView?.inkSweepFrontier != nil)
+        for _ in 0..<180 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60) }
+        let shown = try #require(doc.reveals.progress(of: id))
+        #expect(shown > 0)
+        reducer.apply(.thinkingDelta(" and the rest of the sentence."), reveal: true)
+        #expect(doc.reveals.progress(of: id) == shown)
+        for _ in 0..<60 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60) }
+        #expect((doc.reveals.progress(of: id) ?? 0) > shown)
+        reducer.apply(.thinking(text: "", elapsedSeconds: nil), reveal: true)
+        #expect(doc.reveals.state(of: id) == nil)
+        #expect(card.primaryTextView?.inkSweepFrontier == nil)
+    }
+
+    @Test func thoughtTitlesAndOtherPaceModesDoNotType() {
+        let body = TranscriptItem(id: "0", payload: .thinking(.init(text: "A thought", isStreaming: true)))
+        let title = TranscriptItem(id: "1", payload: .thinking(.init(text: "**A title**", isStreaming: true)))
+        let typed = Self.reveals()
+        #expect(typed.start(title, estimatedHeight: 40))
+        #expect(typed.state(of: "1")?.style == .curtain)
+        let rows = Self.reveals(.rows)
+        #expect(rows.start(body, estimatedHeight: 40))
+        #expect(rows.state(of: "0")?.style == .curtain)
+        #expect(!Self.reveals(.off).start(body, estimatedHeight: 40))
     }
 
     // MARK: Pace and look
