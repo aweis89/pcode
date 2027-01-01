@@ -2,6 +2,12 @@ import AppKit
 
 /// Which thoughts are folded, and when one folds on its own (`ThinkingCardView.Look`).
 extension TranscriptDocumentView {
+    /// Finished work holds the turn's thoughts, so it stays open while every thought shows.
+    var foldsFinishedWorkNow: Bool {
+        let showsEveryThought = showThinking && !foldsThoughts
+        return foldsFinishedWork && !showsEveryThought
+    }
+
     /// Resume against the old layout, before the delta changes its line lengths. A title
     /// can become a paragraph, and a settled thought can fold or continue under the same ID.
     func prepareThoughtReveal(_ item: TranscriptItem, reveal: Bool) {

@@ -275,7 +275,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     /// Finished work is unfolded so Find can read it.
     private var unfoldsForFind = false {
         didSet {
-            guard unfoldsForFind != oldValue, foldsFinishedWork else { return }
+            guard unfoldsForFind != oldValue, foldsFinishedWorkNow else { return }
             // Closing it leaves the turn the reader ended up in open.
             unfoldsForFind ? syncProjectedItems(revealNewIDs: [], foldSnapshot: nil) : foldFinishedTurns()
         }
@@ -286,7 +286,10 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         didSet {
             guard foldsThoughts != oldValue else { return }
             relayThoughts()
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true)
+            syncProjectedItems(
+                revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true,
+                turnFolds: showThinking ? .all : .none)
+            positionAnswerRule()
         }
     }
     /// The latest thought, open until the model moves on from it (`restAwakeThought`).
@@ -299,11 +302,12 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         didSet {
             guard showThinking != oldValue else { return }
             syncProjectedItems(
-                revealNewIDs: [],
-                foldSnapshot: nil,
+                revealNewIDs: [], foldSnapshot: nil,
                 animateShift: animateShowThinkingChanges,
                 settlePresentationToggle: true,
-                inheritSplitWorkGroupOpenState: showThinking && !oldValue)
+                inheritSplitWorkGroupOpenState: showThinking && !oldValue,
+                turnFolds: foldsThoughts ? .none : .all)
+            positionAnswerRule()
             onShowThinkingChange?(showThinking)
         }
     }
@@ -1798,7 +1802,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var foldSettings: FoldContext.Settings {
         .init(
             groupTools: groupTools, showThinking: showThinking, demoteNotes: demoteNotes,
-            autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWork, foldsSections: foldsSections,
+            autoExpand: autoExpand, foldsFinishedWork: foldsFinishedWorkNow, foldsSections: foldsSections,
             foldsThoughts: foldsThoughts, isFinding: unfoldsForFind)
     }
 
@@ -1857,7 +1861,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Fold the finished turns whose work is out of the reader's way.
     private func foldFinishedTurns() {
-        guard foldsFinishedWork, !isReloadingHistory else { return }
+        guard foldsFinishedWorkNow, !isReloadingHistory else { return }
         flushPendingProjection()
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, turnFolds: .clearOfReader)
     }
@@ -3401,7 +3405,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     }
 
     private func workRoom(aboveAnswerAt index: Int) -> CGFloat {
-        foldsFinishedWork && Narration.followsWork(index, in: items) ? TurnWork.room : 0
+        foldsFinishedWorkNow && Narration.followsWork(index, in: items) ? TurnWork.room : 0
     }
 
     /// `FoldContext.heldAnswerTop`.
@@ -3710,7 +3714,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     static let baseTopPadding: CGFloat = 16
 
     /// Marks where the latest answer starts when the turn's work is left open above it
-    /// (`foldsFinishedWork` off). Folded, the answer already stands alone under the prompt.
+    /// (`foldsFinishedWorkNow` off). Folded, the answer already stands alone under the prompt.
     private(set) var answerRule: CALayer?
     /// `answerRuleRowID` as of the current rows; reading a turn on every scroll tick is too much.
     private var answerRuleRow: (isKnown: Bool, id: String?) = (false, nil)
@@ -3733,7 +3737,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Drawn in the gap the rows already have, so it never moves one.
     private func positionAnswerRule() {
-        let marksAnswer = !foldsFinishedWork && !liveTurn.isStreaming
+        let marksAnswer = !foldsFinishedWorkNow && !liveTurn.isStreaming
         if marksAnswer, !answerRuleRow.isKnown { answerRuleRow = (true, answerRuleRowID()) }
         guard marksAnswer, let index = answerRuleRow.id.flatMap({ itemIndexByID[$0] }), index > 0,
               layoutEngine.entries.indices.contains(index)

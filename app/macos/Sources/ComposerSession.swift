@@ -1895,7 +1895,7 @@ final class ComposerSession: ObservableObject {
         Date().timeIntervalSince(files ? filePopoverDismissedAt : modelPopoverDismissedAt) < 0.3
     }
 
-    /// Show or hide thinking in the transcript, as bare `/show-thinking` does.
+    /// Show every thought, or go back to what was there before, as bare `/show-thinking` does.
     func toggleThinking() {
         HostRequests.runTerminalCommand("/show-thinking", session: self, client: client)
     }

@@ -61,6 +61,7 @@ struct SessionTitleControls: View {
     @ObservedObject var pane: SessionPane
     @ObservedObject var session: ComposerSession
     @ObservedObject var drawer: Drawer
+    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
     /// Side is above the editor, except where the model is up here and that row comes and goes.
     let showsSide: Bool
     @AppStorage(SessionTitlePins.key) private var pins = SessionTitlePins.standard
@@ -159,11 +160,12 @@ struct SessionTitleControls: View {
     }
 
     private var thinkingButton: some View {
-        let label = pane.showsThinking ? "Hide thinking" : "Show thinking"
+        let display = ThinkingDisplay(shown: pane.showsThinking, folds: transcriptPrefs.foldThoughts)
+        let label = display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)
         return Button { session.toggleThinking() } label: {
             TitleBarGlyph(symbol: pane.showsThinking ? "eye" : "eye.slash")
         }
-        .buttonStyle(TitleBarButtonStyle(active: pane.showsThinking))
+        .buttonStyle(TitleBarButtonStyle(active: display == .shown))
         .help(ShortcutAction.toggleThinking.help(label))
         .accessibilityLabel(label)
     }

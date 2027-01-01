@@ -137,11 +137,26 @@ struct NativeCommandsTests {
         }
     }
 
-    @Test func thinkingCyclesOffAndScrollback() {
-        #expect(NativeCommands.nextThinkingMode(after: "off") == "scrollback")
-        #expect(NativeCommands.nextThinkingMode(after: "scrollback") == "off")
-        #expect(NativeCommands.nextThinkingMode(after: "activity-panel") == "off")
-        #expect(NativeCommands.nextThinkingMode(after: "") == "off")
+    /// The toggle always reaches every thought, and goes back to what was there before.
+    @Test func thinkingTogglesBetweenShownAndTheOneBefore() throws {
+        let suite = "pcode-thinking-toggle-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TranscriptPreferences(defaults: defaults)
+        #expect(preferences.thinkingBeforeShown == .hidden)
+
+        for before in [ThinkingDisplay.autoCollapsed, .hidden] {
+            preferences.changeThinking(from: .shown, to: before)
+            #expect(preferences.changeThinking(from: before) == .shown)
+            #expect(!preferences.foldThoughts)
+            #expect(TranscriptPreferences(defaults: defaults).thinkingBeforeShown == before)
+            #expect(preferences.changeThinking(from: .shown) == before)
+            #expect(preferences.foldThoughts)
+        }
+
+        // Turned off in Settings, it goes back to collapsing.
+        preferences.foldThoughts = false
+        #expect(preferences.changeThinking(from: .shown) == .autoCollapsed)
     }
 
     @Test func shellWords() {
@@ -208,6 +223,7 @@ struct NativeCommandsTests {
     @Test @MainActor func showThinkingUpdatesTranscriptAndTogglesFromCurrentVisibility() {
         let folds = TranscriptPreferences.shared.foldThoughts
         defer { TranscriptPreferences.shared.foldThoughts = folds }
+        TranscriptPreferences.shared.foldThoughts = true
         var currentShown = true
         let recorder = Recorder()
         let context = Self.context(recorder, showThinking: { currentShown })
@@ -225,6 +241,8 @@ struct NativeCommandsTests {
         #expect(NativeCommands.run("/show-thinking", context: context))
         #expect(recorder.actions.last == .setThinking(true))
         #expect((recorder.notified.last?.1.first as? String) == "scrollback")
+        #expect(!TranscriptPreferences.shared.foldThoughts)
+        #expect(recorder.toasts.last == "Thinking: on.")
 
         // `on` and `auto` both show it; which one is the app's own setting, and hiding keeps it.
         for (argument, folds) in [("on", false), ("auto", true)] {

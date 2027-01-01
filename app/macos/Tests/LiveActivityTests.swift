@@ -132,13 +132,9 @@ extension TranscriptTests {
         #expect(abs(color.alphaComponent - ThinkingCardView.foregroundAlpha) < 0.01)
     }
 
-    /// The app shows thinking unless `show_thinking` says `off`: an unset preference, the
-    /// terminal's `scrollback` default and its `activity-panel` mode all show it, and a
-    /// reader who turned it off is left alone.
-    @Test func thinkingShowsUnlessTurnedOff() {
-        #expect(ThinkingVisibility.resolveInitialVisibility(
-            hostEntryMode: nil, composerMode: nil, rememberedHostVisibility: nil,
-            defaultVisibility: { ThinkingVisibility.isShown(optionalMode: nil) ?? true }))
+    /// The terminal's `scrollback` and `activity-panel` modes both show thinking in the app;
+    /// only `off` hides it, whatever was there before.
+    @Test func onlyOffHidesThinking() {
         #expect(ThinkingVisibility.isShown(mode: "scrollback"))
         #expect(ThinkingVisibility.isShown(mode: "activity-panel"))
         #expect(!ThinkingVisibility.isShown(mode: "off"))

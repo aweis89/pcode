@@ -48,6 +48,36 @@ import Testing
 
     private func note(_ text: String = "Next.") { reducer.apply(.message(markdown: text), reveal: false) }
 
+    /// Showing every thought reaches the ones in finished turns, which fold again afterwards.
+    @Test func showingEveryThoughtOpensFinishedTurns() {
+        func finishTurn() {
+            reducer.apply(.thinking(text: Self.long, elapsedSeconds: 6), reveal: false)
+            for id in ["t1", "t2"] {
+                call(id)
+                reducer.apply(.toolSummary(
+                    callID: id, parentCallID: "", name: "read_file", detail: "a.py", command: "", failed: false,
+                    elapsedSeconds: 1, error: "", result: "", isBackgroundJob: false), reveal: false)
+                // Two rows even with the thought hidden: a turn's only call isn't folded.
+                note("Next.")
+            }
+            note("Done.")
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+        finishTurn()
+        for hides in [false, true] {
+            doc.foldsThoughts = true
+            doc.showThinking = !hides
+            #expect(thoughts.isEmpty)
+            #expect(doc.items.contains { $0.id.hasPrefix("turn-work-") })
+
+            doc.foldsThoughts = false
+            doc.showThinking = true
+            #expect(thoughts.count == 1)
+            #expect(card?.look == .open)
+            #expect(!doc.items.contains { $0.id.hasPrefix("turn-work-") })
+        }
+    }
+
     @Test func foldsOnceSomethingFollows() throws {
         reducer.apply(.thinkingDelta(Self.long), reveal: false)
         #expect(card?.look == .live)

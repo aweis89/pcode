@@ -53,8 +53,8 @@ By default (`diff_dedent on`), each hunk strips indentation shared by all its li
 | Mode | Shows |
 | --- | --- |
 | `activity-panel` | The newest thought, faded and quoted (`❝`), on up to `thinking_max_lines` (default 10) rows inside the [activity panel](commands.md#activity-panel) |
-| `scrollback` (default) | Full exposed thinking streamed into scrollback in a dim style (no row limit) |
-| `off` | Nothing, and pcode asks the provider for nothing extra (on Gemini, an explicit `/effort` still returns summaries) |
+| `scrollback` | Full exposed thinking streamed into scrollback in a dim style (no row limit) |
+| `off` (default) | Nothing, and pcode asks the provider for nothing extra (on Gemini, an explicit `/effort` still returns summaries) |
 
 In `activity-panel` mode, the latest thought stays visible across subsequent tool calls and clears once reply prose streams (after sitting briefly so it doesn't flash past). Sub-agent thinking stays in `/agents`, not the parent transcript.
 
@@ -64,7 +64,7 @@ Provider behavior:
 - **`claude:`, `openai:`, `openai-responses:`, `openai-codex:`, `google:`, `google-cloud:`, `antigravity:`:** stream the summaries or thought text each provider exposes (`openai-codex:` always requests summaries; unverified OpenAI API orgs may need `off`).
 
 ```sh
-pcode config set show_thinking activity-panel   # Default is scrollback
+pcode config set show_thinking activity-panel   # Default is off
 ```
 
 Switching into or out of `scrollback` saves the default and retroactively redraws retained scrollback, revealing or hiding earlier thinking mid-turn without duplicating output.

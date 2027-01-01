@@ -18,6 +18,7 @@ struct NativeActivityStrip: View {
     var interactive: Bool = true
     @ObservedObject var session: ComposerSession
     @ObservedObject var btwDrawer: Drawer
+    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
     @ObservedObject var commandsStore: InspectorCommandsStore
     var agentsStore: InspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
@@ -147,7 +148,10 @@ struct NativeActivityStrip: View {
                 }
                 if sideHidden { Button("Open Side Thread") { session.toggleBtw() } }
                 if offersThinking {
-                    Button(showsThinking ? "Hide Thinking" : "Show Thinking") { session.toggleThinking() }
+                    let display = ThinkingDisplay(shown: showsThinking, folds: transcriptPrefs.foldThoughts)
+                    Button(display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)) {
+                        session.toggleThinking()
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -395,15 +399,20 @@ struct JobsStripPill: View {
     }
 }
 
-/// Show/hide thinking pill on the trailing edge of the status strip above the composer.
+/// Pill that shows every thought, or goes back to what was there before, on the trailing edge of
+/// the status strip above the composer.
 struct ThinkingToggle: View {
+    /// Whether thinking shows at all, in full or folded.
     let shown: Bool
     let action: () -> Void
 
+    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
     @State private var hovered = false
     @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
+        let display = ThinkingDisplay(shown: shown, folds: transcriptPrefs.foldThoughts)
+        let label = display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)
         Button(action: action) {
             HStack(spacing: 3.5) {
                 Image(systemName: shown ? "eye" : "eye.slash")
@@ -415,7 +424,7 @@ struct ThinkingToggle: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(.secondary.opacity(shown ? 0.85 : 0.62))
+            .foregroundStyle(.secondary.opacity(display == .shown ? 0.85 : 0.62))
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(
@@ -425,8 +434,8 @@ struct ThinkingToggle: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(shown ? "Hide thinking (/show-thinking)" : "Show thinking (/show-thinking)")
-        .accessibilityLabel(shown ? "Hide thinking" : "Show thinking")
+        .help("\(label) (/show-thinking)")
+        .accessibilityLabel(label)
     }
 }
 

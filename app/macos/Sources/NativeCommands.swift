@@ -71,7 +71,7 @@ enum NativeCommands {
         case copy
         /// `/config list|diff|get|set|unset ...`: `pcode config` run for its output.
         case config([String])
-        /// `/show-thinking [on|auto|off]`: nil toggles between hidden and shown.
+        /// `/show-thinking [on|auto|off]`: nil toggles between `on` and the one before it.
         case thinking(ThinkingDisplay?)
         /// `/group-tools [on|off]`: nil toggles.
         case groupTools(Bool?)
@@ -240,12 +240,6 @@ enum NativeCommands {
         }
     }
 
-    /// The mode bare `/show-thinking` moves to. The app shows thinking or not, so
-    /// it cycles off and scrollback, as pcode's editor does inside the app.
-    static func nextThinkingMode(after current: String) -> String {
-        current == "off" ? "scrollback" : "off"
-    }
-
     /// `shlex.split`, enough for `/config set KEY VALUE`: whitespace-separated words,
     /// single or double quotes grouping, backslash escaping outside single quotes.
     static func shellWords(_ text: String) -> [String] {
@@ -314,23 +308,18 @@ enum NativeCommands {
         case .config(let arguments):
             runConfig(arguments, context: context)
         case .thinking(let wanted):
-            let current: String
-            if let shown = context.showThinking() {
-                current = shown ? "scrollback" : "off"
-            } else {
-                current = context.state().thinkingMode
-            }
-            let next = wanted.map { $0 == .hidden ? "off" : "scrollback" } ?? nextThinkingMode(after: current)
             // Whether thoughts fold is the app's own; the host only knows shown or not.
             let preferences = TranscriptPreferences.shared
-            if let wanted, wanted != .hidden { preferences.foldThoughts = wanted == .autoCollapsed }
+            let isShown = context.showThinking() ?? ThinkingVisibility.isShown(mode: context.state().thinkingMode)
+            let display = preferences.changeThinking(
+                from: ThinkingDisplay(shown: isShown, folds: preferences.foldThoughts), to: wanted)
+            let mode = display == .hidden ? "off" : "scrollback"
             // Tell the host so it asks the provider for what the mode needs and syncs any
             // attached terminals, and update this pane's transcript directly so detached/stopped
             // sessions and live panes re-render without waiting on a round-trip.
-            context.notify("set_thinking", [next])
-            context.savePreference("show_thinking", next)
-            context.perform(.setThinking(ThinkingVisibility.isShown(mode: next)))
-            let display = ThinkingDisplay(shown: ThinkingVisibility.isShown(mode: next), folds: preferences.foldThoughts)
+            context.notify("set_thinking", [mode])
+            context.savePreference("show_thinking", mode)
+            context.perform(.setThinking(display != .hidden))
             context.toast("Thinking: \(display.rawValue).")
         case .groupTools(let wanted):
             let preferences = TranscriptPreferences.shared

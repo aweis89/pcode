@@ -70,6 +70,7 @@ final class TranscriptPreferences: ObservableObject {
         static let foldFinishedWork = "PCodeTranscriptFoldFinishedWork"
         static let foldSections = "PCodeTranscriptFoldSections"
         static let foldThoughts = "PCodeTranscriptFoldThoughts"
+        static let thinkingBeforeShown = "PCodeTranscriptThinkingBeforeShown"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -135,7 +136,32 @@ final class TranscriptPreferences: ObservableObject {
         didSet {
             guard foldThoughts != oldValue else { return }
             defaults.set(foldThoughts, forKey: Keys.foldThoughts)
+            if !foldThoughts { thinkingBeforeShown = .autoCollapsed }
         }
+    }
+
+    /// What the thinking toggle goes back to from showing every thought.
+    @Published private(set) var thinkingBeforeShown: ThinkingDisplay {
+        didSet {
+            guard thinkingBeforeShown != oldValue else { return }
+            defaults.set(thinkingBeforeShown.rawValue, forKey: Keys.thinkingBeforeShown)
+        }
+    }
+
+    /// Move from `current` to `wanted`, or without one, toggle between showing every thought
+    /// and what was there before. Returns the new display; whether thinking shows at all is
+    /// the session's to apply.
+    @discardableResult
+    func changeThinking(from current: ThinkingDisplay, to wanted: ThinkingDisplay? = nil) -> ThinkingDisplay {
+        let next = wanted ?? (current == .shown ? thinkingBeforeShown : .shown)
+        switch next {
+        case .shown: foldThoughts = false
+        case .autoCollapsed: foldThoughts = true
+        // Folding is for every session, so undo what showing this one did to the others.
+        case .hidden: if wanted == nil { foldThoughts = true }
+        }
+        if next == .shown, current != .shown { thinkingBeforeShown = current }
+        return next
     }
 
     /// When `true` (default off), a group's summary cross-fades to its new text as a tool
@@ -224,6 +250,8 @@ final class TranscriptPreferences: ObservableObject {
         }
         self.foldFinishedWork = defaults.object(forKey: Keys.foldFinishedWork) as? Bool ?? true
         self.foldThoughts = defaults.object(forKey: Keys.foldThoughts) as? Bool ?? true
+        self.thinkingBeforeShown = defaults.string(forKey: Keys.thinkingBeforeShown)
+            .flatMap(ThinkingDisplay.init(rawValue:)) ?? .hidden
         self.foldSections = defaults.object(forKey: Keys.foldSections) as? Bool ?? true
         // Only when there: removing nothing still posts a change, and `SettingsChanges` reads on each one.
         if defaults.object(forKey: Keys.legacyDemoteNotes) != nil { defaults.removeObject(forKey: Keys.legacyDemoteNotes) }

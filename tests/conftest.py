@@ -296,7 +296,7 @@ def isolated_preferences(monkeypatch, tmp_path, request):
         "group_tools",
         replace_setting(preferences.SETTINGS["group_tools"], default="off"),
     )
-    # Scrollback is the shipped default, but most layout and model-settings tests
+    # Off is the shipped default, but most layout and model-settings tests
     # assert on the activity-panel thought row and on no thinking budget.
     monkeypatch.setitem(
         preferences.SETTINGS,

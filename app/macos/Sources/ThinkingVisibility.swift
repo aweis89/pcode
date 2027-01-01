@@ -18,6 +18,12 @@ enum ThinkingDisplay: String, CaseIterable {
         case .hidden: "Hide"
         }
     }
+
+    /// What the thinking toggle does from here, `before` being what it goes back to.
+    func toggleLabel(before: ThinkingDisplay) -> String {
+        guard self == .shown else { return "Show thinking" }
+        return before == .hidden ? "Hide thinking" : "Auto-collapse thinking"
+    }
 }
 
 /// pcode's `show_thinking` preference as Pcode.app's transcript reads it: `off` hides
@@ -93,7 +99,7 @@ enum ThinkingVisibility {
         guard let data = try? Data(contentsOf: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let mode = json["show_thinking"] as? String
-        else { return true }
+        else { return false }
         return isShown(mode: mode)
     }
 }

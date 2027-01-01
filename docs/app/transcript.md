@@ -72,11 +72,11 @@ Choose how thinking shows with **Change** in the [**ⓘ** card](sessions.md) or 
 
 | Choice | Command | What you see |
 |---|---|---|
-| **Show** | `/show-thinking on` | Every thought in full |
-| **Auto-collapse** (default) | `/show-thinking auto` | The current thought in full, earlier steps in one row |
-| **Hide** | `/show-thinking off` | No thoughts |
+| **Show** | `/show-thinking on` | Every thought in full, with finished turns left open so you can see them |
+| **Auto-collapse** | `/show-thinking auto` | The current thought in full, earlier steps in one row |
+| **Hide** (default) | `/show-thinking off` | No thoughts |
 
-`⌃⌘T` and the eye in the title bar hide thinking and bring it back (in Peek, there is a button above the composer). Hidden thoughts stay recorded and appear immediately when turned back on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.
+`⌃⌘T` and the eye in the title bar switch between Show and whichever of the other two you had before (in Peek, there is a button above the composer). Thoughts recorded while hidden appear immediately. Models on a direct API key (`anthropic:`, `openai:`, some Google) are only asked for readable thoughts while thinking isn't hidden, so there you see them from the next turn on. **Collapse finished thoughts** in **Settings > Transcript** switches between Show and Auto-collapse for every session.
 
 Click the people icon on a session, or in the title bar when the sidebar is hidden, to open [Activity → Sub-agents](activity.md). Expand an agent to inspect its work or choose **Full transcript** to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌥⌘[` and `⌥⌘]`, or tap `⌃` and press `,` or `.`, to cycle through Main and the workers. In the transcript, the line where the work was handed out ticks agents off as they finish; click it to see each one.
 

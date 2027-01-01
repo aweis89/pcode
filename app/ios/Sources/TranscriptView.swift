@@ -38,7 +38,7 @@ struct TranscriptView: View {
         geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
     }
 
-    @AppStorage("thinkingDisplay") private var thinking = ThinkingDisplay.autoCollapsed
+    @AppStorage("thinkingDisplay") private var thinking = ThinkingDisplay.hidden
     @State private var showingUsage = false
     let session: String
     var roomForInspector = false

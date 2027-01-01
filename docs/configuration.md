@@ -171,7 +171,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `spinner` | `dots` | Status row spinner: Rich name (`dots`, `line`, `point`) or Kitty smooth style (`helix`, `gyro`, `octa`, `swept`, `dual`, `orbit`, `wave`, `comet`). Next launch |
 | `tool_spinner` | `arc` | Spinner for running tool rows and terminal waits. Next launch |
 | `smooth_spinner` | `auto` | `auto`, `off` (Kitty Graphics Protocol smooth spinners in Ghostty/kitty outside tmux; next launch) |
-| `show_thinking` | `scrollback` | `off`, `activity-panel`, `scrollback` (`/show-thinking` or Ctrl+T) |
+| `show_thinking` | `off` | `off`, `activity-panel`, `scrollback` (`/show-thinking` or Ctrl+T) |
 | `thinking_max_lines` | `10` | Max thinking rows in `activity-panel` mode, or a screen fraction (`0.2`). Next launch |
 | `show_edits` | `on` | `on`, `off` (show file edit diffs in scrollback; Ctrl+Z or `/show-edits`) |
 | `live_edits` | `off` | `on`, `off` (preview edits while the model streams them; applies immediately) |

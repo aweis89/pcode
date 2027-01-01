@@ -190,7 +190,7 @@ live Peek card when focused.
 | --- | --- |
 | `⌘L` | Open the model picker |
 | `⌥⌘N` / `⌥⌘P` | Increase / decrease reasoning effort |
-| `⌃⌘T` | Show or hide thinking |
+| `⌃⌘T` | Show every thought, or go back to hiding or auto-collapsing them |
 | `⇧⌘A` | Open the `@` file picker |
 | `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
 | `⌃` then `v` | Dictate: again to stop |

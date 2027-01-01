@@ -2471,7 +2471,9 @@ private struct ClosedSessionPeekCard<Header: View>: View {
                 plan: currentPlan,
                 showsThinking: effectiveShowThinking,
                 onToggleThinking: {
-                    showsThinking = !effectiveShowThinking
+                    let preferences = TranscriptPreferences.shared
+                    let current = ThinkingDisplay(shown: effectiveShowThinking, folds: preferences.foldThoughts)
+                    showsThinking = preferences.changeThinking(from: current) != .hidden
                 },
                 onWake: onWake
             )

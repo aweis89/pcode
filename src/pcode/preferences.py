@@ -893,7 +893,7 @@ SETTINGS = {
         "(auto: on when supported, else Rich spinners)",
     ),
     "show_thinking": Setting(
-        "scrollback",
+        "off",
         THINKING_MODES,
         description="Where the model's thinking shows: its own rows in the activity panel, "
         "streamed into scrollback, or nowhere",
@@ -1754,7 +1754,7 @@ def apply_effort(agent, model: str, effort: str | None) -> None:
 
 
 # Claude models whose thinking is on with no `thinking` field, per Anthropic's
-# thinking docs. The status line (the default mode) only asks these for
+# thinking docs. The status line (`activity-panel`) only asks these for
 # readable thinking: on the rest, asking would turn thinking on, which costs
 # tokens and is refused alongside a non-default temperature.
 ANTHROPIC_THINKS_BY_DEFAULT = re.compile(
