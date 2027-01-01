@@ -45,7 +45,6 @@ struct ModelPill: View {
     let choice: ModelChoice
     let onChange: (ModelChoice) async -> String?
     @State private var isPicking = false
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @Environment(Gateway.self) private var gateway
 
@@ -70,7 +69,9 @@ struct ModelPill: View {
         .accessibilityIdentifier("model")
         .popover(isPresented: $isPicking) {
             ModelPicker(choice: choice, onChange: onChange)
-                .frame(width: sizeClass == .regular ? 400 : nil, height: sizeClass == .regular ? 480 : nil)
+                // Ideal, so that a popover takes it and a sheet doesn't. The size class can't tell
+                // them apart: it is compact in an iPad's sheet, over which this is still a popover.
+                .frame(idealWidth: 400, idealHeight: 480)
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.medium, .large])
         }

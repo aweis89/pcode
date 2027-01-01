@@ -39,7 +39,7 @@ final class SessionUITests: XCTestCase {
         field.tap()
         field.typeText(try link(name: "First Mac"))
         app.buttons["Connect"].tap()
-        let new = app.buttons["New Session"]
+        let new = app.buttons["New Session"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 10))
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
@@ -51,8 +51,8 @@ final class SessionUITests: XCTestCase {
         field.tap()
         field.typeText(try link(name: "Second Mac", url: "ws://127.0.0.1:9"))
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["New Session"].isEnabled)
+        XCTAssertTrue(app.buttons["New Session"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["New Session"].firstMatch.isEnabled)
         app.buttons["Connection"].tap()
         attach("computers")
         let first = app.buttons.matching(identifier: "computer")
@@ -63,7 +63,7 @@ final class SessionUITests: XCTestCase {
         attach("one of them answers")
         first.tap()
         let enabled = expectation(
-            for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["New Session"])
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: app.buttons["New Session"].firstMatch)
         wait(for: [enabled], timeout: 15)
         remove()
         remove()
@@ -74,7 +74,7 @@ final class SessionUITests: XCTestCase {
     func testAStartedSessionStaysUp() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
-        let new = app.buttons["New Session"]
+        let new = app.buttons["New Session"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
@@ -125,7 +125,7 @@ final class SessionUITests: XCTestCase {
     func testAStartedSessionShowsItsMessageAtOnce() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
-        let new = app.buttons["New Session"]
+        let new = app.buttons["New Session"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
@@ -151,6 +151,24 @@ final class SessionUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(transcriptText(matching: "Ready to go\\.?").firstMatch.waitForExistence(timeout: 5))
         attach("opened again")
+    }
+
+    /// On iPad the picker is a popover over the sheet, which once shrank to its Done button.
+    func testPickingAModelForANewSession() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let new = app.buttons["New Session"].firstMatch
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        openPicker()
+        attach("new session's model picker")
+        XCTAssertGreaterThan(app.navigationBars["Model"].frame.width, 300)
+        pick("claude:claude-haiku-5-5")
+        XCTAssertTrue(app.navigationBars["Model"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["model"].label.localizedCaseInsensitiveContains("haiku"))
+        attach("model picked")
     }
 
     /// Use a full-size iPad simulator and a throwaway server with two saved sessions.
@@ -425,7 +443,7 @@ final class SessionUITests: XCTestCase {
         field.tap()
         field.typeText("Not sent yet")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["New Session"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["New Session"].firstMatch.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         XCTAssertEqual(field.value as? String, "Not sent yet")
@@ -435,7 +453,7 @@ final class SessionUITests: XCTestCase {
     func testAttachingPicturesToMessages() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
-        let new = app.buttons["New Session"]
+        let new = app.buttons["New Session"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
@@ -474,7 +492,7 @@ final class SessionUITests: XCTestCase {
     func testChangesAreShownAndSendingDoesNotBlock() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()
-        let new = app.buttons["New Session"]
+        let new = app.buttons["New Session"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
