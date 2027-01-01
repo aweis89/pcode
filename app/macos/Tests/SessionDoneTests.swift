@@ -203,6 +203,17 @@ struct SessionDoneTests {
         ])
     }
 
+    @Test func pinsAreSortedByStatus() {
+        let sections = SidebarGrouping.todoSections([
+            candidate("idle", pinned: true, days: 0.1),
+            candidate("running", pinned: true, activity: .running, days: 1),
+            candidate("unread", pinned: true, unread: true, days: 2),
+            candidate("waiting", pinned: true, activity: .waiting, days: 3),
+        ])
+        #expect(sections.map(\.kind) == [.pinned, .todo])
+        #expect(sections.first?.ids == ["waiting", "unread", "running", "idle"])
+    }
+
     @Test func readingAReplyDoesNotMoveItsRow() {
         for unread in [true, false] {
             let sections = SidebarGrouping.todoSections(

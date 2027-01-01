@@ -237,6 +237,15 @@ struct SidebarRowFacts {
         return status.needsAction && !workNeedsAction(id) ? nil : status
     }
 
+    /// Whether `row` waits on the user: a question, a failure, or work to review.
+    func needsUser(_ row: SidebarRow) -> Bool {
+        switch activity(for: row) {
+        case .waiting, .failed: return true
+        case .running: return false
+        case .idle: return workStatus(for: row)?.needsAction == true
+        }
+    }
+
     /// Only clear replies whose change is verified, never a draft or a live request.
     func canMarkCompletedRead(_ row: SidebarRow) -> Bool {
         guard let id = row.sessionID, let item = reviewItems[id], item.snapshot.isDeliveredChange,

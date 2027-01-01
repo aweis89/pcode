@@ -35,6 +35,9 @@ struct SidebarTests {
         #expect(rows("b") == ["b"])
         #expect(rows("new-1") == ["b"]) // Opened by its host's name.
         #expect(rows(nil, folded: false) == ["a", "b"])
+        // A pin that needs the user is never folded away.
+        #expect(Sidebar.rows(in: pinned, folded: true, open: "b", lastRead: nil, needsUser: { $0.id == "a" })
+            .map(\.id) == ["a", "b"])
     }
 
     @Test func foldedReadShowsTheOpenSessionElseTheLastRead() {
