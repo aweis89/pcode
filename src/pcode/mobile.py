@@ -76,8 +76,8 @@ From the app:
     {"type": "stop", "session": id, "tag": str}
     {"type": "options", "project": path, "model": str, "tag": str}   # what a start would get
     {"type": "start", "project": path, "tag": str, "text": str}   # its first message; optional
-                                                        # "model", "effort", "sandbox": bool
-                                                        # and "context_limit": tokens
+                                                        # "model", "effort" and
+                                                        # "context_limit": tokens
     {"type": "fork", "session": id, "tag": str}         # optional "turn", "text",
                                                         # "model" and "effort"
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
@@ -154,7 +154,6 @@ from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
 from pcode.mobile_options import (
     TUNE_SECONDS,
-    host_flags,
     limit_context,
     start_options,
     start_problem,
@@ -360,14 +359,14 @@ async def _spawn_host(folder: Path, *options: str) -> dict:
     return reply
 
 
-async def start_session(project: str, model: str = "", *flags: str) -> HostEntry:
+async def start_session(project: str, model: str = "") -> HostEntry:
     """A new session in `project`, once it has finished starting."""
     from pcode.remote import HostError, stop_entry
     from pcode.rpc import RemoteError
 
     options = ("--model", model) if model else ()
     entry, error = await _started(
-        await _spawn_host(Path(project), "--workspace", project, *options, *flags)
+        await _spawn_host(Path(project), "--workspace", project, *options)
     )
     if error:
         with contextlib.suppress(HostError, RemoteError, OSError):
@@ -758,7 +757,7 @@ class _Connection:
             elif problem := start_problem(message):
                 error = problem
             else:
-                entry = await start_session(message["project"], model, *host_flags(message))
+                entry = await start_session(message["project"], model)
                 identity = entry.id
                 self._keeper.keep(entry)
                 if effort:

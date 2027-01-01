@@ -1038,24 +1038,19 @@ struct ModelsTests {
         #expect(gateway.drafts["s"] == "queued text\n\nnew draft")
     }
 
-    @Test func aNewSessionStartsWithWhatWasOnScreen() throws {
+    @Test func aNewSessionStartsWithTheLimitThatWasOnScreen() throws {
         let message = try decode(#"""
             {"type": "done", "tag": "t", "error": "", "options":
-              {"sandbox": true, "context": {"limit": 400000, "minimum": 50000, "maximum": 1000000}}}
+              {"context": {"limit": 400000, "minimum": 50000, "maximum": 1000000}}}
             """#)
-        let options = StartOptions(
-            sandbox: true, context: .init(limit: 400_000, minimum: 50_000, maximum: 1_000_000))
+        let options = StartOptions(context: .init(limit: 400_000, minimum: 50_000, maximum: 1_000_000))
         #expect(message == .done(tag: "t", error: "", session: nil, options: options))
-        #expect(StartSettings().payload(options) == StartSettings(contextLimit: nil, sandbox: true))
+        #expect(StartSettings().payload(options) == StartSettings())
         // A limit set for a model with more room.
-        let small = StartOptions(
-            sandbox: true, context: .init(limit: 200_000, minimum: 50_000, maximum: 200_000))
-        #expect(StartSettings(contextLimit: 700_000, sandbox: false).payload(small)
-            == StartSettings(contextLimit: 200_000, sandbox: false))
-        #expect(StartSettings().payload(nil) == StartSettings())
-        #expect(StartSettings().payload(StartOptions(sandbox: false, context: nil)) == StartSettings())
-        let unknown = try decode(#"{"type": "done", "tag": "t", "error": "", "options": {"sandbox": false, "context": null}}"#)
-        #expect(unknown == .done(
-            tag: "t", error: "", session: nil, options: StartOptions(sandbox: false, context: nil)))
+        let small = StartOptions(context: .init(limit: 200_000, minimum: 50_000, maximum: 200_000))
+        #expect(StartSettings(contextLimit: 700_000).payload(small) == StartSettings(contextLimit: 200_000))
+        #expect(StartSettings(contextLimit: 700_000).payload(nil) == StartSettings(contextLimit: 700_000))
+        let unknown = try decode(#"{"type": "done", "tag": "t", "error": "", "options": {"context": null}}"#)
+        #expect(unknown == .done(tag: "t", error: "", session: nil, options: StartOptions(context: nil)))
     }
 }

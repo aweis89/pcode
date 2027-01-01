@@ -12,7 +12,7 @@ from test_session_host import Script, start_host, stop_host
 from test_session_host import host_dir as host_dir
 
 from pcode import mobile
-from pcode.mobile_options import host_flags, limit_context, start_options, start_problem
+from pcode.mobile_options import limit_context, start_options, start_problem
 from pcode.preferences import update_preferences
 from pcode.remote import request_host
 
@@ -28,9 +28,9 @@ def options(project, model="function:script") -> dict:
 
 def test_options_are_the_saved_defaults_within_the_models_window(tmp_path):
     full = {"limit": 300_000, "minimum": 50_000, "maximum": 300_000}
-    assert options(tmp_path) == {"sandbox": False, "context": full}
-    update_preferences({"autocompact_tokens": "200000", "sandbox": "on"})
-    assert options(tmp_path) == {"sandbox": True, "context": {**full, "limit": 200_000}}
+    assert options(tmp_path) == {"context": full}
+    update_preferences({"autocompact_tokens": "200000"})
+    assert options(tmp_path) == {"context": {**full, "limit": 200_000}}
     # Off, it fills the window.
     update_preferences({"autocompact": "off"})
     assert options(tmp_path)["context"] == full
@@ -50,13 +50,9 @@ def test_a_window_that_is_not_known_has_no_limit_to_set(tmp_path, monkeypatch):
 
 
 def test_only_sound_values_reach_the_host():
-    assert start_problem({}) == start_problem({"context_limit": 60_000, "sandbox": False}) == ""
+    assert start_problem({}) == start_problem({"context_limit": 60_000}) == ""
     for limit in ("60000", 1, True, 60_000.0):
         assert "context limit" in start_problem({"context_limit": limit})
-    assert "sandbox" in start_problem({"sandbox": "off"})
-    assert [host_flags({"sandbox": value}) for value in (None, True, False)] == [
-        (), ("--sandbox",), ("--no-sandbox",),
-    ]  # fmt: skip
 
 
 def test_a_limit_set_before_the_window_is_known_is_kept(tmp_path, host_dir, monkeypatch):
@@ -106,9 +102,9 @@ def test_a_session_starts_with_what_was_set_on_the_phone(tmp_path, host_dir, mon
                 start = {"type": "start", "project": project, "text": "hi"}
                 assert "context limit" in (await ask(**start, context_limit=5))["error"]
                 assert spawned == []
-                done = await ask(**start, context_limit=120_000, sandbox=True)
+                done = await ask(**start, context_limit=120_000)
                 assert done["error"] == ""
-                assert spawned == [("--workspace", project, "--sandbox")]
+                assert spawned == [("--workspace", project)]
                 state = (await request_host(host.entry, "peek"))["context_limit"]
                 assert (state["limit"], state["own"]) == (120_000, True)
         finally:

@@ -186,12 +186,6 @@ final class SessionUITests: XCTestCase {
         let before = limit.value as? String
         limit.adjust(toNormalizedSliderPosition: 0.3)
         XCTAssertNotEqual(limit.value as? String, before)
-        let sandbox = app.switches["sandbox"]
-        if !sandbox.isHittable { app.swipeUp() }
-        let wasOn = sandbox.value as? String
-        // The row is the switch to accessibility, but only its end takes a tap.
-        sandbox.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        XCTAssertNotEqual(sandbox.value as? String, wasOn)
         attach("settings changed")
         app.buttons["Reset context limit"].tap()
         XCTAssertEqual(limit.value as? String, before)
