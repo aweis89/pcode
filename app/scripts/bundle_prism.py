@@ -33,8 +33,8 @@ COMMON = """
 # These change a common language for good, for the sake of a dialect or its comments. Not all of
 # them say so in `components.json`.
 ADD_ONS = {
-    "cilkc", "cilkcpp", "css-extras", "javadoc", "javadoclike", "jsdoc", "js-extras", "js-templates",
-    "opencl", "phpdoc", "php-extras", "xml-doc",
+    "cilkc", "cilkcpp", "css-extras", "javadoc", "javadoclike", "jsdoc", "js-extras",
+    "js-templates", "opencl", "phpdoc", "php-extras", "xml-doc",
 }  # fmt: skip
 
 SCRIPTS = Path(__file__).resolve().parent
