@@ -2,6 +2,8 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var quoteSelection: Binding<MessageQuote?>?
+    @Entry var sideQuoteSelection: Binding<MessageQuote?>?
+    @Entry var quoteActionTitle = "Add to Message"
     @Entry var quoteSource: PromptQuote.Origin = .reply
     @Entry var isBlockQuote = false
 }
@@ -30,6 +32,8 @@ struct TranscriptText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.picked = context.environment.quoteSelection
+        context.coordinator.sidePicked = context.environment.sideQuoteSelection
+        context.coordinator.quoteActionTitle = context.environment.quoteActionTitle
         context.coordinator.source = context.environment.quoteSource
         let limit = context.environment.lineLimit ?? 0
         if view.textContainer.maximumNumberOfLines != limit {
@@ -84,6 +88,8 @@ struct TranscriptText: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
+        var sidePicked: Binding<MessageQuote?>?
+        var quoteActionTitle = "Add to Message"
         var source = PromptQuote.Origin.reply
         private var naturalSize: CGSize?
         /// Heights by width, for the text there is now.
@@ -131,14 +137,26 @@ struct TranscriptText: UIViewRepresentable {
         func textView(
             _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard let picked, let selection = Range(range, in: textView.text),
+            guard picked != nil || sidePicked != nil,
+                  let selection = Range(range, in: textView.text),
                   let quote = MessageQuote(String(textView.text[selection]), from: source) else { return nil }
-            let action = UIAction(title: "Add to Message", image: UIImage(systemName: "text.quote")) {
-                [weak textView] _ in
-                textView?.resignFirstResponder()
-                picked.wrappedValue = quote
+            var actions: [UIMenuElement] = []
+            if let picked {
+                actions.append(UIAction(title: quoteActionTitle, image: UIImage(systemName: "text.quote")) {
+                    [weak textView] _ in
+                    textView?.resignFirstResponder()
+                    picked.wrappedValue = quote
+                })
             }
-            return UIMenu(children: [action] + suggestedActions)
+            if let sidePicked {
+                actions.append(UIAction(
+                    title: "Ask in Side Thread", image: UIImage(systemName: "arrow.turn.down.right")
+                ) { [weak textView] _ in
+                    textView?.resignFirstResponder()
+                    sidePicked.wrappedValue = quote
+                })
+            }
+            return UIMenu(children: actions + suggestedActions)
         }
     }
 }

@@ -347,6 +347,14 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   `question` on session rows and as a live message for the open session, and
   `dismiss_question`). Answering sends the same shared `AnsweredQuestion.format` plain-text
   reply as Pcode.app so both devices render the styled Q&A bubble and the first answer wins.
+- **Side threads (`/btw`) adapt to the detail container's width** (`SessionInspector.sideSplitThreshold = 880`,
+  advertised as `"asides": true` in `hello`). At 880 pt and up (13-inch portrait iPad at 1024 pt,
+  11-inch landscape with sidebar at ~882 pt), `/btw` docks as a right-hand column of
+  `min(380, max(340, detailWidth - 540))`, mutually exclusive with Work and Changes; below 880 pt
+  (11-inch portrait iPad, iPhone, narrow Split View), it opens as an interactive `.medium`/`.large`
+  sheet that keeps main scrollable behind `.medium`. Single-model target overrides, Summarize/Merge,
+  Reference in New Session, text-selection quoting both ways, and saved journal `btw:` threads all
+  work; main Stop (`cancel_turn`) no longer cancels running side threads.
 - **No Wake button.** Wake on LAN is a broadcast on the local network, which Tailscale
   doesn't carry and iOS allows only with an entitlement. Another awake Mac on the same
   network could send it one day. Until then the app says to keep the Mac awake.
@@ -362,6 +370,4 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 1. Approvals, asked of every device at once with the first answer winning.
 2. The relay for everyone, in place of Tailscale: a prototype is in [relay.md](relay.md).
 3. Push notifications (needs a paid developer account).
-4. A stop that does nothing once the turn is over: tapped just too late, it now
-   cancels a side question running beside it, as Ctrl+C does.
-5. Earlier history.
+4. Earlier history.

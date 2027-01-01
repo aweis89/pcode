@@ -45,6 +45,13 @@ struct ModelPill: View {
     let choice: ModelChoice
     /// The Mac is being asked which model it is.
     var isLoading = false
+    /// Side threads only run on single models (`provider:model`), not `auto` or `team:*`.
+    var allowTeamsAndAuto = true
+    /// Label for the default/inherited option (e.g. `"Same as chat"` for `/btw`), always shown
+    /// even when the conversation runs `auto` or a team whose underlying model isn't named.
+    var defaultLabel: String? = nil
+    /// Underlying model ID when `defaultLabel` is set, shown beside it (e.g. `Same · Opus 5.6`).
+    var inheritedModel: String? = nil
     let onChange: (ModelChoice) async -> String?
     @State private var isPicking = false
 
@@ -70,7 +77,9 @@ struct ModelPill: View {
         .disabled(gateway.models.isEmpty)
         .accessibilityIdentifier("model")
         .popover(isPresented: $isPicking) {
-            ModelPicker(choice: choice, onChange: onChange)
+            ModelPicker(
+                choice: choice, allowTeamsAndAuto: allowTeamsAndAuto,
+                defaultLabel: defaultLabel, inheritedModel: inheritedModel, onChange: onChange)
                 // Ideal, so that a popover takes it and a sheet doesn't. The size class can't tell
                 // them apart: it is compact in an iPad's sheet, over which this is still a popover.
                 .frame(idealWidth: 400, idealHeight: 480)
@@ -79,13 +88,23 @@ struct ModelPill: View {
         }
     }
 
+    private var pillLabel: String {
+        if choice.model.isEmpty {
+            if let inheritedModel, !inheritedModel.isEmpty {
+                return "Same · \(ModelName.short(inheritedModel))"
+            }
+            if let defaultLabel { return defaultLabel }
+        }
+        return ModelName.short(choice.model)
+    }
+
     private var pill: some View {
         HStack(spacing: 5) {
             Image(systemName: "cpu").imageScale(.small)
             if isLoading {
                 ProgressView().controlSize(.mini).accessibilityLabel("Loading model")
             } else {
-                Text(ModelName.short(choice.model)).lineLimit(1).truncationMode(.middle)
+                Text(pillLabel).lineLimit(1).truncationMode(.middle)
             }
             if !choice.effort.isEmpty, choice.effort != "default" {
                 Text(ModelName.effort(choice.effort)).foregroundStyle(.secondary).lineLimit(1)
@@ -125,6 +144,9 @@ struct ModelResults {
 
 private struct ModelPicker: View {
     let choice: ModelChoice
+    var allowTeamsAndAuto = true
+    var defaultLabel: String? = nil
+    var inheritedModel: String? = nil
     /// Changes one of the two; nil once done, else why not.
     let onChange: (ModelChoice) async -> String?
 
@@ -136,24 +158,56 @@ private struct ModelPicker: View {
 
     private var shown: ModelChoice { changing ?? choice }
 
+    private var availableModels: [Model] {
+        guard !allowTeamsAndAuto else { return gateway.models }
+        return gateway.models.filter { $0.id.contains(":") && !$0.id.hasPrefix("team:") }
+    }
+
+    private var effectiveModelID: String {
+        shown.model.isEmpty ? (inheritedModel ?? "") : shown.model
+    }
+
     private var takesEffort: Bool {
         // What the session says wins: an effort shown is one that can be changed.
         !choice.effort.isEmpty
-            || (gateway.models.first { $0.id == shown.model }?.effort ?? shown.model.isEmpty)
+            || (gateway.models.first { $0.id == effectiveModelID }?.effort ?? effectiveModelID.isEmpty)
     }
 
     var body: some View {
-        let results = ModelResults(models: gateway.models, frequent: gateway.frequentModels, search: search)
+        let results = ModelResults(models: availableModels, frequent: gateway.frequentModels, search: search)
         NavigationStack {
             List {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .font(.footnote).foregroundStyle(.red)
                 }
+                if search.isEmpty, let defaultLabel {
+                    Section {
+                        Button {
+                            change(ModelChoice(model: "", effort: ""), closes: true)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(defaultLabel)
+                                    Text(inheritedModel.flatMap { $0.isEmpty ? nil : "\(ModelName.short($0)) · shares prompt cache" }
+                                        ?? "Uses this conversation's model · shares prompt cache")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if choice.model.isEmpty {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                                }
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 if search.isEmpty, takesEffort {
                     Section("Effort") {
-                        Picker("Effort", selection: Binding { shown.effort } set: { effort in
-                            change(ModelChoice(model: choice.model, effort: effort), closes: false)
+                        Picker("Effort", selection: Binding { shown.effort.isEmpty ? "default" : shown.effort } set: { effort in
+                            let value = effort == "default" && defaultLabel != nil ? "" : effort
+                            change(ModelChoice(model: choice.model, effort: value), closes: false)
                         }) {
                             ForEach(gateway.efforts, id: \.self) { effort in
                                 Text(effort == "xhigh" ? "X-High" : ModelName.effort(effort)).tag(effort)

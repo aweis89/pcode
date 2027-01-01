@@ -12,6 +12,13 @@ struct PromptEdit: Equatable {
     let savedQuotes: [MessageQuote]
 }
 
+/// A side answer that just finished while the user may be reading main.
+struct SideReadyNotice: Equatable {
+    let session: String
+    let thread: String
+    let asideID: String
+}
+
 /// The connection to `pcode mobile` on the Mac, and what it has sent so far.
 @MainActor @Observable
 final class Gateway {
@@ -57,6 +64,7 @@ final class Gateway {
         var profile: String?
         var profiles: [UsageProfile]?
         var options: StartOptions?
+        var thread: String?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -129,6 +137,8 @@ final class Gateway {
     private(set) var syncsDone = false
     /// Whether this Mac pushes and dismisses `ask_user` questions.
     private(set) var hasQuestions = false
+    /// Whether this Mac supports `/btw` side threads.
+    private(set) var hasAsides = false
     /// Whether this Mac makes pictures of videos.
     private(set) var hasPosters = false
     /// In-progress question answers, keyed by `"\(sessionKey)|\(questionID)"`, so partial
@@ -182,6 +192,18 @@ final class Gateway {
     private var extraTime = UIBackgroundTaskIdentifier.invalid
     /// Why the last message or stop failed, by session.
     var problems: [String: String] = [:]
+    /// Per-thread `/btw` composer state, keyed by `"\(sessionKey)|\(thread)"` (`""` = new thread).
+    var sideDrafts: [String: String] = [:]
+    var sideAttachments: [String: [Attachment]] = [:]
+    var sideQuotes: [String: [MessageQuote]] = [:]
+    var sideTargets: [String: ModelChoice] = [:]
+    var sideProblems: [String: String] = [:]
+    /// Last active `/btw` thread per session (`""` = new thread).
+    var sideSelectedThread: [String: String] = [:]
+    /// Side-thread submissions currently in flight, keyed by `sideKey(session, thread:)`.
+    private(set) var submittingSide: Set<String> = []
+    /// Most recent side answer that just finished while the session was open.
+    var sideReadyNotice: SideReadyNotice?
 
     /// The turn last seen on this phone (`Session.mark`), by session.
     private var seen: [String: String]
@@ -399,7 +421,11 @@ final class Gateway {
         syncsPins = false
         syncsDone = false
         hasQuestions = false
+        hasAsides = false
         hasPosters = false
+        sideReadyNotice = nil
+        submittingSide = []
+        sideProblems = [:]
         for draft in questionDrafts.values { draft.cancelAdvance() }
         questionDrafts = [:]
         settledQuestions = [:]
@@ -770,6 +796,189 @@ final class Gateway {
         let key = key(session)
         guard quotes[key]?.contains(where: { $0.text == quote.text && $0.source == quote.source }) != true else { return }
         quotes[key, default: []].append(quote)
+    }
+
+    func sideKey(_ session: String, thread: String) -> String {
+        "\(key(session))|\(thread)"
+    }
+
+    func addSideQuote(_ quote: MessageQuote, to session: String, thread: String) {
+        let id = sideKey(session, thread: thread)
+        guard sideQuotes[id]?.contains(where: { $0.text == quote.text && $0.source == quote.source }) != true else { return }
+        sideQuotes[id, default: []].append(quote)
+    }
+
+    func isSubmittingSide(in session: String, thread: String) -> Bool {
+        submittingSide.contains(sideKey(session, thread: thread))
+    }
+
+    /// Start a new `/btw` side thread or follow up in `thread`.
+    /// Clears the draft optimistically and restores it on failure if nothing new was typed.
+    func submitSide(
+        in session: String,
+        thread: String,
+        mode: String = "steering"
+    ) async -> (thread: String?, error: String?) {
+        let sessionKey = key(session)
+        let id = "\(sessionKey)|\(thread)"
+        guard !submittingSide.contains(id) else { return (nil, nil) }
+        let rawDraft = sideDrafts[id] ?? ""
+        let files = sideAttachments[id] ?? []
+        let pickedQuotes = sideQuotes[id] ?? []
+        let target = sideTargets[id]
+        guard !files.isEmpty || !rawDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return (nil, nil)
+        }
+        submittingSide.insert(id)
+        deliveries += 1
+        sideDrafts[id] = ""
+        sideAttachments[id] = []
+        sideQuotes[id] = []
+        sideProblems[id] = nil
+        defer {
+            submittingSide.remove(id)
+            submittingSide.remove(sideKey(session, thread: thread))
+            delivered()
+        }
+
+        func restore(_ error: String) -> (String?, String?) {
+            let currentKey = sideKey(session, thread: thread)
+            if (sideDrafts[currentKey] ?? "").isEmpty,
+               (sideAttachments[currentKey] ?? []).isEmpty,
+               (sideQuotes[currentKey] ?? []).isEmpty {
+                sideDrafts[currentKey] = rawDraft
+                sideAttachments[currentKey] = files
+                sideQuotes[currentKey] = pickedQuotes
+            }
+            sideProblems[currentKey] = error
+            return (nil, error)
+        }
+
+        let composedText: String
+        if !files.isEmpty {
+            let (uploaded, problem) = await upload(files, with: rawDraft)
+            guard let uploaded else { return restore(problem ?? "Could not upload attachments.") }
+            composedText = uploaded
+        } else {
+            composedText = rawDraft
+        }
+        let body = MessageQuote.prompt(composedText, about: pickedQuotes)
+        if thread.isEmpty {
+            var payload: [String: Any] = ["type": "ask_aside", "session": session, "text": body]
+            if let model = target?.model, !model.isEmpty { payload["model"] = model }
+            if let effort = target?.effort, !effort.isEmpty { payload["effort"] = effort }
+            let reply = await request(payload)
+            if let error = reply.error { return restore(error) }
+            if reply.wasDropped { return restore("The connection dropped before this was sent.") }
+            // Reset single-use target override on the new-thread composer once started.
+            sideTargets[sideKey(session, thread: "")] = nil
+            if let newThread = reply.thread, !newThread.isEmpty {
+                sideSelectedThread[key(session)] = newThread
+                return (newThread, nil)
+            }
+            return (nil, nil)
+        } else {
+            var payload: [String: Any] = [
+                "type": "follow_up_aside", "session": session, "thread": thread, "text": body, "mode": mode,
+            ]
+            if let model = target?.model, !model.isEmpty { payload["model"] = model }
+            if let effort = target?.effort, !effort.isEmpty { payload["effort"] = effort }
+            let reply = await request(payload)
+            if let error = reply.error { return restore(error) }
+            if reply.wasDropped { return restore("The connection dropped before this was sent.") }
+            // Clear the one-shot target override once applied to the thread.
+            sideTargets[sideKey(session, thread: thread)] = nil
+            return (thread, nil)
+        }
+    }
+
+    /// Start a brand-new `/btw` thread directly from `/btw <argument>` typed in the main composer.
+    func askSideDirect(
+        in session: String,
+        argument: String,
+        files: [Attachment] = [],
+        quotes: [MessageQuote] = []
+    ) async -> (thread: String?, error: String?) {
+        let trimmed = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !files.isEmpty || !trimmed.isEmpty else { return (nil, nil) }
+        let startKey = sideKey(session, thread: "")
+        guard !submittingSide.contains(startKey) else { return (nil, nil) }
+        submittingSide.insert(startKey)
+        deliveries += 1
+        sideProblems[startKey] = nil
+        defer {
+            submittingSide.remove(startKey)
+            submittingSide.remove(sideKey(session, thread: ""))
+            delivered()
+        }
+
+        func restore(_ error: String) -> (String?, String?) {
+            let currentKey = sideKey(session, thread: "")
+            if (sideDrafts[currentKey] ?? "").isEmpty,
+               (sideAttachments[currentKey] ?? []).isEmpty,
+               (sideQuotes[currentKey] ?? []).isEmpty {
+                sideDrafts[currentKey] = trimmed
+                sideAttachments[currentKey] = files
+                sideQuotes[currentKey] = quotes
+            }
+            sideProblems[currentKey] = error
+            return (nil, error)
+        }
+
+        let composedText: String
+        if !files.isEmpty {
+            let (uploaded, problem) = await upload(files, with: trimmed)
+            guard let uploaded else { return restore(problem ?? "Could not upload attachments.") }
+            composedText = uploaded
+        } else {
+            composedText = trimmed
+        }
+        let body = MessageQuote.prompt(composedText, about: quotes)
+        let reply = await request(["type": "ask_aside", "session": session, "text": body])
+        if let error = reply.error { return restore(error) }
+        if reply.wasDropped { return restore("The connection dropped before this was sent.") }
+        if let newThread = reply.thread, !newThread.isEmpty {
+            sideSelectedThread[key(session)] = newThread
+            return (newThread, nil)
+        }
+        return (nil, nil)
+    }
+
+    /// Summarize or merge a settled side thread into the main conversation.
+    func keepSide(
+        in session: String, thread: String, action: String, instructions: String = ""
+    ) async -> String? {
+        var payload: [String: Any] = [
+            "type": "keep_aside", "session": session, "thread": thread, "action": action,
+        ]
+        if !instructions.isEmpty { payload["instructions"] = instructions }
+        deliveries += 1
+        defer { delivered() }
+        let reply = await request(payload)
+        let error = reply.error ?? (reply.wasDropped ? "The connection dropped." : nil)
+        sideProblems[sideKey(session, thread: thread)] = error
+        return error
+    }
+
+    /// Stop the running side answer in `thread` (or all side answers when nil).
+    func stopSide(in session: String, thread: String? = nil) async -> String? {
+        var payload: [String: Any] = ["type": "stop_aside", "session": session]
+        if let thread, !thread.isEmpty { payload["thread"] = thread }
+        let reply = await request(payload)
+        return reply.error ?? (reply.wasDropped ? "The connection dropped." : nil)
+    }
+
+    /// Tell the Mac the user viewed `thread`'s finished answers so badges clear everywhere.
+    func markSideThreadRead(_ thread: String, in session: String) {
+        guard !thread.isEmpty, var current = transcript, key(current.session) == key(session) else { return }
+        let unreadIDs = current.sideThread(thread)
+            .filter { !$0.isRunning && !$0.read }
+            .map(\.id)
+        guard !unreadIDs.isEmpty else { return }
+        current.markAsidesRead(Set(unreadIDs))
+        transcript = current
+        if sideReadyNotice?.thread == thread { sideReadyNotice = nil }
+        send(["type": "asides_read", "session": session, "ids": unreadIDs])
     }
 
     func promptEdit(for session: String) -> PromptEdit? { editing[key(session)] }
@@ -1637,7 +1846,35 @@ final class Gateway {
         if let edit = editing.removeValue(forKey: old) { editing[new] = edit }
         if submittingEdit.remove(old) != nil { submittingEdit.insert(new) }
         if let problem = problems.removeValue(forKey: old) { problems[new] = problem }
+        if let selected = sideSelectedThread.removeValue(forKey: old) { sideSelectedThread[new] = selected }
+        if let notice = sideReadyNotice, notice.session == old {
+            sideReadyNotice = SideReadyNotice(session: new, thread: notice.thread, asideID: notice.asideID)
+        }
         let prefix = "\(old)|"
+        for (draftKey, draft) in sideDrafts where draftKey.hasPrefix(prefix) {
+            sideDrafts.removeValue(forKey: draftKey)
+            sideDrafts["\(new)|\(draftKey.dropFirst(prefix.count))"] = draft
+        }
+        for (attachKey, files) in sideAttachments where attachKey.hasPrefix(prefix) {
+            sideAttachments.removeValue(forKey: attachKey)
+            sideAttachments["\(new)|\(attachKey.dropFirst(prefix.count))"] = files
+        }
+        for (quoteKey, picked) in sideQuotes where quoteKey.hasPrefix(prefix) {
+            sideQuotes.removeValue(forKey: quoteKey)
+            sideQuotes["\(new)|\(quoteKey.dropFirst(prefix.count))"] = picked
+        }
+        for (targetKey, choice) in sideTargets where targetKey.hasPrefix(prefix) {
+            sideTargets.removeValue(forKey: targetKey)
+            sideTargets["\(new)|\(targetKey.dropFirst(prefix.count))"] = choice
+        }
+        for (probKey, prob) in sideProblems where probKey.hasPrefix(prefix) {
+            sideProblems.removeValue(forKey: probKey)
+            sideProblems["\(new)|\(probKey.dropFirst(prefix.count))"] = prob
+        }
+        for subKey in submittingSide where subKey.hasPrefix(prefix) {
+            submittingSide.remove(subKey)
+            submittingSide.insert("\(new)|\(subKey.dropFirst(prefix.count))")
+        }
         for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(prefix) {
             questionDrafts.removeValue(forKey: draftKey)
             questionDrafts["\(new)|\(draftKey.dropFirst(prefix.count))"] = draft
@@ -1652,7 +1889,7 @@ final class Gateway {
     @discardableResult
     func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let posters, let options, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let posters, let options, let asides, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1669,6 +1906,7 @@ final class Gateway {
             syncsDone = doneSync
             takesReports = reports
             hasQuestions = questions
+            hasAsides = asides
             hasPosters = posters
             hasOfferedReports = false
             learn(addresses)
@@ -1720,13 +1958,14 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles, let options):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles, let options, let thread):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
                 plans: plans, draft: draft?.isEmpty == false ? draft : nil,
-                profile: profile, profiles: profiles, options: options))
+                profile: profile, profiles: profiles, options: options,
+                thread: thread?.isEmpty == false ? thread : nil))
         default:
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }
@@ -1741,6 +1980,12 @@ final class Gateway {
                 for (draftKey, draft) in questionDrafts where draftKey.hasPrefix(prefix) {
                     draft.cancelAdvance()
                     questionDrafts.removeValue(forKey: draftKey)
+                }
+            } else if case .asideChanged(let session, let aside) = message, session == transcript?.session {
+                let wasRunning = transcript?.asides.first(where: { $0.id == aside.id })?.isRunning == true
+                if wasRunning, aside.status == "answered", !aside.read {
+                    sideReadyNotice = SideReadyNotice(
+                        session: key(session), thread: aside.effectiveThread, asideID: aside.id)
                 }
             }
             transcript?.apply(message)

@@ -353,6 +353,9 @@ struct RunningDot: View {
             }
         }
         .frame(width: size, height: size)
+        // The pulse animates whatever else changes inside it, so a window being resized
+        // sent the dot drifting after its line. Moves now happen out here instead.
+        .geometryGroup()
         .accessibilityElement()
         .accessibilityLabel("Running")
     }
