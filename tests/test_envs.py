@@ -357,6 +357,8 @@ def test_a_session_starts_in_an_environment_and_attaches_over_the_bridge(
         }
         host = await bootstrap.spawn_host(env, pcode, remote, worktree=False)
         assert host.socket.startswith(str(short_home))
+        # It holds the code and logins, and a shared machine has other users.
+        assert (short_home / ".pcode-env").stat().st_mode & 0o077 == 0
 
         async def opener():
             reader, writer, process = await bootstrap.open_channel(env, pcode, host.socket)
@@ -402,6 +404,31 @@ def test_the_cli_configures_and_lists_environments(config_dir, short_home, capsy
     assert os.path.isdir(short_home)
 
 
+def test_a_command_given_to_env_ssh_is_a_shell_line_as_with_ssh(config_dir, short_home, capfd):
+    from pcode.envs.cli import main
+
+    assert main(["add", "t", "local", f"path={short_home}"]) == 0
+    capfd.readouterr()
+    assert main(["ssh", "t", "echo one; echo two | tr a-z A-Z"]) == 0
+    assert main(["ssh", "t", "echo", "three"]) == 0
+    assert capfd.readouterr().out.split() == ["one", "TWO", "three"]
+
+
+def test_a_message_cut_off_by_a_dropped_link_reads_as_the_peer_going():
+    from pcode.host_protocol import read_message
+
+    async def read(data: bytes):
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        return await read_message(reader)
+
+    assert asyncio.run(read(b'{"method": "mirr')) is None
+    assert asyncio.run(read(b'{"a": 1}\n')) == {"a": 1}
+    with pytest.raises(ValueError):
+        asyncio.run(read(b"nonsense\n"))
+
+
 def test_saving_state_never_reverts_settings_changed_meanwhile(config_dir):
     registry.add("box", "ssh", {"host": "me@box"})
     long_running = registry.load("box")  # An attach, started before the change.
@@ -418,6 +445,10 @@ def test_commands_never_start_the_shared_connection_themselves():
     """A master a command started would hold that command's output pipe open for minutes."""
     argv = SshProvider("box", {"host": "me@box"}).command(["true"])
     assert "ControlMaster=no" in argv
+    # Asking whether it is up must not be as a master: ssh then logs in instead of asking,
+    # so every command took a connection of its own and left a session open there.
+    check = SshProvider("box", {"host": "me@box"}).check_command()
+    assert "ControlMaster=no" in check and check[-3:] == ["-O", "check", "me@box"]
     with pytest.raises(EnvError, match="not an ssh destination"):
         SshProvider("box", {"host": "-oProxyCommand=x"}).command(["true"])
 
