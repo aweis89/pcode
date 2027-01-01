@@ -101,6 +101,9 @@ import WebKit
         let row = try #require(doc.mountedRow(forItemID: "p0") as? ProseRowView)
         let button = try #require(row.imageButtons.first)
         let before = doc.layoutEngine.entries[1].yOffset
+        let layer = try #require(button.layer)
+        #expect(layer.cornerRadius == 8 && layer.masksToBounds && layer.borderWidth == 1)
+        #expect(layer.borderColor?.alpha == 0.15)
         #expect(button.frame.height == MarkdownImage.maxHeight)
         #expect(button.preview.canExpand(fitting: button.columnWidth))
         button.onToggleExpanded?()

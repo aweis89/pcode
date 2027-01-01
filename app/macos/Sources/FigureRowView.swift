@@ -47,9 +47,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        card.cornerRadius = 8
-        card.cornerCurve = .continuous
-        card.borderWidth = 1
+        card.frameInlineMedia()
         layer?.addSublayer(card)
         controls.add(.expand) { [weak self] in self?.onToggleWidth?() }
         controls.add(.large) { [weak self] in self?.content?.openLarge() }
@@ -79,7 +77,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
     }
 
     private var borderColor: CGColor? {
-        shown.map { $0.theme.foreground.withAlphaComponent($0.theme.isDark ? 0.10 : 0.12).cgColor }
+        shown?.theme.mediaBorder
     }
 
     /// `sizes` are the comparison's pictures as first measured, so a file that changes later
@@ -169,6 +167,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
                 }
                 view.ask = ask
                 view.sizes = sizes
+                view.layer?.borderColor = theme.mediaBorder
                 view.frame = plan.panes[0].offsetBy(dx: 0, dy: top)
             } else {
                 drop(chart: true, clips: true, drawing: true, pending: true)
@@ -181,7 +180,7 @@ final class FigureRowView: NSView, TranscriptRowHosting {
                 view.ask = ask
                 view.choose = choose
                 view.sizes = sizes
-                view.isDark = theme.isDark
+                view.apply(theme)
                 // A view that isn't for this many pictures says nothing about the large one either.
                 view.largeLayout = isChosen ? layout : spec.layout.flatMap { spec.resolved($0) == $0 ? $0 : nil } ?? layout
                 view.onSlide = { [weak self] in self?.updateCaptions() }
@@ -458,13 +457,11 @@ final class ComparisonView: NSView, FigureContent {
     var choose: (ComparisonLayout) -> Void = { _ in }
     /// How it opens large, where there may be room for what the writer asked for.
     var largeLayout = ComparisonLayout.slider
-    var isDark = true {
-        didSet {
-            if isDark != oldValue {
-                filmstrip.style = .inline(isDark: isDark)
-            }
-        }
+    func apply(_ theme: TranscriptTheme) {
+        filmstrip.style = .inline(isDark: theme.isDark)
+        for canvas in allCanvases { canvas.layer?.borderColor = theme.mediaBorder }
     }
+
     var sizes: [CGSize?] {
         didSet {
             allCanvases.forEach { $0.sizes = sizes }
@@ -617,9 +614,7 @@ final class ComparisonView: NSView, FigureContent {
         super.init(frame: .zero)
         wantsLayer = true
         for canvas in allCanvases {
-            canvas.layer?.cornerRadius = 8
-            canvas.layer?.cornerCurve = .continuous
-            canvas.layer?.masksToBounds = true
+            canvas.layer?.frameInlineMedia()
             addSubview(canvas)
         }
         labels.forEach(addSubview)

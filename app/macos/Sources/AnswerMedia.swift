@@ -3,6 +3,20 @@ import AVKit
 import ImageIO
 import SwiftUI
 
+extension TranscriptTheme {
+    var mediaBorder: CGColor { foreground.withAlphaComponent(0.15).cgColor }
+}
+
+extension CALayer {
+    /// Draw inside the media bounds, without changing the row's measured size.
+    func frameInlineMedia() {
+        cornerRadius = 8
+        cornerCurve = .continuous
+        masksToBounds = true
+        borderWidth = 1
+    }
+}
+
 /// A picture, clip, sound or document in an answer. Clicking opens it in the large view, where a
 /// clip starts playing; a sound, and a clip's own Play button, play right here. The row sizes it
 /// before it is decoded, so the text below never moves. A reused row drops its buttons, so a late
@@ -79,12 +93,11 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         target = self
         action = #selector(open)
         wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.masksToBounds = true
         guard preview.extent != .unavailable else {
             showUnavailable()
             return
         }
+        layer?.frameInlineMedia()
         if preview.barHeight > 0 {
             let made = MediaPlayerBar()
             made.onPlay = { [weak self] in
@@ -104,7 +117,8 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// The same file laid out again, perhaps bigger.
-    func update(_ preview: MarkdownImage.Preview) {
+    func update(_ preview: MarkdownImage.Preview, theme: TranscriptTheme) {
+        layer?.borderColor = theme.mediaBorder
         let grew = preview.isExpanded && !self.preview.isExpanded
         self.preview = preview
         controls?.showExpanded(preview.isExpanded)
@@ -140,7 +154,6 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
         setAccessibilityLabel(clickName)
         if let still {
             image = NSImage(cgImage: still, size: .zero)
-            if kind == .page { WebPage.outline(layer) }
             if animated?.contents == nil { imagePosition = .imageOnly }
         } else {
             showCard(detail)
@@ -218,6 +231,7 @@ final class MarkdownImageButton: NSButton, NSDraggingSource {
     }
 
     private func showUnavailable() {
+        layer?.borderWidth = 0
         title = "Preview unavailable. Copy path: \(file.path)"
         contentTintColor = .linkColor
     }
@@ -836,22 +850,28 @@ final class BlockMenuItem: NSMenuItem {
 struct AnswerImage: View {
     @State private var preview: MarkdownImage.Preview
 
-    init(preview: MarkdownImage.Preview) { _preview = State(initialValue: preview) }
+    let theme: TranscriptTheme
+
+    init(preview: MarkdownImage.Preview, theme: TranscriptTheme) {
+        _preview = State(initialValue: preview)
+        self.theme = theme
+    }
 
     var body: some View {
-        AnswerImageView(preview: preview) { preview.isExpanded.toggle() }
+        AnswerImageView(preview: preview, theme: theme) { preview.isExpanded.toggle() }
     }
 }
 
 private struct AnswerImageView: NSViewRepresentable {
     let preview: MarkdownImage.Preview
+    let theme: TranscriptTheme
     let onToggleExpanded: () -> Void
 
     func makeNSView(context: Context) -> MarkdownImageButton { MarkdownImageButton(preview: preview) }
 
     func updateNSView(_ view: MarkdownImageButton, context: Context) {
         view.onToggleExpanded = onToggleExpanded
-        view.update(preview)
+        view.update(preview, theme: theme)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownImageButton, context: Context) -> CGSize? {

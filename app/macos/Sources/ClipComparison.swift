@@ -164,9 +164,7 @@ final class ClipComparisonView: NSView, FigureContent {
         names = ClipNames(spec)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
+        layer?.frameInlineMedia()
         layer?.addSublayer(picture)
         playMark.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)
         playMark.symbolConfiguration = .init(pointSize: 44, weight: .regular)

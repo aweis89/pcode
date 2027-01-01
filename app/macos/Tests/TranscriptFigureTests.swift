@@ -345,6 +345,28 @@ import Testing
         return folder
     }
 
+    @Test func comparisonFramesFollowTheThemeWithoutFramingCaptions() throws {
+        let row = FigureRowView(frame: CGRect(x: 0, y: 0, width: 700, height: 900))
+        let sizes = [CGSize?](repeating: CGSize(width: 900, height: 600), count: 2)
+        for ext in ["png", "html", "mp4"] {
+            let spec = try #require(comparison("A: /a.\(ext) | One\nB: /b.\(ext) | Two"))
+            for ink in [NSColor.black, .brown] {
+                let theme = TranscriptTheme.make(background: .white, foreground: ink)
+                _ = row.configure(
+                    figure: .comparison(spec), sourceLength: 1, sizes: sizes, width: 700,
+                    theme: theme, draws: true, ask: nil, layout: .sideBySide)
+                let layers = row.comparison?.subviews.compactMap { ($0 as? ComparisonCanvas)?.layer }
+                    ?? [row.clips?.layer].compactMap { $0 }
+                #expect(!layers.isEmpty)
+                for layer in layers {
+                    #expect(layer.borderWidth == 1 && layer.cornerRadius == 8 && layer.masksToBounds)
+                    #expect(layer.borderColor == ink.withAlphaComponent(0.15).cgColor)
+                }
+                #expect(row.captions.allSatisfy { ($0.layer?.borderWidth ?? 0) == 0 })
+            }
+        }
+    }
+
     @Test func theControlSwitchesOneComparison() throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }

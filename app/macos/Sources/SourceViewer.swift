@@ -1023,7 +1023,7 @@ struct MarkdownReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(images.indices, id: \.self) { index in
-                AnswerImage(preview: images[index]).id(images[index])
+                AnswerImage(preview: images[index], theme: theme).id(images[index])
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
