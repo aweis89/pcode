@@ -313,14 +313,32 @@ struct SessionQuestionCard: View {
     @State private var focusRegistrationID = UUID()
     @State private var held = false
     @State private var typing = false
+    @Environment(\.questionLook) private var savedLook
 
+    /// The prototypes are only for questions in the transcript.
+    private var look: QuestionLook { navigation == nil ? .today : savedLook }
     private var viewed: Bool { watcher.viewedSessionID == event.sessionID }
     private var shortcut: String? {
         shortcuts.sessionCard == event.id ? hotkeys.questionShortcut?.label : nil
     }
     private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
-    var body: some View {
+    @ViewBuilder private var surface: some View {
+        if look == .today {
+            today
+        } else {
+            QuestionSheet(
+                draft: draft, look: look, keysLive: held, typeRequests: keys.typeRequests, shortcut: shortcut,
+                typingChanged: { typing = $0 }, submitted: keys.focus,
+                toggleFold: { if draft.folded { open() } else { fold() } })
+                .onExitCommand(perform: fold)
+                .background(QuestionKeyCatcher(handle: keys, focused: $held, key: handle))
+                .modifier(QuestionSurface(look: look))
+                .contextMenu { Button("Dismiss Without Answering") { navigation?.dismiss() } }
+        }
+    }
+
+    private var today: some View {
         VStack(alignment: .leading, spacing: 0) {
             // The same height either way, so the mouse that folded it can unfold it.
             header
@@ -354,6 +372,10 @@ struct SessionQuestionCard: View {
                             : (colorScheme == .dark ? 0.24 : 0.18)
                     ),
                     lineWidth: 1))
+    }
+
+    var body: some View {
+        surface
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from the agent")
         .onChange(of: viewed, initial: true) { _, viewed in

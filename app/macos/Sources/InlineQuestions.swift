@@ -196,8 +196,33 @@ private struct QuestionHistory: View {
     let answers: [AnsweredQuestion?]
     let expanded: Bool
     let toggle: () -> Void
+    @Environment(\.questionLook) private var look
 
     var body: some View {
+        if look == .today { today } else { lines }
+    }
+
+    private var lines: some View {
+        Button(action: toggle) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                    QuestionAnswerLine(question: question.question, answer: answers[index])
+                    if expanded {
+                        ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
+                            Text(option.detail.isEmpty ? option.label : "\(option.label) · \(option.detail)")
+                                .font(.system(size: 12.5)).foregroundStyle(.secondary).padding(.leading, 32)
+                        }
+                    }
+                }
+            }
+            .padding(look == .card ? 4 : 0).padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(QuestionSurface(look: look))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var today: some View {
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
