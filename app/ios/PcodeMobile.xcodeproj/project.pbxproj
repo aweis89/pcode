@@ -60,6 +60,15 @@
 		AC500000000000000000B00D /* TreeSitterTSXRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C00D /* TreeSitterTSXRunestone */; };
 		AC500000000000000000B00E /* TreeSitterTypeScriptRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C00E /* TreeSitterTypeScriptRunestone */; };
 		AC500000000000000000B00F /* TreeSitterYAMLRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C00F /* TreeSitterYAMLRunestone */; };
+		AC500000000000000000B010 /* TreeSitterCRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C010 /* TreeSitterCRunestone */; };
+		AC500000000000000000B011 /* TreeSitterCPPRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C011 /* TreeSitterCPPRunestone */; };
+		AC500000000000000000B012 /* TreeSitterCSharpRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C012 /* TreeSitterCSharpRunestone */; };
+		AC500000000000000000B013 /* TreeSitterJavaRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C013 /* TreeSitterJavaRunestone */; };
+		AC500000000000000000B014 /* TreeSitterLuaRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C014 /* TreeSitterLuaRunestone */; };
+		AC500000000000000000B015 /* TreeSitterPHPRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C015 /* TreeSitterPHPRunestone */; };
+		AC500000000000000000B016 /* TreeSitterRubyRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C016 /* TreeSitterRubyRunestone */; };
+		AC500000000000000000B017 /* TreeSitterSCSSRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C017 /* TreeSitterSCSSRunestone */; };
+		AC500000000000000000B018 /* TreeSitterSQLRunestone in Frameworks */ = {isa = PBXBuildFile; productRef = AC500000000000000000C018 /* TreeSitterSQLRunestone */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -96,6 +105,15 @@
 				AC500000000000000000B00D /* TreeSitterTSXRunestone in Frameworks */,
 				AC500000000000000000B00E /* TreeSitterTypeScriptRunestone in Frameworks */,
 				AC500000000000000000B00F /* TreeSitterYAMLRunestone in Frameworks */,
+				AC500000000000000000B010 /* TreeSitterCRunestone in Frameworks */,
+				AC500000000000000000B011 /* TreeSitterCPPRunestone in Frameworks */,
+				AC500000000000000000B012 /* TreeSitterCSharpRunestone in Frameworks */,
+				AC500000000000000000B013 /* TreeSitterJavaRunestone in Frameworks */,
+				AC500000000000000000B014 /* TreeSitterLuaRunestone in Frameworks */,
+				AC500000000000000000B015 /* TreeSitterPHPRunestone in Frameworks */,
+				AC500000000000000000B016 /* TreeSitterRubyRunestone in Frameworks */,
+				AC500000000000000000B017 /* TreeSitterSCSSRunestone in Frameworks */,
+				AC500000000000000000B018 /* TreeSitterSQLRunestone in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -178,6 +196,15 @@
 				AC500000000000000000C00D /* TreeSitterTSXRunestone */,
 				AC500000000000000000C00E /* TreeSitterTypeScriptRunestone */,
 				AC500000000000000000C00F /* TreeSitterYAMLRunestone */,
+				AC500000000000000000C010 /* TreeSitterCRunestone */,
+				AC500000000000000000C011 /* TreeSitterCPPRunestone */,
+				AC500000000000000000C012 /* TreeSitterCSharpRunestone */,
+				AC500000000000000000C013 /* TreeSitterJavaRunestone */,
+				AC500000000000000000C014 /* TreeSitterLuaRunestone */,
+				AC500000000000000000C015 /* TreeSitterPHPRunestone */,
+				AC500000000000000000C016 /* TreeSitterRubyRunestone */,
+				AC500000000000000000C017 /* TreeSitterSCSSRunestone */,
+				AC500000000000000000C018 /* TreeSitterSQLRunestone */,
 			);
 			productName = PcodeMobile;
 			productReference = AC1050000000000000000003 /* PcodeMobile.app */;
@@ -588,6 +615,51 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
 			productName = TreeSitterYAMLRunestone;
+		};
+		AC500000000000000000C010 /* TreeSitterCRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterCRunestone;
+		};
+		AC500000000000000000C011 /* TreeSitterCPPRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterCPPRunestone;
+		};
+		AC500000000000000000C012 /* TreeSitterCSharpRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterCSharpRunestone;
+		};
+		AC500000000000000000C013 /* TreeSitterJavaRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterJavaRunestone;
+		};
+		AC500000000000000000C014 /* TreeSitterLuaRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterLuaRunestone;
+		};
+		AC500000000000000000C015 /* TreeSitterPHPRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterPHPRunestone;
+		};
+		AC500000000000000000C016 /* TreeSitterRubyRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterRubyRunestone;
+		};
+		AC500000000000000000C017 /* TreeSitterSCSSRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterSCSSRunestone;
+		};
+		AC500000000000000000C018 /* TreeSitterSQLRunestone */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC50000000000000000000A2 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */;
+			productName = TreeSitterSQLRunestone;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

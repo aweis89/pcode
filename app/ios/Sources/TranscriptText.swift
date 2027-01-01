@@ -16,6 +16,8 @@ struct TranscriptText: UIViewRepresentable {
     var monospaced = false
     var spacing: CGFloat = 0
     var secondary = false
+    /// Of code.
+    var colors: [CodeColors.Span] = []
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -81,6 +83,9 @@ struct TranscriptText: UIViewRepresentable {
             if intent.contains(.strikethrough) { result[run.range].uiKit.strikethroughStyle = .single }
         }
         let content = NSMutableAttributedString(attributedString: NSAttributedString(result))
+        for span in colors where span.range.upperBound <= content.length {
+            content.addAttribute(.foregroundColor, value: span.color, range: span.range)
+        }
         if spacing > 0 {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = spacing
@@ -105,8 +110,12 @@ struct TranscriptText: UIViewRepresentable {
             self.reveal = reveal
             // Reassigning unchanged text drops the selection. Font changes count, too.
             guard !content.isEqual(to: view.attributedText) else { return }
+            let selection = view.selectedRange
+            let isSameText = content.string == view.text
             reveal?.willChange(view, to: content.string)
             view.attributedText = content
+            // Only its colors came.
+            if isSameText, selection.length > 0 { view.selectedRange = selection }
             forgetSizes()
         }
 

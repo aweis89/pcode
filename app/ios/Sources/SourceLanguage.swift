@@ -1,38 +1,60 @@
 import Runestone
 import TreeSitterBashRunestone
+import TreeSitterCPPRunestone
+import TreeSitterCRunestone
+import TreeSitterCSharpRunestone
 import TreeSitterCSSRunestone
 import TreeSitterGoRunestone
 import TreeSitterHTMLRunestone
+import TreeSitterJavaRunestone
 import TreeSitterJavaScriptRunestone
 import TreeSitterJSONRunestone
+import TreeSitterLuaRunestone
 import TreeSitterMarkdownInlineRunestone
 import TreeSitterMarkdownRunestone
+import TreeSitterPHPRunestone
 import TreeSitterPythonRunestone
+import TreeSitterRubyRunestone
 import TreeSitterRustRunestone
+import TreeSitterSCSSRunestone
+import TreeSitterSQLRunestone
 import TreeSitterSwiftRunestone
 import TreeSitterTOMLRunestone
 import TreeSitterTSXRunestone
 import TreeSitterTypeScriptRunestone
 import TreeSitterYAMLRunestone
+import Synchronization
 import UIKit
 
-/// The languages source files are colored in. Each grammar adds to the app's size, up to
-/// 2.5 MB, so files in any other show plain.
+/// The languages code is colored in. Each grammar adds to the app's size, SQL's the most at
+/// 5 MB, so code in any other shows plain.
 enum SourceLanguage: String, CaseIterable {
-    case bash, css, go, html, javaScript, json, markdown, python, rust, swift, toml, tsx, typeScript, yaml
+    case bash, c, cpp, cSharp, css, go, html, java, javaScript, json, lua, markdown, php, python, ruby, rust, scss, sql
+    case swift, toml, tsx, typeScript, yaml
 
     init?(fileName: String) {
         let name = fileName.lowercased()
+        if ["gemfile", "rakefile", "podfile", "fastfile"].contains(name) { self = .ruby; return }
         switch (name as NSString).pathExtension {
         case "sh", "bash", "zsh": self = .bash
+        case "c": self = .c
+        // C's headers too: most of C is C++, and nothing says which it is.
+        case "cpp", "cc", "cxx", "h", "hpp", "hh", "hxx": self = .cpp
+        case "cs", "csx": self = .cSharp
         case "css": self = .css
         case "go": self = .go
         case "html", "htm", "svg", "xml": self = .html
+        case "java": self = .java
         case "js", "mjs", "cjs", "jsx": self = .javaScript
         case "json", "jsonl", "resolved": self = .json
+        case "lua": self = .lua
         case "md", "markdown": self = .markdown
+        case "php", "phtml": self = .php
         case "py", "pyi": self = .python
+        case "rb", "rake", "gemspec", "ru": self = .ruby
         case "rs": self = .rust
+        case "scss": self = .scss
+        case "sql": self = .sql
         case "swift": self = .swift
         case "toml": self = .toml
         case "tsx": self = .tsx
@@ -46,6 +68,11 @@ enum SourceLanguage: String, CaseIterable {
     init?(fence: String) {
         switch fence.lowercased() {
         case "shell", "console": self = .bash
+        case "c++": self = .cpp
+        case "c#", "csharp": self = .cSharp
+        case "golang": self = .go
+        case "ruby": self = .ruby
+        case "postgres", "postgresql", "mysql", "sqlite", "plsql": self = .sql
         case "javascript": self = .javaScript
         case "typescript": self = .typeScript
         case "python": self = .python
@@ -54,18 +81,40 @@ enum SourceLanguage: String, CaseIterable {
         }
     }
 
-    /// Reads the grammar's queries from disk, so not for the main thread.
+    /// Nothing in one changes once it is prepared, so threads can share it.
+    private struct Loaded: @unchecked Sendable { let language: TreeSitterLanguage }
+    private static let loaded = Mutex<[SourceLanguage: Loaded]>([:])
+
+    /// The first time, this reads the grammar's queries from disk, so not for the main thread.
     func load() -> TreeSitterLanguage {
+        if let known = Self.loaded.withLock({ $0[self] }) { return known.language }
+        let made = Loaded(language: make())
+        // Else the first use would, which can be two at once.
+        made.language.prepare()
+        Self.loaded.withLock { $0[self] = made }
+        return made.language
+    }
+
+    private func make() -> TreeSitterLanguage {
         switch self {
         case .bash: .bash
+        case .c: .c
+        case .cpp: .cpp
+        case .cSharp: .cSharp
         case .css: .css
         case .go: .go
         case .html: .html
+        case .java: .java
         case .javaScript: .javaScript
         case .json: .json
+        case .lua: .lua
         case .markdown: .markdown
+        case .php: .php
         case .python: .python
+        case .ruby: .ruby
         case .rust: .rust
+        case .scss: .scss
+        case .sql: .sql
         case .swift: .swift
         case .toml: .toml
         case .tsx: .tsx
@@ -76,7 +125,7 @@ enum SourceLanguage: String, CaseIterable {
 }
 
 /// The languages inside a Markdown file.
-private final class EmbeddedLanguages: TreeSitterLanguageProvider {
+final class EmbeddedLanguages: TreeSitterLanguageProvider {
     func treeSitterLanguage(named name: String) -> TreeSitterLanguage? {
         name == "markdown_inline" ? .markdownInline : SourceLanguage(fence: name)?.load()
     }

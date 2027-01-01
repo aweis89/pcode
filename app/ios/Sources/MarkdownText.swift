@@ -225,10 +225,14 @@ private struct CodeBlock: View {
     let code: String
     @State private var isOpen = false
     @State private var isCopied = false
+    @State private var colors: CodeColors?
 
     var body: some View {
         let lines = code.components(separatedBy: "\n")
         let isFolded = !isOpen && lines.count > Self.foldedLines + 4
+        let shown = isFolded ? lines.prefix(Self.foldedLines).joined(separator: "\n") : code
+        let source = SourceLanguage(fence: language)
+        let colors = source.flatMap { CodeColors.known(of: shown, in: $0) } ?? colors
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -250,8 +254,8 @@ private struct CodeBlock: View {
             .padding(.horizontal, 12)
             ScrollView(.horizontal) {
                 TranscriptText(
-                    text: AttributedString(isFolded ? lines.prefix(Self.foldedLines).joined(separator: "\n") : code),
-                    style: .footnote, monospaced: true)
+                    text: AttributedString(shown), style: .footnote, monospaced: true,
+                    colors: colors?.spans(for: shown) ?? [])
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
             }
@@ -262,6 +266,10 @@ private struct CodeBlock: View {
             }
         }
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        .task(id: shown) {
+            // Also when more has come since: these hold for what they were found in.
+            if let source, let found = await CodeColorer.shared.colors(of: shown, in: source) { self.colors = found }
+        }
     }
 }
 

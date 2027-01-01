@@ -181,6 +181,8 @@ struct FileDiffView: View {
     @AppStorage("wrapsDiffs") private var wraps = false
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 12.5
     @State private var lines: [DiffLine]?
+    /// Lines with their colors, by `id`.
+    @State private var colored: [Int: AttributedString] = [:]
     @State private var isCut = false
     @State private var problem: String?
 
@@ -238,7 +240,7 @@ struct FileDiffView: View {
             ScrollView(wraps ? .vertical : [.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(lines) { line in
-                        LineView(line: line, size: size, wraps: wraps)
+                        LineView(line: line, colored: colored[line.id], size: size, wraps: wraps)
                     }
                     if isCut {
                         Text("The rest of this diff is on your Mac.")
@@ -261,13 +263,21 @@ struct FileDiffView: View {
         if let error = reply.error {
             if lines == nil { problem = error }
         } else {
-            (lines, isCut, problem) = (DiffLine.lines(reply.patch ?? ""), reply.cut, nil)
+            let new = DiffLine.lines(reply.patch ?? "")
+            let language = SourceLanguage(fileName: file.name)
+            // The first time, don't wait for the colors. After that, the old lines keep theirs until then.
+            if lines == nil || language == nil { (lines, colored, isCut, problem) = (new, [:], reply.cut, nil) }
+            guard let language else { return }
+            let colors = await CodeColorer.shared.colored(new, in: language)
+            guard !Task.isCancelled else { return }
+            (lines, colored, isCut, problem) = (new, colors, reply.cut, nil)
         }
     }
 }
 
 private struct LineView: View {
     let line: DiffLine
+    let colored: AttributedString?
     let size: CGFloat
     let wraps: Bool
 
@@ -282,7 +292,7 @@ private struct LineView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemBackground))
         } else {
-            Text(line.text.isEmpty ? " " : line.text)
+            Text(colored ?? AttributedString(line.text.isEmpty ? " " : line.text))
                 .font(.system(size: size, design: .monospaced))
                 .foregroundStyle(line.kind == .note ? .secondary : .primary)
                 .lineLimit(wraps ? nil : 1)

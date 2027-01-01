@@ -96,6 +96,9 @@ import UIKit
         let samples: [SourceLanguage: String] = [
             .json: "{\"a\": 1}", .yaml: "a: 1", .toml: "a = 1", .css: "a { color: red; }", .html: "<a href=\"b\">c</a>",
             .markdown: "# Title\n\n`code`", .go: "package main", .rust: "fn main() {}", .swift: "let a = 1",
+            .c: "int a = 1;", .cpp: "class A { int a = 1; };", .cSharp: "class A { int a = 1; }",
+            .java: "class A { int a = 1; }", .lua: "local a = 1", .php: "<?php\nfunction a() { return 1; }",
+            .ruby: "def a\n  'b'\nend", .scss: "$a: red;\n.b { color: $a; }", .sql: "SELECT a FROM b WHERE c = 'd';",
             .python: "def a(): return 1", .bash: "if true; then echo \"a\"; fi",
         ]
         let text = samples[language] ?? "const a = 1;"
@@ -107,6 +110,73 @@ import UIKit
             if let color = value as? UIColor { colors.insert(color) }
         }
         #expect(colors.count > 1, "\(language) is not colored")
+    }
+
+    @Test func namesSayTheLanguage() {
+        for (name, language) in [
+            "a.rb": SourceLanguage.ruby, "Gemfile": .ruby, "a.h": .cpp, "a.cs": .cSharp, "a.SQL": .sql, "a.py": .python,
+        ] { #expect(SourceLanguage(fileName: name) == language) }
+        for (fence, language) in ["c++": SourceLanguage.cpp, "C#": .cSharp, "postgresql": .sql, "ruby": .ruby, "ts": .typeScript] {
+            #expect(SourceLanguage(fence: fence) == language)
+        }
+        #expect(SourceLanguage(fence: "") == nil && SourceLanguage(fence: "text") == nil)
+    }
+
+    private func color(of word: String, in text: String, _ spans: [CodeColors.Span]) -> UIColor? {
+        let place = (text as NSString).range(of: word)
+        return spans.first { NSIntersectionRange($0.range, place) == place }?.color
+    }
+
+    @Test func aBlockOfCodeHasColorsThatStayAsItGrows() async throws {
+        let theme = SourceTheme(size: 12)
+        let text = "let 字 = \"😀 b\" // c"
+        let colors = try #require(await CodeColorer.shared.colors(of: text, in: .swift))
+        #expect(color(of: "let", in: text, colors.spans) == theme.textColor(for: "keyword"))
+        #expect(color(of: "😀 b", in: text, colors.spans) == theme.textColor(for: "string"))
+        #expect(color(of: "// c", in: text, colors.spans) == theme.textColor(for: "comment"))
+        #expect(CodeColors.known(of: text, in: .swift) == colors && CodeColors.known(of: text, in: .go) == nil)
+        #expect(colors.spans(for: text + "\nmore") == colors.spans)
+        #expect(colors.spans(for: "something else").isEmpty)
+        #expect(await CodeColorer.shared.colors(of: "", in: .swift)?.spans == [])
+        let php = try #require(await CodeColorer.shared.colors(of: "return 'a';", in: .php))
+        #expect(color(of: "return", in: php.text, php.spans) == theme.textColor(for: "keyword"))
+    }
+
+    @Test func eachSideOfADiffHasItsOwnColors() async throws {
+        let theme = SourceTheme(size: 12)
+        let lines = DiffLine.lines("""
+            @@ -1,4 +1,4 @@
+             def a():
+            -    b = \"""
+            +    b = 1
+                 return b
+            @@ -20,1 +20,2 @@
+            +    \"""One
+            +    two\"""
+            """)
+        let colored = await CodeColorer.shared.colored(lines, in: .python)
+        func color(of word: String, in line: Int) throws -> Color? {
+            let text = try #require(colored[line])
+            return text[try #require(text.range(of: word))].runs.first?.swiftUI.foregroundColor
+        }
+        func themed(_ name: String) -> Color? { theme.textColor(for: name).map { Color(uiColor: $0) } }
+        for (id, text) in colored { #expect(String(text.characters) == lines[id].text) }
+        #expect(try color(of: "def", in: 1) == themed("keyword"))
+        #expect(try color(of: "1", in: 3) == themed("number"))
+        // The quote the old line opens is closed in the new one.
+        #expect(try color(of: "return", in: 4) == themed("keyword"))
+        #expect(try color(of: "two", in: 7) == themed("string"))
+        #expect(colored[0] == nil && colored[5] == nil)
+        #expect(await CodeColorer.shared.colored([], in: .python).isEmpty)
+    }
+
+    @Test func colorsComingLaterKeepWhatIsSelected() {
+        let view = UITextView()
+        let coordinator = TranscriptText.Coordinator()
+        coordinator.apply(NSAttributedString(string: "let a"), to: view)
+        view.selectedRange = NSRange(location: 1, length: 2)
+        coordinator.apply(NSAttributedString(string: "let a", attributes: [.foregroundColor: UIColor.red]), to: view)
+        #expect(view.selectedRange == NSRange(location: 1, length: 2))
     }
 
     @Test func aDeepLineIsCenteredWrappedOrNot() async throws {
