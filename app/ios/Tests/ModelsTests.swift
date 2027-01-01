@@ -244,7 +244,34 @@ struct ModelsTests {
         }
         #expect(inline() == ["thought"])
         transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done")]))
+        #expect(inline() == ["t"])
+        transcript.apply(.rows(session: "s", rows: [row("next", "thinking", state: "running")]))
         #expect(inline().isEmpty)
+    }
+
+    @Test func aThoughtStaysOpenOverItsCallsUntilTheModelMovesOn() {
+        func open(_ rows: [Row], isWorking: Bool = true) -> [String] {
+            TranscriptItem.items(rows, isWorking: isWorking).flatMap { item -> [String] in
+                guard case .work(let work) = item else { return [] }
+                return work.inlineThoughts.map(\.id)
+            }
+        }
+        var rows = [row("ask", "prompt"), row("old", "thinking", state: "done"), row("a", "tool", state: "done"),
+                    row("t", "thinking", state: "done")]
+        #expect(open(rows) == ["t"])
+        rows += [row("b", "tool", state: "done"), row("c", "tool", state: "running")]
+        #expect(open(rows) == ["t"])
+        #expect(open(rows, isWorking: false).isEmpty)
+        for next in [row("so far", "answer", state: "running"), row("more", "prompt"),
+                     row("halt", "note", state: "stopped")] {
+            #expect(open(rows + [next]).isEmpty)
+        }
+        #expect(open(rows + [row("so far", "answer", final: false), row("d", "tool", state: "running")]).isEmpty)
+        // A title without words yet keeps the last thought; its first word takes over.
+        #expect(open(rows + [Row(id: "u", kind: "thinking", text: "**", state: "running")]) == ["t"])
+        #expect(open(rows + [Row(id: "u", kind: "thinking", text: "**Ch", state: "running")]) == ["u"])
+        // Blocks of thinking in a row are read as one thought.
+        #expect(open(rows + [row("u", "thinking", state: "done"), row("v", "thinking", state: "running")]) == ["u", "v"])
     }
 
     @Test func aLongConversationIsLaidOutFromItsLatestTurns() {

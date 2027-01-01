@@ -17,6 +17,8 @@ struct Work: Identifiable, Equatable {
     var seconds: Double?
 
     var thinking = ThinkingDisplay.autoCollapsed
+    /// Finished thoughts the model hasn't moved on from (`TranscriptItem.awakeThoughts`).
+    var awakeThoughts: Set<String> = []
 
     func visible(in mode: ThinkingDisplay) -> Work {
         var work = self
@@ -38,7 +40,8 @@ struct Work: Identifiable, Equatable {
         var joinsTitles = false
         for step in steps where step.kind != "tool" {
             // A warning can close this group without ending the thought streaming above it.
-            guard step.kind == "thinking", thinking == .shown || step.state == "running" else {
+            guard step.kind == "thinking",
+                  thinking == .shown || step.state == "running" || awakeThoughts.contains(step.id) else {
                 joinsTitles = false
                 continue
             }
@@ -198,6 +201,24 @@ enum TranscriptItem: Identifiable, Equatable {
         return 0
     }
 
+    /// The thoughts that stay open when thinking collapses on its own: the latest, over the
+    /// calls it led to, until another thought, a message or the end of the turn. As on the Mac
+    /// (`movesOnFromThought`), where blocks of thinking in a row are one thought.
+    private static func awakeThoughts(in rows: [Row]) -> Set<String> {
+        var awake: Set<String> = []
+        for row in rows.reversed() {
+            switch row.kind {
+            case "thinking":
+                // A title without words yet has nothing to take the place of the last thought.
+                if row.thoughtCaption != "" { awake.insert(row.id) }
+            case "prompt", "answer": return awake
+            case "note" where ["failed", "stopped"].contains(row.state): return awake
+            default: if !awake.isEmpty { return awake }
+            }
+        }
+        return awake
+    }
+
     /// The rows with each turn's work folded together. `isWaiting` when a message is still
     /// to be taken: what is thought about it comes after it, so nothing is shown yet.
     static func items(
@@ -207,6 +228,7 @@ enum TranscriptItem: Identifiable, Equatable {
         var items: [TranscriptItem] = []
         var steps: [Row] = []
         var omitted = 0
+        let awake = isWorking && thinking == .autoCollapsed ? awakeThoughts(in: rows) : []
 
         func fold(
             seconds: Double? = nil, isRunning: Bool = false, isAnswering: Bool = false, joins: Bool = false
@@ -227,7 +249,8 @@ enum TranscriptItem: Identifiable, Equatable {
             // Named by what comes before it, so it stays itself as steps come in.
             items.append(.work(Work(
                 id: "work after \(items.last?.id ?? "")", steps: steps, omitted: omitted,
-                isRunning: isRunning, isAnswering: isAnswering, seconds: seconds, thinking: thinking)))
+                isRunning: isRunning, isAnswering: isAnswering, seconds: seconds, thinking: thinking,
+                awakeThoughts: awake)))
         }
 
         // A passing note after it doesn't end an answer still coming in.

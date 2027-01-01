@@ -280,8 +280,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   outlives the try, so the phone can say to allow it. That Python is signed ad hoc, so expect
   macOS to ask again after an update of it.
 - **The sliders in chat open display controls.** Thinking is a device preference: Show keeps
-  model-provided thoughts inline, Auto-collapse (default) streams them then folds them into
-  Work, and Hide omits them from both. It does not change model effort or the Mac's view.
+  model-provided thoughts inline, Auto-collapse (default) keeps the latest open over the calls
+  it led to, then folds it into Work once the model moves on (the next thought, a message or the
+  end of the turn, as on the Mac), and Hide omits them from both. It does not change model effort or the Mac's view.
 - **An answer or thought being written is sent as what was added to it** (`appended` in a `rows` message),
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.
