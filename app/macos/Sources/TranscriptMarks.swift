@@ -113,6 +113,9 @@ final class TranscriptMarkAccessibilityElement: NSAccessibilityElement {
         return window.convertToScreen(marksView.convert(marksView.accessibilityRect(ofMark: index), to: nil))
     }
 
+    override func isAccessibilitySelected() -> Bool { marksView?.shown.currentMark == index }
+    override func isAccessibilityFocused() -> Bool { marksView?.focusedIndex == index }
+
     override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
         if selector == #selector(accessibilityPerformPress) {
             return true
@@ -141,7 +144,12 @@ final class TranscriptMarksView: NSView {
     private(set) var shown = TranscriptOutline()
     private(set) var focusedIndex: Int?
     private(set) var hoveredIndex: Int?
-    private var isHovered = false
+    /// The pointer while it is over the pill or card, in superview coordinates.
+    private var pointer: CGPoint?
+    /// The open card's top, kept as rows arrive so those under the pointer stay put.
+    private var cardTop: CGFloat?
+    /// Whether the scroll gesture under way began over the card.
+    private var scrollsCard = false
     private var accessibilityElementsCache: [TranscriptMarkAccessibilityElement] = []
     /// Where the pill and card may go, in superview coordinates.
     private var area = CGRect.zero
@@ -154,7 +162,7 @@ final class TranscriptMarksView: NSView {
     var cardFrame: CGRect? { isOpen ? convert(card.frame, to: superview) : nil }
 
     /// Between the text's right margin and the scrollbar's knob.
-    static let trailingInset: CGFloat = 12
+    static let trailingInset: CGFloat = 10
     private static let gap: CGFloat = 6
     private static let leftMargin: CGFloat = 8
     /// Kept clear above and below for the round buttons in the corners.
@@ -163,8 +171,9 @@ final class TranscriptMarksView: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        isHidden = true
         card.isHidden = true
+        isHidden = true
+        card.onScroll = { [weak self] in self?.updateHover() }
         addSubview(card)
         addSubview(pill)
         // Always active: with `.activeInKeyWindow`, switching apps never reports the exit.
@@ -202,21 +211,29 @@ final class TranscriptMarksView: NSView {
     func place(in area: CGRect) {
         guard area != self.area else { return }
         self.area = area
+        cardTop = nil
         arrange()
     }
 
     private func show(_ updated: TranscriptOutline) {
         guard updated != shown else { return }
         let marksChanged = updated.marks != shown.marks
+        let isSameList = updated.marks.starts(with: shown.marks)
+        let focused = focusedIndex.map { shown.marks[$0] }
         shown = updated
         pill.outline = updated
         card.list.outline = updated
         guard marksChanged else { return }
         accessibilityElementsCache = []
-        if let index = focusedIndex, !updated.marks.indices.contains(index) { focusedIndex = nil }
-        if let index = hoveredIndex, !updated.marks.indices.contains(index) { hoveredIndex = nil }
+        // The same mark, wherever it is now: its text may have changed too.
+        focusedIndex = focused.flatMap { old in
+            updated.marks.firstIndex { $0.rowID == old.rowID && $0.kind == old.kind }
+        }
+        hoveredIndex = nil
         update()
         arrange()
+        if isOpen, !isSameList, let index = focusedIndex ?? updated.currentMark { card.reveal(index, centered: true) }
+        updateHover()
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
@@ -237,8 +254,11 @@ final class TranscriptMarksView: NSView {
         }
         let cardSize = card.size(
             maxWidth: pillFrame.minX - Self.gap - area.minX - Self.leftMargin, maxHeight: room)
+        let lowest = area.maxY - Self.verticalMargin - cardSize.height
+        let top = min(cardTop ?? (area.midY - cardSize.height / 2).rounded(), lowest)
+        cardTop = top
         let cardFrame = CGRect(
-            x: pillFrame.minX - Self.gap - cardSize.width, y: (area.midY - cardSize.height / 2).rounded(),
+            x: pillFrame.minX - Self.gap - cardSize.width, y: top,
             width: cardSize.width, height: cardSize.height)
         frame = pillFrame.union(cardFrame)
         pill.frame = pillFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -256,9 +276,10 @@ final class TranscriptMarksView: NSView {
     /// Bring the card and its highlight in line with the pointer and the keyboard.
     private func update() {
         card.list.highlighted = hoveredIndex ?? focusedIndex
-        let opens = (isHovered || focusedIndex != nil) && !shown.marks.isEmpty
+        let opens = (pointer != nil || focusedIndex != nil) && !shown.marks.isEmpty
         guard opens != isOpen else { return }
         card.isHidden = !opens
+        cardTop = nil
         arrange()
         guard opens else { return }
         if let index = focusedIndex ?? shown.currentMark { card.reveal(index, centered: true) }
@@ -272,10 +293,34 @@ final class TranscriptMarksView: NSView {
 
     /// The pointer is at `point`, or gone.
     func point(at point: NSPoint?) {
-        isHovered = point != nil
+        pointer = point.map { convert($0, to: superview) }
         update()
-        hoveredIndex = point.flatMap(mark(at:))
+        updateHover()
+    }
+
+    /// The row under the pointer, which the rows can move under.
+    private func updateHover() {
+        hoveredIndex = pointer.flatMap { mark(at: convert($0, from: superview)) }
+        card.list.highlighted = hoveredIndex ?? focusedIndex
+    }
+
+    /// AppKit need not report the pointer leaving a view that is hidden or taken out of its
+    /// window, and a parked transcript comes back later.
+    private func close() {
+        pointer = nil
+        hoveredIndex = nil
+        focusedIndex = nil
         update()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        close()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        close()
     }
 
     func mark(at point: NSPoint) -> Int? {
@@ -312,9 +357,14 @@ final class TranscriptMarksView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         let location = convert(event.locationInWindow, from: nil)
-        guard isOpen, card.canScroll, card.frame.contains(location) else { return super.scrollWheel(with: event) }
+        // One gesture, with its momentum, scrolls one thing.
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin)
+            || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+        {
+            scrollsCard = isOpen && card.canScroll && card.frame.contains(location)
+        }
+        guard scrollsCard, isOpen else { return super.scrollWheel(with: event) }
         card.scrollList(with: event)
-        point(at: location)
     }
 
     // MARK: Keyboard
@@ -338,6 +388,9 @@ final class TranscriptMarksView: NSView {
         hoveredIndex = nil
         update()
         card.reveal(clamped)
+        if let element = accessibilityFocusedUIElement {
+            NSAccessibility.post(element: element, notification: .focusedUIElementChanged)
+        }
         return true
     }
 
@@ -374,6 +427,11 @@ final class TranscriptMarksView: NSView {
         return accessibilityElementsCache
     }
 
+    override var accessibilityFocusedUIElement: Any? {
+        guard let focusedIndex else { return nil }
+        return accessibilityChildren()?[focusedIndex]
+    }
+
     /// A mark's row while the card shows it, else the pill.
     fileprivate func accessibilityRect(ofMark index: Int) -> CGRect {
         guard isOpen else { return pill.frame }
@@ -395,7 +453,7 @@ private final class MarkPill: NSView {
     var outline = TranscriptOutline() { didSet { needsDisplay = true } }
 
     private static let maxDashes = 7
-    private static let width: CGFloat = 16
+    private static let width: CGFloat = 14
     private static let pitch: CGFloat = 7
     private static let padding: CGFloat = 9
 
@@ -434,6 +492,8 @@ private final class MarkPill: NSView {
 /// The list the pill opens.
 private final class MarkCard: NSView {
     let list = MarkList()
+    var onScroll: () -> Void = {}
+    private var scrollObserver: NSObjectProtocol?
     private let scroll = NSScrollView()
     private static let maxWidth: CGFloat = 300
     private static let maxRows: CGFloat = 12
@@ -461,12 +521,17 @@ private final class MarkCard: NSView {
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 1
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
         scroll.documentView = list
         addSubview(scroll)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onScroll() }
+        }
     }
+
+    deinit { scrollObserver.map(NotificationCenter.default.removeObserver) }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -593,7 +658,8 @@ extension TranscriptDocumentView {
     func currentStop(in outline: TranscriptOutline) -> Int? {
         guard !outline.stops.isEmpty, let scroll = enclosingScrollView else { return nil }
         let viewport = TranscriptViewport(scroll)
-        if viewport.originY >= endOriginY(viewport) - 1 { return outline.stops.count - 1 }
+        // A glide trails the end while the answer grows.
+        if following.glidesWithGrowth || viewport.originY >= endOriginY(viewport) - 1 { return outline.stops.count - 1 }
         let top = viewport.originY + viewport.topInset
         var current = 0
         for (index, stop) in outline.stops.enumerated() {

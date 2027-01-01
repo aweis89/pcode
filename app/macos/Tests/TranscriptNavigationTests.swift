@@ -335,6 +335,46 @@ import Testing
         #expect(!marks.covers(gap))
     }
 
+    @Test func theOpenListKeepsItsPlaceAndFocusAsRowsArrive() throws {
+        let (_, scroll) = window(turns(8))
+        let marks = scroll.marks
+        marks.point(at: CGPoint(x: 5, y: 5))
+        let top = try #require(marks.cardFrame).minY
+        #expect(marks.focusMark(at: 3))
+        let focused = marks.shown.marks[3]
+        let doc = scroll.transcriptDocumentView
+        doc.setItems(turns(9), pinToBottom: false)
+        marks.refresh()
+        #expect(marks.shown.marks.count == 9)
+        #expect(marks.cardFrame?.minY == top)
+        // One before it goes: focus stays with the prompt, not the place in the list.
+        doc.setItems(Array(turns(9).dropFirst(3)), pinToBottom: false)
+        marks.refresh()
+        #expect(marks.focusedIndex.map { marks.shown.marks[$0] } == focused)
+    }
+
+    @Test func aHiddenOrParkedTranscriptComesBackClosed() {
+        let (win, scroll) = window(turns(8))
+        let marks = scroll.marks
+        marks.point(at: CGPoint(x: 5, y: 5))
+        #expect(marks.isOpen)
+        win.contentView = NSView()
+        #expect(!marks.isOpen)
+        win.contentView = scroll
+        marks.point(at: CGPoint(x: 5, y: 5))
+        scroll.isHidden = true
+        scroll.isHidden = false
+        marks.refresh()
+        #expect(!marks.isOpen)
+        // So does one whose rows went away under the pointer.
+        marks.point(at: CGPoint(x: 5, y: 5))
+        scroll.transcriptDocumentView.setItems(turns(1), pinToBottom: false)
+        marks.refresh()
+        scroll.transcriptDocumentView.setItems(turns(8), pinToBottom: false)
+        marks.refresh()
+        #expect(!marks.isHidden && !marks.isOpen)
+    }
+
     @Test func theListFitsInANarrowSplit() throws {
         let longPrompt = String(repeating: "very-long-prompt-title-that-overflows-narrow-split ", count: 4)
         let items: [TranscriptItem] = (0..<12).flatMap { turn in
