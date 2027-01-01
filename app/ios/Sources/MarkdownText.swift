@@ -77,6 +77,11 @@ struct RenderedBlock: View, Equatable {
     let block: MarkdownBlock
     let isFirst: Bool
     let isGrowing: Bool
+    @Environment(\.thoughtIndent) private var thoughtIndent
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.block == b.block && a.isFirst == b.isFirst && a.isGrowing == b.isGrowing
+    }
 
     var body: some View {
         switch block {
@@ -89,7 +94,8 @@ struct RenderedBlock: View, Equatable {
     @ViewBuilder private var content: some View {
         switch block {
         case .text(let text):
-            TranscriptText(text: MarkdownText.inline(text), spacing: 2)
+            TranscriptText(
+                text: MarkdownText.inline(text), spacing: 2, firstLineIndent: isFirst ? thoughtIndent ?? 0 : 0)
         case .heading(let level, let text):
             TranscriptText(text: MarkdownText.inline(text), style: level < 3 ? .title3 : .headline, weight: .semibold)
                 .padding(.top, isFirst ? 0 : 7)
@@ -153,6 +159,8 @@ private struct QuoteBlock: View {
             }
             BlockStack(blocks: blocks, isStreaming: isStreaming)
                 .environment(\.isBlockQuote, callout == nil)
+                // Only a thought's own first line makes room for its label.
+                .transformEnvironment(\.thoughtIndent) { if $0 != nil { $0 = 0 } }
                 .foregroundStyle(callout == nil ? .secondary : .primary)
         }
         .padding(.leading, 12)

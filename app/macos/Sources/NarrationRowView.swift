@@ -5,7 +5,7 @@ import AppKit
 /// place, laid out like the collapsed tool rows around it (`ToolRowHeader`). Once expanded, the same row becomes a small "Show less"
 /// header above the message's own rows.
 final class NarrationRowView: NSView, TranscriptRowHosting {
-    /// Same scale and muted colours as `ThinkingCardView`, the transcript's other quiet text.
+    /// A step under the messages it stands in for, in `ThinkingCardView.mutedTheme`.
     static let bodyScale: CGFloat = 0.9
     static let headerScale: CGFloat = 0.8
     static let maxCollapsedLines = 2

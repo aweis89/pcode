@@ -238,6 +238,32 @@ import Testing
         #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond.", "**Checking pins**", "Third."])
     }
 
+    /// Opening a thought only adds lines: the ones in the preview stay where they are, and
+    /// neither the clock nor "Thinking" becoming "Thought" rewraps the text.
+    @Test func openingAThoughtLeavesItsFirstLinesInPlace() throws {
+        let typography = Typography.shared.snapshot
+        let theme = TranscriptTheme.make(background: .white, foreground: .black)
+        func lines(_ look: ThinkingCardView.Look, _ payload: ThinkingPayload) -> [CGRect] {
+            let card = ThinkingCardView()
+            let text = ThinkingCardView.attributedText(
+                for: payload, isFolded: look == .folded, typography: typography, theme: theme)
+            _ = card.configure(
+                thinking: payload, attributedText: text, width: 600, typography: typography, theme: theme,
+                selectedRange: nil, look: look)
+            return card.textView.lineFrames(limit: 2).frames.map { $0.offsetBy(dx: 0, dy: card.textView.frame.minY) }
+        }
+        let open = lines(.open, ThinkingPayload(text: Self.long, elapsedSeconds: 6))
+        #expect(open.count == 2)
+        #expect(lines(.folded, ThinkingPayload(text: Self.long, elapsedSeconds: 6)) == open)
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 9)) == open)
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 10)) == open)
+        // A list goes under the label, settled or not.
+        for streaming in [false, true] {
+            let list = lines(.live, ThinkingPayload(text: "- one\n- two", isStreaming: streaming, elapsedSeconds: 6))
+            #expect(try #require(list.first).minY > open[0].minY + 10)
+        }
+    }
+
     @Test func foldedTextKeepsEveryCharacterInPlace() {
         let typography = Typography.shared.snapshot
         let theme = TranscriptTheme.make(background: .white, foreground: .black)

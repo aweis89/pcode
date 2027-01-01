@@ -122,8 +122,7 @@ extension TranscriptTests {
         let muted = ThinkingCardView.mutedTheme(theme)
         #expect(thinking.foreground.alphaComponent > muted.foreground.alphaComponent)
         #expect(thinking.foreground.alphaComponent < theme.foreground.alphaComponent)
-        #expect(ThinkingCardView.bodyScale > NarrationRowView.bodyScale)
-        #expect(ThinkingCardView.bodyScale < 1)
+        #expect(ThinkingCardView.bodyScale == ToolRowHeader.lineScale)
 
         let payload = ThinkingPayload(text: "Check the parser before the lexer.", isStreaming: false, elapsedSeconds: 1)
         let text = ThinkingCardView.attributedText(

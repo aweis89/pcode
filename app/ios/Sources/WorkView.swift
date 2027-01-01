@@ -185,25 +185,46 @@ private struct ThoughtTitles: View {
     }
 }
 
+/// A written-out thought: small grey text that runs on from its label, as on the Mac
+/// (`ThinkingCardView`).
 private struct ThoughtCard: View {
+    private static let labelGap: CGFloat = 8
+
     let row: Row
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var label: String {
+        let name = row.state == "running" ? "Thinking" : "Thought"
+        return ([name] + (row.seconds.map { [Work.duration($0)] } ?? [])).joined(separator: " ")
+    }
+
+    /// What the text makes room for: at least a settled label, so it doesn't rewrap
+    /// when "Thinking" becomes "Thought 6s".
+    private var labelWidth: CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let size = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize
+        let font = UIFont.systemFont(ofSize: size, weight: .medium)
+        return ["Thought 4s", label].map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
+    }
+
+    /// A list, a quote or code goes under the label.
+    private var opensWithText: Bool {
+        let opening = row.text.trimmingCharacters(in: .newlines).components(separatedBy: "\n\n")[0]
+        guard case .text = MarkdownBlock.parse(opening, isStreaming: row.state == "running").first else { return false }
+        return true
+    }
 
     var body: some View {
-        let live = row.state == "running"
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 4) {
-                Text(live ? "Thinking" : "Thought")
-                if let seconds = row.seconds { Text(Work.duration(seconds)) }
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            MarkdownText(markdown: row.text, isStreaming: live).equatable()
-                .font(.subheadline)
+        let runsIn = opensWithText
+        let layout = runsIn ? AnyLayout(ZStackLayout(alignment: .topLeading)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        layout {
+            Text(label).fontWeight(.medium).foregroundStyle(.secondary)
+            MarkdownText(markdown: row.text, isStreaming: row.state == "running").equatable()
+                .environment(\.thoughtIndent, runsIn ? labelWidth + Self.labelGap : 0)
         }
+        .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.quaternary, in: .rect(cornerRadius: 14))
-        .padding(.bottom, 6)
+        .padding(.bottom, 10)
         .environment(\.quoteSource, .activity)
     }
 }

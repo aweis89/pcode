@@ -160,19 +160,11 @@ struct TranscriptHeightEstimator {
                 let lines = Self.wrappedLineCount(of: caption, charsPerLine: charsPerLine(scale: scale), cap: thinking.steps == nil ? 4 : 1)
                 return ThinkingCardView.captionTopPadding + CGFloat(lines) * typography.lineHeight(scale: scale)
             }
-            if thoughtLook(item) == .folded {
-                let scale = ToolRowHeader.lineScale
-                let lines = Self.wrappedLineCount(
-                    of: thinking.text, charsPerLine: charsPerLine(scale: scale), cap: ThinkingCardView.maxFoldedLines)
-                return ThinkingCardView.foldedPadding * 2 + CGFloat(lines) * typography.lineHeight(scale: scale)
-            }
             // Shown in full, long thoughts need an honest estimate.
             let lines = Self.wrappedLineCount(
-                of: thinking.text,
-                charsPerLine: charsPerLine(scale: ThinkingCardView.bodyScale),
-                cap: 400)
-            return (ThinkingCardView.wellMargin + ThinkingCardView.wellPadding) * 2
-                + typography.lineHeight(scale: ToolRowHeader.lineScale)
+                of: thinking.text, charsPerLine: charsPerLine(scale: ThinkingCardView.bodyScale),
+                cap: thoughtLook(item) == .folded ? ThinkingCardView.maxFoldedLines : 400)
+            return ThinkingCardView.verticalPadding * 2
                 + CGFloat(lines) * typography.lineHeight(scale: ThinkingCardView.bodyScale)
         }
     }
