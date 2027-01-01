@@ -84,6 +84,7 @@ struct SlideSwipeTests {
         #expect(window.firstResponder === viewer)
         viewer.layoutSubtreeIfNeeded()
         let short = viewer.card.frame
+        #expect(viewer.card.accessibilityValue() as? String == "Added: let x = 1\nAdded: let x = 1")
         #expect(short.height > 0)
         #expect(viewer.bounds.contains(short))
 

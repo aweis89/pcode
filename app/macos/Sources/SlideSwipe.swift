@@ -146,7 +146,7 @@ final class SlideSwiper {
             canStep: { event.hasPreciseScrollingDeltas && canStep(event) })
         switch action {
         case .pass:
-            held = []
+            // What is held stays so: this can be a wheel's, or the glide of the gesture before.
             return false
         case .hold:
             if event.phase == .mayBegin { held = [] }

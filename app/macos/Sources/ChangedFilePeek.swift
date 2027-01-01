@@ -482,15 +482,32 @@ struct ChangedFilePeekAnchor: NSViewRepresentable {
 final class ClosedSessionPatches {
     private var files: [String: FileDiff] = [:]
     private var source: RecordedChanges?
+    /// A task of its own, which every caller waits for: the card that asked first can close
+    /// while the slides opened from it still need the patches.
+    private var reading: Task<[String: FileDiff]?, Never>?
+    private let read: (RecordedChanges) async -> [String: FileDiff]?
+
+    init(read: @escaping (RecordedChanges) async -> [String: FileDiff]? = {
+        await GitDiffProvider().recordedPatches(of: $0)
+    }) {
+        self.read = read
+    }
 
     func load(_ recorded: RecordedChanges?) async {
-        guard recorded != source else { return }
-        source = recorded
-        files = [:]
-        guard let recorded else { return }
-        let patches = await GitDiffProvider().recordedPatches(of: recorded)
-        guard source == recorded else { return }
-        if let patches { files = patches } else { source = nil }
+        if recorded != source {
+            source = recorded
+            files = [:]
+            reading = recorded.map { recorded in Task { [read] in await read(recorded) } }
+        }
+        guard let reading else { return }
+        let patches = await reading.value
+        guard self.reading == reading else { return }
+        if let patches {
+            files = patches
+        } else {
+            source = nil
+            self.reading = nil
+        }
     }
 
     func diff(of file: SessionResults.ChangedFile) -> FileDiff? {

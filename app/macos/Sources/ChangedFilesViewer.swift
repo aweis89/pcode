@@ -42,7 +42,12 @@ final class ChangedFilesViewer: NSView {
     private lazy var previous = MediaIconButton("chevron.left", "Previous file") { [weak self] in self?.step(-1) }
     private lazy var next = MediaIconButton("chevron.right", "Next file") { [weak self] in self?.step(1) }
 
-    private(set) var shownDiff: FileDiff?
+    private(set) var shownDiff: FileDiff? {
+        didSet {
+            guard shownDiff != oldValue else { return }
+            card.setAccessibilityValue(shownDiff.map(Self.spoken))
+        }
+    }
     /// What `card` was last laid out for.
     private var laidOut: (diff: FileDiff, room: CGSize, typography: TypographySnapshot)?
     private var cardSize = CGSize.zero
@@ -86,6 +91,9 @@ final class ChangedFilesViewer: NSView {
         next.isHidden = files.count < 2
         card.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         card.fillsWindow(cornerRadius: 8)
+        // Hidden from VoiceOver as a hover card, but here it is what there is to read.
+        card.setAccessibilityElement(true)
+        card.setAccessibilityRole(.staticText)
         for view in [card, message, header, previous, next] { addSubview(view) }
         let ring = [self, inspectorButton, closeButton, previous, next]
         for (view, following) in zip(ring, ring.dropFirst() + [self]) { view.nextKeyView = following }
@@ -144,6 +152,17 @@ final class ChangedFilesViewer: NSView {
         needsLayout = true
     }
 
+    /// The diff's lines, with a word for the color of the changed ones.
+    static func spoken(_ diff: FileDiff) -> String {
+        diff.hunks.flatMap(\.lines).map { line in
+            switch line.kind {
+            case .added: "Added: \(line.text)"
+            case .deleted: "Removed: \(line.text)"
+            default: line.text
+            }
+        }.joined(separator: "\n")
+    }
+
     private func updateMessage() {
         card.isHidden = shownDiff == nil
         message.isHidden = shownDiff != nil
@@ -171,6 +190,10 @@ final class ChangedFilesViewer: NSView {
         guard target != index else { return }
         index = target
         show()
+        NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+            .announcement: "\(file.path), \(index + 1) of \(files.count)",
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
         layoutSubtreeIfNeeded()
         SlideMotion.settle(card, from: CGFloat(side.signum()) * SlideMotion.entrance, fades: true)
     }

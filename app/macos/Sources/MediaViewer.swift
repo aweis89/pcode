@@ -575,6 +575,8 @@ final class MediaViewer: NSView {
         case let document as PDFView: document.scaleFactor <= document.scaleFactorForSizeToFit * 1.01
         // As with the arrow keys, a page has them to itself once clicked.
         case let page as WebPageView: !page.isFocused
+        // It doesn't say whether it scrolls sideways, as a wide table does.
+        case let preview as QLPreviewView: !preview.frame.contains(point)
         default: true
         }
     }
