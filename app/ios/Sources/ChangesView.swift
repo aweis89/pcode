@@ -268,8 +268,7 @@ struct FileDiffView: View {
             // The first time, don't wait for the colors. After that, the old lines keep theirs until then.
             if lines == nil || language == nil { (lines, colored, isCut, problem) = (new, [:], reply.cut, nil) }
             guard let language else { return }
-            let colors = await CodeColorer.shared.colored(new, in: language)
-            guard !Task.isCancelled else { return }
+            guard let colors = await CodeColorer.shared.colored(new, in: language), !Task.isCancelled else { return }
             (lines, colored, isCut, problem) = (new, colors, reply.cut, nil)
         }
     }

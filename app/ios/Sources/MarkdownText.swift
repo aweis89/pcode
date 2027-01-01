@@ -112,7 +112,7 @@ struct RenderedBlock: View, Equatable {
             } else if !isOpen || language.lowercased() == "svg", let drawing = Drawing.of(language: String(language), code: code) {
                 DrawingBlock(drawing: drawing)
             } else {
-                CodeBlock(language: language, code: code)
+                CodeBlock(language: language, code: code, isGrowing: isOpen && isGrowing)
             }
         case .quote(let callout, let blocks):
             QuoteBlock(callout: callout, blocks: blocks, isStreaming: isGrowing)
@@ -223,6 +223,14 @@ private struct CodeBlock: View {
 
     let language: String
     let code: String
+    /// More of it is still to come.
+    var isGrowing = false
+
+    private struct Shown: Equatable {
+        let text: String
+        let isGrowing: Bool
+    }
+
     @State private var isOpen = false
     @State private var isCopied = false
     @State private var colors: CodeColors?
@@ -266,9 +274,10 @@ private struct CodeBlock: View {
             }
         }
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
-        .task(id: shown) {
+        .task(id: Shown(text: shown, isGrowing: isGrowing)) {
             // Also when more has come since: these hold for what they were found in.
-            if let source, let found = await CodeColorer.shared.colors(of: shown, in: source) { self.colors = found }
+            if let source,
+               let found = await CodeColorer.shared.colors(of: shown, in: source, isGrowing: isGrowing) { self.colors = found }
         }
     }
 }

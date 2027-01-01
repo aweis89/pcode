@@ -199,7 +199,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **Diffs and code blocks get their colors on the phone** (`CodeColors.swift`), after the text shows.
   A diff's old and new lines are read apart, hunk by hunk. A hunk that begins inside a long string or
   comment can get wrong colors: the Mac has the whole files, but a diff joins commits, uncommitted
-  work and recorded edits, each with files of its own.
+  work and recorded edits, each with files of its own. Lua's scanner keeps its place in globals, so
+  whatever parses a language goes through `SourceLanguage.whileParsing`, one at a time for Lua.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
   `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
   together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`

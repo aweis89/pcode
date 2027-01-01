@@ -35,6 +35,7 @@ enum SourceLanguage: String, CaseIterable {
     init?(fileName: String) {
         let name = fileName.lowercased()
         if ["gemfile", "rakefile", "podfile", "fastfile"].contains(name) { self = .ruby; return }
+        if [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", ".envrc"].contains(name) { self = .bash; return }
         switch (name as NSString).pathExtension {
         case "sh", "bash", "zsh": self = .bash
         case "c": self = .c
@@ -43,10 +44,10 @@ enum SourceLanguage: String, CaseIterable {
         case "cs", "csx": self = .cSharp
         case "css": self = .css
         case "go": self = .go
-        case "html", "htm", "svg", "xml": self = .html
+        case "html", "htm", "svg", "xml", "plist", "entitlements": self = .html
         case "java": self = .java
         case "js", "mjs", "cjs", "jsx": self = .javaScript
-        case "json", "jsonl", "resolved": self = .json
+        case "json", "jsonl", "jsonc", "json5", "resolved": self = .json
         case "lua": self = .lua
         case "md", "markdown": self = .markdown
         case "php", "phtml": self = .php
@@ -67,15 +68,15 @@ enum SourceLanguage: String, CaseIterable {
     /// A Markdown code block's.
     init?(fence: String) {
         switch fence.lowercased() {
-        case "shell", "console": self = .bash
+        case "shell", "console", "shellsession", "shell-session": self = .bash
         case "c++": self = .cpp
         case "c#", "csharp": self = .cSharp
         case "golang": self = .go
         case "ruby": self = .ruby
-        case "postgres", "postgresql", "mysql", "sqlite", "plsql": self = .sql
+        case "postgres", "postgresql", "mysql", "sqlite", "plsql", "psql": self = .sql
         case "javascript": self = .javaScript
         case "typescript": self = .typeScript
-        case "python": self = .python
+        case "python", "python3", "py3": self = .python
         case "rust": self = .rust
         default: self.init(fileName: "a." + fence)
         }
@@ -93,6 +94,38 @@ enum SourceLanguage: String, CaseIterable {
         made.language.prepare()
         Self.loaded.withLock { $0[self] = made }
         return made.language
+    }
+
+    private static let inline: Loaded = {
+        let language = TreeSitterLanguage.markdownInline
+        language.prepare()
+        return Loaded(language: language)
+    }()
+
+    /// What Markdown calls `name` inside it. Asked for again with each paragraph.
+    fileprivate static func embedded(_ name: String) -> TreeSitterLanguage? {
+        if name == "markdown_inline" { return inline.language }
+        let language = SourceLanguage(fence: name)
+        if language == .lua { resetLua() }
+        return language?.load()
+    }
+
+    /// Lua's scanner keeps where it is in variables that all its parses share, also after one
+    /// that ended inside a string.
+    private static let luaLock = NSLock()
+
+    private static func resetLua() {
+        withUnsafeBytes(of: (UInt8(0), UInt8(0), UInt8(0))) { deserializeLua(nil, $0.baseAddress, 3) }
+    }
+
+    /// Everything that parses text in this language goes in `parse`.
+    func whileParsing<Result>(_ parse: () -> Result) -> Result {
+        // Markdown can have Lua in it.
+        guard self == .lua || self == .markdown else { return parse() }
+        return Self.luaLock.withLock {
+            Self.resetLua()
+            return parse()
+        }
     }
 
     private func make() -> TreeSitterLanguage {
@@ -124,10 +157,13 @@ enum SourceLanguage: String, CaseIterable {
     }
 }
 
+@_silgen_name("tree_sitter_lua_external_scanner_deserialize")
+private func deserializeLua(_ payload: UnsafeMutableRawPointer?, _ buffer: UnsafeRawPointer?, _ length: UInt32)
+
 /// The languages inside a Markdown file.
 final class EmbeddedLanguages: TreeSitterLanguageProvider {
     func treeSitterLanguage(named name: String) -> TreeSitterLanguage? {
-        name == "markdown_inline" ? .markdownInline : SourceLanguage(fence: name)?.load()
+        SourceLanguage.embedded(name)
     }
 }
 
@@ -140,8 +176,11 @@ struct ParsedSource: @unchecked Sendable {
     static func make(_ text: String, fileName: String, size: CGFloat) async -> ParsedSource {
         await Task.detached(priority: .userInitiated) {
             let theme = SourceTheme(size: size)
-            let state = if let language = SourceLanguage(fileName: fileName)?.load() {
-                TextViewState(text: text, theme: theme, language: language, languageProvider: EmbeddedLanguages())
+            let state = if let language = SourceLanguage(fileName: fileName) {
+                language.whileParsing {
+                    TextViewState(
+                        text: text, theme: theme, language: language.load(), languageProvider: EmbeddedLanguages())
+                }
             } else {
                 TextViewState(text: text, theme: theme)
             }

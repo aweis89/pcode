@@ -115,6 +115,7 @@ import UIKit
     @Test func namesSayTheLanguage() {
         for (name, language) in [
             "a.rb": SourceLanguage.ruby, "Gemfile": .ruby, "a.h": .cpp, "a.cs": .cSharp, "a.SQL": .sql, "a.py": .python,
+            ".zshrc": .bash, "Info.plist": .html,
         ] { #expect(SourceLanguage(fileName: name) == language) }
         for (fence, language) in ["c++": SourceLanguage.cpp, "C#": .cSharp, "postgresql": .sql, "ruby": .ruby, "ts": .typeScript] {
             #expect(SourceLanguage(fence: fence) == language)
@@ -137,6 +138,10 @@ import UIKit
         #expect(CodeColors.known(of: text, in: .swift) == colors && CodeColors.known(of: text, in: .go) == nil)
         #expect(colors.spans(for: text + "\nmore") == colors.spans)
         #expect(colors.spans(for: "something else").isEmpty)
+        // Folded, or without the start of the line that closes it.
+        let less = String(text.prefix(12))
+        #expect(color(of: "let", in: less, colors.spans(for: less)) == theme.textColor(for: "keyword"))
+        #expect(colors.spans(for: less).allSatisfy { $0.range.upperBound <= less.utf16.count })
         #expect(await CodeColorer.shared.colors(of: "", in: .swift)?.spans == [])
         let php = try #require(await CodeColorer.shared.colors(of: "return 'a';", in: .php))
         #expect(color(of: "return", in: php.text, php.spans) == theme.textColor(for: "keyword"))
@@ -154,7 +159,7 @@ import UIKit
             +    \"""One
             +    two\"""
             """)
-        let colored = await CodeColorer.shared.colored(lines, in: .python)
+        let colored = try #require(await CodeColorer.shared.colored(lines, in: .python))
         func color(of word: String, in line: Int) throws -> Color? {
             let text = try #require(colored[line])
             return text[try #require(text.range(of: word))].runs.first?.swiftUI.foregroundColor
@@ -167,7 +172,48 @@ import UIKit
         #expect(try color(of: "return", in: 4) == themed("keyword"))
         #expect(try color(of: "two", in: 7) == themed("string"))
         #expect(colored[0] == nil && colored[5] == nil)
-        #expect(await CodeColorer.shared.colored([], in: .python).isEmpty)
+        #expect(await CodeColorer.shared.colored([], in: .python)?.isEmpty == true)
+    }
+
+    @Test func linesInBothSidesGetTheColorsTheyHaveNow() async throws {
+        let lines = DiffLine.lines("@@ -1,3 +1,2 @@\n-/*\n foo = bar\n-*/\n baz = 1\n+let a = 2")
+        let colored = try #require(await CodeColorer.shared.colored(lines, in: .swift))
+        #expect(colored[2] == nil, "It was in a comment, and is code now")
+        #expect(colored[1] != nil && colored[5] != nil)
+    }
+
+    @Test func aStringLeftOpenInLuaDoesNotReachTheNextText() async throws {
+        let string = SourceTheme(size: 12).textColor(for: "string")
+        for (index, open) in ["local s = 'abc", "local s = [==[ abc", "--[[ abc"].enumerated() {
+            _ = await CodeColorer.shared.colors(of: open, in: .lua)
+            let text = "local t\(index) = 'x'"
+            let colors = try #require(await CodeColorer.shared.colors(of: text, in: .lua))
+            #expect(color(of: "x", in: text, colors.spans) == string, "after \(open)")
+        }
+        // Many at once, as a file that opens while an answer is written.
+        let files = (0..<40).map { n in (1...200).map { "local a\($0) = 'x\(n)'" }.joined(separator: "\n") }
+        let found = await withTaskGroup(of: Bool.self) { group in
+            for file in files {
+                group.addTask { await ParsedSource.make(file, fileName: "a.lua", size: 12).lineCount == 200 }
+                group.addTask {
+                    let spans = await CodeColorer.shared.colors(of: file, in: .lua)?.spans ?? []
+                    return spans.count { $0.color == string } >= 200
+                }
+            }
+            var isRight = true
+            for await each in group { isRight = isRight && each }
+            return isRight
+        }
+        #expect(found)
+    }
+
+    @Test func aLongListInMarkdownIsReadQuickly() async throws {
+        let text = (1...500).map { "- Item `\($0)` is **done**" }.joined(separator: "\n")
+        _ = await CodeColorer.shared.colors(of: "- a", in: .markdown)
+        let start = ContinuousClock.now
+        #expect(await CodeColorer.shared.colors(of: text, in: .markdown)?.spans.isEmpty == false)
+        // Reading the grammar's queries for each item took over ten times as long.
+        #expect(start.duration(to: .now) < .seconds(1))
     }
 
     @Test func colorsComingLaterKeepWhatIsSelected() {

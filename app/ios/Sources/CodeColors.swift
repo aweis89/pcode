@@ -13,8 +13,17 @@ struct CodeColors: Equatable, Sendable {
     let text: String
     let spans: [Span]
 
-    /// As far as they are known for `text`, which can have grown since.
-    func spans(for text: String) -> [Span] { text.hasPrefix(self.text) ? spans : [] }
+    /// As far as they are known for `text`, which can have grown since, or lost its end: a block
+    /// folds, and the line that closes it was part of it until it was whole.
+    func spans(for text: String) -> [Span] {
+        if text.hasPrefix(self.text) { return spans }
+        guard self.text.hasPrefix(text) else { return [] }
+        let whole = NSRange(location: 0, length: text.utf16.count)
+        return spans.compactMap { span in
+            let part = NSIntersectionRange(span.range, whole)
+            return part.length > 0 ? Span(range: part, color: span.color) : nil
+        }
+    }
 
     private final class Box: Sendable {
         let colors: CodeColors
@@ -51,28 +60,31 @@ actor CodeColorer {
     private let embedded = EmbeddedLanguages()
     private let theme = SourceTheme(size: 12)
 
-    /// Nil if whoever asked no longer waits once it is their turn.
-    func colors(of text: String, in language: SourceLanguage) -> CodeColors? {
+    /// Nil if whoever asked no longer waits once it is their turn. Those of text that `isGrowing`
+    /// aren't kept: there is a version for every few words.
+    func colors(of text: String, in language: SourceLanguage, isGrowing: Bool = false) -> CodeColors? {
         if let known = CodeColors.known(of: text, in: language) { return known }
         guard !Task.isCancelled else { return nil }
         let colors = CodeColors(text: text, spans: spans(of: text, in: language))
-        colors.keep(in: language)
+        if !isGrowing { colors.keep(in: language) }
         return colors
     }
 
     /// The text of each line of a diff that has any colors, by its `id`.
     ///
     /// What was there and what is there now are read apart, hunk by hunk: together they are
-    /// no code, and a quote left open by the one would color the other.
-    func colored(_ lines: [DiffLine], in language: SourceLanguage) -> [Int: AttributedString] {
+    /// no code, and a quote left open by the one would color the other. What is in both gets the
+    /// colors it has now. Nil if whoever asked no longer waits.
+    func colored(_ lines: [DiffLine], in language: SourceLanguage) -> [Int: AttributedString]? {
         var result: [Int: AttributedString] = [:]
         var hunk: [DiffLine] = []
 
         func finish() {
+            guard !Task.isCancelled else { return }
             for side in [DiffLine.Kind.removed, .added] where hunk.contains(where: { $0.kind == side }) || side == .added {
                 let code = hunk.filter { $0.kind == side || $0.kind == .context }
                 for (line, spans) in zip(code, lineSpans(of: code.map { String($0.text.dropFirst()) }, in: language))
-                where !spans.isEmpty {
+                where !spans.isEmpty && (line.kind == side || side == .added) {
                     result[line.id] = Self.text(line.text, colored: spans)
                 }
             }
@@ -83,7 +95,7 @@ actor CodeColorer {
             if line.kind == .hunk || line.kind == .note { finish() } else { hunk.append(line) }
         }
         finish()
-        return result
+        return Task.isCancelled ? nil : result
     }
 
     private static func text(_ line: String, colored spans: [CodeColors.Span]) -> AttributedString {
@@ -120,10 +132,11 @@ actor CodeColorer {
 
     private func spans(of text: String, in language: SourceLanguage) -> [CodeColors.Span] {
         guard !text.isEmpty, text.utf16.count <= Self.longest else { return [] }
-        // Without its tag, PHP is only text.
-        let opening = language == .php && !text.contains("<?") ? "<?php\n" : ""
+        // Without its tag, PHP is only text. What begins like a page is one.
+        let isPage = text.contains("<?") || text.first { !$0.isWhitespace } == "<"
+        let opening = language == .php && !isPage ? "<?php\n" : ""
         let highlighter = StringSyntaxHighlighter(theme: theme, language: language.load(), languageProvider: embedded)
-        let colored = highlighter.syntaxHighlight(opening + text)
+        let colored = language.whileParsing { highlighter.syntaxHighlight(opening + text) }
         let skipped = opening.utf16.count
         var spans: [CodeColors.Span] = []
         let range = NSRange(location: skipped, length: colored.length - skipped)
