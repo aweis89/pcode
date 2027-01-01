@@ -14,6 +14,7 @@ from test_mobile_files import receive
 from test_session_host import host_dir as host_dir
 
 from pcode import mac_privacy, mobile, mobile_files, mobile_sources, session_changes
+from pcode.host import observer_history
 from pcode.mobile_sessions import Found
 from pcode.mobile_sources import PIECE_BYTES, SourceFiles, named_in, references
 from pcode.mobile_transcript import Transcript
@@ -289,6 +290,19 @@ def test_a_step_names_the_file_and_lines_it_read():
         [],
     ]
     assert transcript.times[transcript.rows[0]["id"]] == pytest.approx(1796352868)
+
+
+def test_a_step_of_an_older_session_names_its_whole_path(tmp_path):
+    path = "src/" + "deep/" * 30 + "a.py"
+    started = {
+        "kind": "ToolStarted", "name": "read_file", "call_id": "c", "detail": path[:89] + "…",
+        "arguments": json.dumps({"path": path}),
+    }  # fmt: skip
+    (tmp_path / "transcript.jsonl").write_text(json.dumps(started) + "\n")
+    journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
+    transcript = Transcript()
+    transcript.load(observer_history(journal))
+    assert list(transcript.targets.values()) == [(path, None, None)]
 
 
 def test_text_made_to_be_slow_is_read_quickly():

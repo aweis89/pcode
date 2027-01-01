@@ -117,6 +117,12 @@ def is_tool_phase(phase: str) -> bool:
     return phase in _STATUS_PHASES or phase.startswith("Running ")
 
 
+# Calls about one file, which their detail names.
+FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file"})
+# What macOS allows.
+MAX_PATH = 1024
+
+
 def plain(value: str, limit: int | None = 90) -> str:
     """Remove controls (including bidi/ANSI introducers) and bound terminal text."""
     text = "".join(c if c.isprintable() or c in glyphs.NERD_ICON_CHARS else " " for c in value)
@@ -559,7 +565,8 @@ def target(name: str, args: dict, source: str = "") -> str:
                 value = str(path.relative_to(Path.cwd()))
             except ValueError, OSError:  # OSError: this process's directory was deleted
                 pass
-        where = plain(value)
+        # Both apps open the file by this, so a long path stays whole.
+        where = plain(value, MAX_PATH if name in FILE_TOOLS else 90)
         if name in {"search_files", "find_files", "list_files", "grep"} and isinstance(
             args.get("pattern"), str
         ):
