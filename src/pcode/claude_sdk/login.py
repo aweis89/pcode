@@ -79,7 +79,8 @@ async def claude_login(
     if remote_session():
         raise LoginError(
             "This looks like a remote session, so the browser cannot finish signing in here. "
-            f"Run `{manual_login_command()}` in a terminal on this machine, then retry."
+            f"Run `{manual_login_command()}` in a terminal on this machine, then retry. "
+            "For a `pcode env` machine, run `pcode env login NAME claude` on your own."
         )
     cli_auth = claude_cli_auth()
     env = {**os.environ, **auth_env(cli_auth)}

@@ -43,6 +43,10 @@ class EnvStatus(enum.StrEnum):
     UNREACHABLE = "unreachable"
 
 
+class EnvRefused(EnvError):
+    """The environment answered, and trying again would get the same answer."""
+
+
 @dataclass(frozen=True)
 class Capabilities:
     """What a kind of environment can do besides running commands."""

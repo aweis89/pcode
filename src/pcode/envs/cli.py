@@ -20,10 +20,11 @@ import argparse
 import asyncio
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 from pcode.envs import registry
-from pcode.envs.base import EnvError, EnvironmentProvider, EnvStatus
+from pcode.envs.base import EnvError, EnvironmentProvider, EnvRefused, EnvStatus
 
 
 def _settings(cls: type[EnvironmentProvider], pairs: list[str]) -> dict:
@@ -292,11 +293,6 @@ def attach(args: argparse.Namespace) -> int:
     )
     workspace = Path.cwd()
 
-    def come_back(session: str) -> str:
-        # Before its first prompt there is no session to name, only its host.
-        which = f"-c {session}" if session else f"--host {host.id}"
-        return f"pcode env attach {env.name} {which}"
-
     async def prepare():
         print(f"Connecting to {env.name}…", file=sys.stderr)
         await env.ensure_running()
@@ -333,11 +329,20 @@ def attach(args: argparse.Namespace) -> int:
             reader, writer, _ = await bootstrap.open_channel(env, pcode, host.socket)
             return reader, writer
 
+        def come_back(session: str) -> str:
+            # Before its first prompt there is no session to name, only its host.
+            which = f"-c {session}" if session else f"--host {host.id}"
+            return f"pcode env attach {env.name} {which}"
+
         return HostLaunch(
-            host.id, opener=opener, where=f"in {env.name}", reopen=reopen, come_back=come_back
+            host.id,
+            opener=opener,
+            where=f"in {env.name}",
+            reopen=partial(reopen, host),
+            come_back=come_back,
         )
 
-    async def reopen(session: str):
+    async def reopen(host, session: str):
         """Reach the session again after the link dropped (the laptop slept, say).
 
         A stopped machine stays stopped: nobody may be here to want it running.
@@ -347,13 +352,12 @@ def attach(args: argparse.Namespace) -> int:
             if status in (EnvStatus.MISSING, EnvStatus.STOPPED, EnvStatus.STOPPING):
                 raise SessionUnreachable(f"{env.name} is {status.value}.")
             await env.run(["true"], timeout=60)
-        except EnvError as error:
-            raise HostError(str(error)) from error
-        try:
             # Its host, or a new one: an idle host stops once no terminal is attached.
             found = await bootstrap.reopen_host(env, pcode, host, remote, session)
-        except EnvError as error:
+        except EnvRefused as error:
             raise SessionUnreachable(str(error)) from error
+        except EnvError as error:  # The link, most likely: worth another try.
+            raise HostError(str(error)) from error
         return launch_for(found)
 
     launch = launch_for(host)

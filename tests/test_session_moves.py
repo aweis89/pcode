@@ -1932,3 +1932,64 @@ def test_restart_and_fork_are_refused_for_a_session_on_another_machine(play):
         assert not host.stopped.is_set() and set(stage.hosts) == {A}
 
     play(scenario)
+
+
+def test_what_was_sent_into_a_dead_link_is_named_not_lost_or_sent_twice(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        await stage.until(lambda: not app.controller.unconfirmed)  # The host has that one.
+        # The link is dead and nothing says so yet: what is written to it goes nowhere.
+        stage.monkeypatch.setattr(link.writer, "write", lambda data: None)
+        await stage.type("into the void")
+        await stage.settled()
+        link.drop()
+        await stage.seen("These may not have arrived")
+        await stage.seen("Reconnected to the session in dev")
+        await stage.say("after")
+        assert stage.asked() == {A: ["hello", "after"]}
+        said = stage.shown().split("These may not have arrived")[1]
+        assert "into the void" in said and "hello" not in said.split("Reconnected")[0]
+        assert not host.stopped.is_set()
+
+    play(scenario)
+
+
+def test_why_reconnecting_fails_is_said_once_and_stop_does_not_claim_to_have_stopped_it(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.drop(offline=True)
+        await stage.until(lambda: len(link.tries) > 3)
+        await stage.seen("Still reconnecting: ssh: no route to host")
+        assert stage.shown().count("no route to host") == 1
+        await stage.type("/stop")
+        await stage.left()
+        assert "could not be told to stop" in stage.shown()
+        assert "Stopped the session" not in stage.shown() and not host.stopped.is_set()
+
+    play(scenario)
+
+
+def test_another_session_can_be_shown_while_a_lost_one_is_slow_to_answer(play):
+    async def scenario(stage):
+        await stage.host(A)
+        await stage.host(B)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        hold = stage.hold(link, "_open")
+        link.drop()
+        await hold.reached.wait()
+        await stage.type(f"/attach {B}")
+        await stage.seen(f"Switched to session {B}")
+        hold.go()
+        await stage.settled()
+        await stage.say("meant for b")
+        assert shows(app) == B and stage.asked() == {A: ["hello"], B: ["meant for b"]}
+
+    play(scenario)

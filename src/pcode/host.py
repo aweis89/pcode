@@ -357,6 +357,7 @@ HOST_CALLS = frozenset(
         "edit_prompt",
         "take_back",
         "mirror_reset",
+        "received",
         "viewing",
     }
 )
@@ -572,6 +573,9 @@ class _Client(ContextLimitCalls):
             answers,
             lambda: self.host.controller.submit(text, mode, source="question_reply"),
         )
+
+    def received(self) -> None:
+        """Answered once all sent before it was taken in: notifications are handled in order."""
 
     def command(self, text: str, tag=None) -> None:
         self.host.touch(self)

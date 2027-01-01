@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 
 # Seconds between tries to reach a session on another machine; the last one repeats.
 RECONNECT_DELAYS = (0.5, 2.0, 5.0, 10.0, 30.0)
+# How long a host reached again may take to answer, its start included, before another try.
+RECONNECT_ATTACH_SECONDS = 20.0
 HOST_CANCEL_GRACE = 5.0
 """Seconds a host may stay busy after a cancel before Ctrl+D detaches rather than cancels again."""
 
@@ -367,6 +369,13 @@ class SessionConnection:
             raise ValueError("Usage: /stop")
         if not self.hosted:
             raise ValueError("/stop ends a session host; this session runs in this terminal.")
+        if self.remote_launch is not None and self.runtime.lost:
+            self.transcript.warning(
+                "The session could not be told to stop: there is no connection to it."
+            )
+            self.exit = Exit.DETACH
+            self.controller.running = False
+            return
         # The worktree is left for this terminal to tidy once it exits, asking
         # the way a local session does; a host has nobody to ask.
         self.runtime.stop(keep_worktree=True)
@@ -508,9 +517,16 @@ class SessionConnection:
             f"Lost the connection to the session {launch.where}. "
             "Reconnecting; what you send now waits for it."
         )
+        if lost.unconfirmed:
+            # Not sent again by itself: it may have arrived, and would then run twice.
+            self.transcript.warning(
+                "These may not have arrived; send them again if the session does not show "
+                "them: " + " · ".join(lost.unconfirmed.values())
+            )
         delays = iter(RECONNECT_DELAYS)
         delay = 0.0
         failure = None
+        told: set[str] = set()
         try:
             with self.activity.waiting(f"Reconnecting to the session {launch.where}"):
                 while failure is None:
@@ -518,14 +534,19 @@ class SessionConnection:
                     await asyncio.sleep(delay)
                     if self.controller is not lost:
                         return
+                    channel = None
                     try:
+                        # The slow part, with the lock free for `/attach` and a restart.
                         again = await launch.reopen(session_id)
-                        async with self.lock:
+                        channel = await again.open_channel()
+                        async with self.switching():
                             if self.controller is not lost:
                                 return
-                            controller, welcome = await again.connect(
-                                self.terminal.view, self.activity
-                            )
+                            async with asyncio.timeout(RECONNECT_ATTACH_SECONDS):
+                                controller, welcome = await again.connect(
+                                    self.terminal.view, self.activity, channel=channel
+                                )
+                            channel = None
                             # What waited was typed for this session, so it goes along.
                             self._transit = State.REPLACING
                             await self.adopt_controller(
@@ -534,8 +555,16 @@ class SessionConnection:
                             return
                     except SessionUnreachable as error:
                         failure = error_message(error)
-                    except HostError, OSError:
-                        continue  # Still offline, or the machine is.
+                    except (HostError, OSError) as error:
+                        # Still offline, or the machine is. Said once each: one that
+                        # needs the user (an expired login) never passes by itself.
+                        reason = (str(error).strip().splitlines() or [""])[-1][:300]
+                        if reason and reason not in told:
+                            told.add(reason)
+                            self.transcript.note(f"Still reconnecting: {reason}")
+                    finally:
+                        if channel is not None:
+                            channel[1].close()
         except Exception as error:
             failure = error_message(error, unexpected="Reconnecting failed")
         if self.controller is not lost:

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pcode.envs.agent import ROOT
-from pcode.envs.base import EnvError, EnvironmentProvider, run_local
+from pcode.envs.base import EnvError, EnvironmentProvider, EnvRefused, run_local
 
 Progress = Callable[[str], None]
 
@@ -478,7 +478,7 @@ async def spawn_host(
         detail = result.stderr.decode(errors="replace").strip()[-2000:]
         raise EnvError(f"Starting the session host in {env.name} failed: {detail}") from None
     if "error" in reply:
-        raise EnvError(f"Starting the session host in {env.name} failed: {reply['error']}")
+        raise EnvRefused(f"Starting the session host in {env.name} failed: {reply['error']}")
     if "trust" in reply:
         raise EnvError("The repository's launch-time code needs trust first.")
     return RemoteHost(
@@ -499,7 +499,7 @@ async def reopen_host(
     if "/" in host.socket:
         listening = await env.run(["test", "-S", host.socket], check=False, timeout=60)
         if listening.returncode == 1:
-            raise EnvError(f"The session in {env.name} ended; nothing had been sent to it yet.")
+            raise EnvRefused(f"The session in {env.name} ended; nothing had been sent to it yet.")
     return host
 
 

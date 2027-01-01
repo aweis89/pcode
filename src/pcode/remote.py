@@ -392,6 +392,11 @@ class RemoteController:
         self.mirror: MirrorSink | None = None
         # How this host was reached, when it is on another machine (`pcode.envs`).
         self.remote_launch: HostLaunch | None = None
+        # Sent there and not confirmed yet: a link can take half a minute to read as
+        # dropped, and what was written to it meanwhile is gone.
+        self.unconfirmed: dict[int, str] = {}
+        self._sent_count = 0
+        self._confirming: set[asyncio.Task] = set()
 
     # Connecting
 
@@ -651,6 +656,7 @@ class RemoteController:
         # request rather than clearing the draft; the host's state follows.
         self.activity.set_busy(BusySource.SENT, True)
         self.peer.notify("submit", text, mode)
+        self._confirm(text)
 
     def continue_interrupted(self) -> None:
         """Continue the turn this terminal stopped to move its session here (`/detach`)."""
@@ -662,6 +668,28 @@ class RemoteController:
             self.activity.set_busy(BusySource.SENT, True)
         self._command_waits.append(self.activity.begin_wait(f"Running {text.split()[0]}"))
         self.peer.notify("command", text, tag)
+        self._confirm(text)
+
+    def _confirm(self, text: str) -> None:
+        """Keep `text` in `unconfirmed` until a host on another machine has it."""
+        if self.remote_launch is None or self.peer is None:
+            return
+        self._sent_count += 1
+        number = self._sent_count
+        self.unconfirmed[number] = text
+
+        async def confirm() -> None:
+            try:
+                await self.peer.request("received")
+            except ConnectionError:
+                return
+            except RemoteError:
+                pass  # An older host: it answered, so it has what came before too.
+            self.unconfirmed.pop(number, None)
+
+        task = asyncio.create_task(confirm())
+        self._confirming.add(task)
+        task.add_done_callback(self._confirming.discard)
 
     def cancel(self) -> None:
         # The host drops queued commands, some without an `after_command`.
@@ -768,12 +796,16 @@ class HostLaunch:
     # The command that comes back to it from a shell, given the session's id.
     come_back: Callable[[str], str] | None = None
 
-    async def connect(self, view, activity) -> tuple[RemoteController, dict]:
+    async def open_channel(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The channel to a host on another machine, for `connect`."""
+        try:
+            return await self.opener()
+        except OSError as error:
+            raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+
+    async def connect(self, view, activity, *, channel=None) -> tuple[RemoteController, dict]:
         if self.opener is not None:
-            try:
-                reader, writer = await self.opener()
-            except OSError as error:
-                raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+            reader, writer = channel or await self.open_channel()
             mirror = MirrorSink(mirror_root(self.id))
             controller, welcome = await RemoteController.attach_stream(
                 reader, writer, view, activity, mirror=mirror, label=self.where or self.id
