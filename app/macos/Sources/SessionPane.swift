@@ -124,7 +124,7 @@ final class SessionPane: ObservableObject, Identifiable {
         guard let chrome = (params["chrome"] as? String).flatMap(URL.init(string:)),
               let control = (params["control"] as? String).flatMap(URL.init(string:)),
               [chrome, control].allSatisfy({ $0.scheme == "ws" && $0.host() == "127.0.0.1" }) else {
-            return ["ok": false, "error": "Not a live browser on this Mac."]
+            return ["ok": false, "error": "Not a browser on this Mac."]
         }
         if liveBrowser?.matches(chrome: chrome, control: control) != true {
             liveBrowser?.close()

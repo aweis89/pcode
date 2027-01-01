@@ -12,10 +12,10 @@ extension ComposerSession {
         let reason = HostRequests.visible(reason, multiline: false)
         let approval = PendingApproval(
             title: "Let the agent use a browser?",
-            message: "The Live Browser opens beside this session, signed in only to sites you saved for this project. "
+            message: "Pcode's Browser opens beside this session, signed in only to sites you saved for this project. "
                 + "In your own Chrome or Edge, the agent can act as every account you're signed in to.",
             detail: reason.isEmpty ? "" : "What for: \(reason)",
-            allowLabel: "Open Live Browser", denyLabel: "Don't Allow", alternativeLabel: "Use My Browser"
+            allowLabel: "Use Pcode's Browser", denyLabel: "Don't Allow", alternativeLabel: "Use My Browser"
         ) { [weak self] choice in
             self?.browserRequest = nil
             switch choice {

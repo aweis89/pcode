@@ -33,7 +33,7 @@ async def _open(controller) -> None:
 
     if STATE.live is None:
         if remote_profile.active() is not None:
-            raise ValueError("The live browser is unavailable on remote hosts.")
+            raise ValueError("Pcode's browser is unavailable on remote hosts.")
         if "browser" in getattr(controller.extensions, "disabled", ()):
             raise ValueError("The browser extension is disabled in this session.")
         if STATE.enabled or STATE.session is not None:
@@ -41,7 +41,7 @@ async def _open(controller) -> None:
             raise ValueError(f"The agent is using {which}. Type /browser off first.")
     action = getattr(controller.view, "browser_action", None)
     if action is None:
-        raise ValueError("The live browser requires an attached Pcode.app window.")
+        raise ValueError("Pcode's browser requires an attached Pcode.app window.")
     if not STATE.enabled:
         STATE.live = STATE.live or LiveBrowser(controller.workspace)
         STATE.enabled = True

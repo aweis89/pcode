@@ -284,10 +284,25 @@ final class WorkspacePreview: NSView {
     }
 
     static func show(_ viewer: MediaViewer, in root: NSView) {
+        cover(root, with: viewer, focus: viewer.focusTarget, onClose: { [weak viewer] in viewer?.close() }) {
+            viewer.onDismiss = $0
+        }
+    }
+
+    /// A session's changed files as slides, starting at `index`.
+    static func show(_ viewer: ChangedFilesViewer, in root: NSView) {
+        cover(root, with: viewer, focus: viewer) { viewer.onDismiss = $0 }
+    }
+
+    /// Dim the window under `viewer`, which is given what takes it away again.
+    private static func cover(
+        _ root: NSView, with viewer: NSView, focus: NSView, onClose: @escaping () -> Void = {},
+        setDismiss: (@escaping () -> Void) -> Void
+    ) {
         _ = dismissActive(in: root.window)
         let overlay = WorkspacePreview(frame: .zero)
-        viewer.onDismiss = { [weak overlay] in overlay?.dismiss() }
-        overlay.closeContent = { [weak viewer] in viewer?.close() }
+        setDismiss { [weak overlay] in overlay?.dismiss() }
+        overlay.closeContent = onClose
         viewer.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(viewer)
         NSLayoutConstraint.activate([
@@ -296,7 +311,7 @@ final class WorkspacePreview: NSView {
             viewer.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             viewer.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
         ])
-        overlay.place(in: root, background: .black.withAlphaComponent(0.92), focus: viewer.focusTarget)
+        overlay.place(in: root, background: .black.withAlphaComponent(0.92), focus: focus)
     }
 
     /// Top clearance below window title bar chrome so preview controls never crowd titlebar icons.

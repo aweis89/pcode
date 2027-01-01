@@ -156,6 +156,43 @@ struct ChangedFilePeekTests {
         #expect(width(5000) == WorkDetailsLayout.maxWidth)
     }
 
+    @Test func patchesStillComeWhenTheCardThatAskedFirstCloses() async throws {
+        let json: [String: Any] = [
+            "version": 1, "root": "/r/w", "main": "/r", "base": "main", "head": "", "uncommitted": false,
+            "merged": true, "pushed": true, "unlanded": [], "files": [], "commits": [],
+        ]
+        let recorded = try JSONDecoder().decode(RecordedChanges.self, from: JSONSerialization.data(withJSONObject: json))
+        let diff = try #require(DiffParser.parseFile(Self.patch(3), path: "a", lastModifiedAt: .distantPast))
+        var reads = 0
+        let patches = ClosedSessionPatches { _ in
+            reads += 1
+            try? await Task.sleep(for: .milliseconds(50))
+            // As Git's reader does, a cancelled one has no answer.
+            return Task.isCancelled ? nil : ["/w/a": diff]
+        }
+        let card = Task { await patches.load(recorded) }
+        await Task.yield()
+        let slides = Task { await patches.load(recorded) }
+        await Task.yield()
+        card.cancel()
+        await slides.value
+        #expect(patches.diff(of: Self.file("a")) != nil)
+        #expect(reads == 1)
+    }
+
+    @Test func theCardGrowsWithItsFilesToTheWindowsEdge() {
+        #expect(WorkDetailsLayout.height(content: 300, room: 800) == 300)
+        #expect(WorkDetailsLayout.height(content: 700, room: 800) == 700)
+        #expect(WorkDetailsLayout.height(content: 2000, room: 800) == 800)
+        // A short window doesn't make it shorter than it has always been.
+        #expect(WorkDetailsLayout.height(content: 2000, room: 200) == WorkDetailsLayout.leastMaxHeight)
+
+        let window = CGRect(x: 0, y: 100, width: 1000, height: 800)
+        let status = CGRect(x: 300, y: 870, width: 200, height: 20)
+        #expect(FloatingPlacement.room(on: .below, anchor: status, gap: 5, bounds: window) == 765)
+        #expect(FloatingPlacement.room(on: .above, anchor: status, gap: 5, bounds: window) == 5)
+    }
+
     @Test func showsBesideTheListWithoutTakingTheKeyboardAndGoesWithIt() throws {
         let screen = try #require(NSScreen.main).visibleFrame
         let app = NSWindow(

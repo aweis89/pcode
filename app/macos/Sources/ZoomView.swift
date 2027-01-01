@@ -112,6 +112,9 @@ final class ZoomView: NSScrollView {
     /// whole in a wider one, and stays as close as it was.
     private var isShrunk = false
 
+    /// Zoomed in past its room's width, so two fingers going sideways pan it.
+    var canPanSideways: Bool { pictureView.frame.width > contentView.bounds.width + 1 }
+
     private var showsWhole: Bool { contentView.bounds.insetBy(dx: -1, dy: -1).contains(pictureView.frame) }
 
     func fit() {

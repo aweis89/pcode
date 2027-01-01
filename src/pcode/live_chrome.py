@@ -218,7 +218,7 @@ async def ready(
             raise RuntimeError("Another program took Chrome's port. Try again.")
         await asyncio.sleep(0.05)
     raise RuntimeError(
-        "The live browser was closed."
+        "Pcode's browser was closed."
         if closed()
         else f"The browser did not start within {CHROME_START_SECONDS}s."
     )
