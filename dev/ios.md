@@ -60,6 +60,10 @@ Keep Tailscale on while using the app: it is how the phone reaches the Mac. It i
 keeps the traffic private, though the address is a `ws://` one: that is encrypted from the
 phone to the Mac (below).
 
+`error: the following command failed with exit code 0 but produced no further output` is not a
+failed build: `xcodebuild -quiet` prints it above files that compiled with warnings. A build that
+did fail ends in `Build failed for <device>`.
+
 If the phone stays `unsupported` in `xcrun devicectl list devices` after Trust, the
 CoreDeviceService process is stale: kill it by PID and it comes back on its own.
 
