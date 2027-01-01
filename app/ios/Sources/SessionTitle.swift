@@ -14,9 +14,15 @@ extension Gateway {
     }
 }
 
+/// Mark a session done or to do, and leave it when it was open and is done.
+struct SetSessionDoneAction {
+    var action: (Session, Bool) -> Void = { _, _ in }
+
+    func callAsFunction(_ session: Session, _ done: Bool) { action(session, done) }
+}
+
 extension EnvironmentValues {
-    /// Mark a session done or to do, and leave it when it was open and is done.
-    @Entry var setSessionDone: (Session, Bool) -> Void = { _, _ in }
+    @Entry var setSessionDone = SetSessionDoneAction()
 }
 
 /// Mark a session done, or put it back in To Do. Nothing while that can't be decided.

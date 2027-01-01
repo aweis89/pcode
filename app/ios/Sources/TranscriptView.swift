@@ -247,7 +247,7 @@ struct TranscriptView: View {
                                 isTyping = true
                             }
                         })
-                        .onGeometryChange(for: Mark?.self) { geometry in
+                        .onGeometryChange(for: Mark?.self) { [below] geometry in
                             item.id == below || item.id == items[first].id
                                 ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
                         } action: { old, new in

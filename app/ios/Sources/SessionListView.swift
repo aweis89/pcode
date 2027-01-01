@@ -273,7 +273,7 @@ struct SessionListView: View {
         }
         // Another session was opened: the bar would cover its message field.
         .onChange(of: selection) { if selection != nil { markedDone = nil } }
-        .environment(\.setSessionDone, setDone)
+        .environment(\.setSessionDone, SetSessionDoneAction(action: setDone))
         .focusedSceneValue(\.sessions, SessionActions(
             start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move,
             moveUnread: moveUnread, marksUnread: openSession.flatMap(gateway.unreadTarget), toggleUnread: toggleUnread,
