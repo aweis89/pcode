@@ -24,8 +24,10 @@ from pcode.edits import edit_text
 MAX_LINES = 1000
 MAX_LINE = 400
 MAX_PATCH = 128 * 1024
-# After this long, no other whole file is colored: the phone waits for it.
+# The phone waits for the colors, so after this long no other whole file is read, and after
+# that the rest stays plain.
 _WHOLE_SECONDS = 0.8
+_ALL_SECONDS = 2.0
 
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _INDEX = re.compile(r"index ([0-9a-f]+)\.\.([0-9a-f]+)")
@@ -115,16 +117,22 @@ def _packed(shown_line: str, line: _Line | None, found: dict[int, list[Span]]) -
     """The colors of a line as it is shown: after its mark, with tabs expanded, and cut short."""
     if line is None or not (spans := found.get(id(line))):
         return []
-    plain = shown_line[:1] + line.text == shown_line
     end = len(shown_line) - shown_line.endswith("…")
+    # Where each character that shows is: the first is the mark, whose width a tab counts.
+    places, text = [0], ""
+    for character in line.mark + line.text[: 4 * MAX_LINE]:
+        if len(text) >= end:
+            break
+        text += " " * (4 - len(text) % 4) if character == "\t" else edit_text(character)
+        places.append(len(text))
+    if text[:end] != shown_line[:end]:
+        return []  # It had more taken out of it than single characters.
     placed: list[Span] = []
     for start, length, kind in spans:
-        first, last = 1 + start, 1 + start + length
-        if not plain:
-            # With the mark, which a tab's width counts.
-            first = len(edit_text(line.mark + line.text[:start]))
-            last = len(edit_text(line.mark + line.text[: start + length]))
-        first, last = min(first, end), min(last, end)
+        if start + 1 >= len(places):
+            break
+        first = places[start + 1]
+        last = min(places[min(start + 1 + length, len(places) - 1)], end)
         if last > first:
             placed.append((first, last - first, kind))
     return code_colors.packed(shown_line, placed)
@@ -133,14 +141,19 @@ def _packed(shown_line: str, line: _Line | None, found: dict[int, list[Span]]) -
 def _colors(name: str, code: dict[int, _Line]) -> dict[int, list[Span]]:
     """The spans of each line that has any, by the `id` of that line."""
     found: dict[int, list[Span]] = {}
-    until = time.monotonic() + _WHOLE_SECONDS
+    began = time.monotonic()
+
+    def left() -> float:
+        return began + _ALL_SECONDS - time.monotonic()
+
     versions: dict[str, _Version | None] = {}
     alone: dict[int, list[_Line]] = {}
     for line in code.values():
         if line.part.version is not None and line.blob.strip("0"):
             if line.blob not in versions:
-                text = line.part.version(line.blob) if time.monotonic() < until else None
-                versions[line.blob] = _read(name, text) if text else None
+                is_early = time.monotonic() < began + _WHOLE_SECONDS
+                text = line.part.version(line.blob) if is_early else None
+                versions[line.blob] = _read(name, text, left()) if text else None
             # The file can have changed since Git looked at it.
             if (whole := versions[line.blob]) and whole.has(line):
                 found[id(line)] = whole.colors[line.number - 1]
@@ -155,7 +168,10 @@ def _colors(name: str, code: dict[int, _Line]) -> dict[int, list[Span]]:
             side = [line for line in lines if line.mark in (mark, " ")]
             if not any(line.mark == mark or mark == "+" for line in side):
                 continue
-            colors = code_colors.lines(name, "\n".join(line.text for line in side), timeout=1.0)
+            # With less, a healthy process would be stopped for being slow.
+            if left() < 0.1:
+                return found
+            colors = code_colors.lines(name, "\n".join(line.text for line in side), left())
             for line, spans in zip(side, colors, strict=False):
                 if line.mark == mark or mark == "+":
                     found.setdefault(id(line), spans)
@@ -165,6 +181,7 @@ def _colors(name: str, code: dict[int, _Line]) -> dict[int, list[Span]]:
 class _Version(NamedTuple):
     lines: list[str]
     colors: list[list[Span]]
+    size: int
 
     def has(self, line: _Line) -> bool:
         at = line.number - 1
@@ -175,20 +192,24 @@ class _Version(NamedTuple):
 _read_lately: OrderedDict[tuple[str, int], _Version] = OrderedDict()
 _reading = threading.Lock()
 _KEPT = 24
+# In characters. Their colors take several times as much.
+_KEPT_TEXT = 2_000_000
 
 
-def _read(name: str, text: str) -> _Version | None:
+def _read(name: str, text: str, timeout: float) -> _Version | None:
     key = name, hash(text)
     with _reading:
         if known := _read_lately.get(key):
             _read_lately.move_to_end(key)
             return known
-    colors = code_colors.lines(name, text, timeout=3.0)
+    colors = code_colors.lines(name, text, timeout)
     if not any(colors):
         return None
-    version = _Version([line.removesuffix("\r") for line in text.split("\n")], colors)
+    version = _Version([line.removesuffix("\r") for line in text.split("\n")], colors, len(text))
     with _reading:
         _read_lately[key] = version
-        while len(_read_lately) > _KEPT:
+        while len(_read_lately) > _KEPT or (
+            len(_read_lately) > 1 and sum(v.size for v in _read_lately.values()) > _KEPT_TEXT
+        ):
             _read_lately.popitem(last=False)
     return version

@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import select
+import signal
 import subprocess
 import sys
 import threading
+import time
 from functools import cache
+
+logger = logging.getLogger(__name__)
 
 # As `CodeKind` in the iPhone app has them, by number.
 KINDS = ("keyword", "string", "comment", "number", "type", "function", "property")
@@ -20,6 +25,8 @@ KINDS = ("keyword", "string", "comment", "number", "type", "function", "property
 MAX_CHARS = 1_000_000
 # How long the process waits for more before it ends.
 _IDLE_SECONDS = 300
+# It ends itself after this long on one text, should nobody be left to stop it.
+_LONGEST_SECONDS = 30
 
 # A part of the code: where it starts, its length, and its kind. In characters.
 Span = tuple[int, int, int]
@@ -33,11 +40,13 @@ class _Painter:
         self._process: subprocess.Popen | None = None
 
     def spans(self, name: str, text: str, timeout: float) -> list[Span]:
-        with self._lock:
+        until = time.monotonic() + timeout
+        if not self._lock.acquire(timeout=timeout):
+            return []
+        try:
             # It can have ended for having nothing to do, just as it is asked.
             for _ in range(2):
-                fresh = self._process is None or self._process.poll() is not None
-                if fresh:
+                if self._process is None or self._process.poll() is not None:
                     self._process = subprocess.Popen(
                         # Without the working folder on its path, where anything could be.
                         [sys.executable, "-P", "-m", "pcode.code_colors"],
@@ -45,12 +54,17 @@ class _Painter:
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                     )
-                if (answer := self._ask(self._process, name, text, timeout)) is not None:
+                if (left := until - time.monotonic()) <= 0:
+                    return []
+                if (answer := self._ask(self._process, name, text, left)) is not None:
                     return [tuple(each) for each in answer]
                 self._process.kill()
                 self._process.wait()
-                if fresh:
-                    break
+        except OSError:
+            # Code without colors still reads.
+            logger.exception("Could not start what colors code")
+        finally:
+            self._lock.release()
         return []
 
     def stop(self) -> None:
@@ -79,7 +93,7 @@ _painter = _Painter()
 
 def spans(name: str, text: str, timeout: float = 5.0) -> list[Span]:
     """The parts of `text`, in order, as the language that a file called `name` is in has them.
-    None for a language nobody knows, or that takes too long."""
+    None for a language nobody knows, or when that takes longer than `timeout` in all."""
     if not text or len(text) > MAX_CHARS or _lexer_name(name) is None:
         return []
     return _painter.spans(name, text, timeout)
@@ -189,11 +203,14 @@ def _serve() -> None:
     while select.select([sys.stdin], [], [], _IDLE_SECONDS)[0]:
         if not (line := sys.stdin.buffer.readline()):
             return
+        # Not caught, so it also ends a pattern that Python can't interrupt.
+        signal.alarm(_LONGEST_SECONDS)
         answer: list[list[int]] = []
         with contextlib.suppress(Exception):  # One odd file is no reason to start again.
             answer = _find(*json.loads(line))
         sys.stdout.write(json.dumps(answer) + "\n")
         sys.stdout.flush()
+        signal.alarm(0)
 
 
 if __name__ == "__main__":

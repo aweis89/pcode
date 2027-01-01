@@ -117,7 +117,10 @@ actor CodeColorer {
         guard !Task.isCancelled else { return nil }
         var spans: [CodeColors.Span] = []
         var end = 0
-        for token in await prism.tokenize(code: text, language: language) {
+        let tokens = await prism.tokenize(code: text, language: language)
+        // Then it stopped early, with nothing that has a color.
+        guard !Task.isCancelled else { return nil }
+        for token in tokens {
             let range = NSRange(location: end, length: token.content.utf16.count)
             end = range.upperBound
             if let kind = CodeKind(token.kind) { spans.append(.init(range: range, kind: kind)) }

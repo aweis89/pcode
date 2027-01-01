@@ -21,6 +21,8 @@ final class SourceReaderModel {
 /// changed after that.
 final class ParsedSource: @unchecked Sendable {
     let text: NSAttributedString
+    /// The same, for its parts: a text view makes a new one each time.
+    let plain: NSString
     /// Where each line starts, in UTF-16 units.
     let starts: [Int]
     /// The width of the longest line.
@@ -56,6 +58,7 @@ final class ParsedSource: @unchecked Sendable {
             }
         }
         self.text = styled
+        plain = styled.string as NSString
         self.starts = starts
         width = ceil(advance * CGFloat(min(max(longest, columns), Self.widest) + 1))
     }
@@ -124,6 +127,8 @@ final class SourceTextView: UIView, UITextViewDelegate {
     private var incoming: NSAttributedString?
     /// Lines to go to once there is a size to center them in.
     private var target: ClosedRange<Int>?
+    /// It is the line that was at the top, not one that was asked for.
+    private var isPlaceKept = false
 
     init(model: SourceReaderModel) {
         self.model = model
@@ -206,7 +211,8 @@ final class SourceTextView: UIView, UITextViewDelegate {
         self.target = nil
         // The first lines show, however many there are.
         let isLong = CGFloat(target.count) * (source?.font.lineHeight ?? 0) > text.bounds.height * 0.6
-        scroll(to: target.lowerBound, atTop: isLong)
+        scroll(to: target.lowerBound, atTop: isLong || isPlaceKept)
+        isPlaceKept = false
     }
 
     override func safeAreaInsetsDidChange() {
@@ -219,7 +225,12 @@ final class SourceTextView: UIView, UITextViewDelegate {
         guard room.width > 0, let source else { return }
         let width = wraps ? room.width : max(room.width, source.width + Self.inset.left + Self.inset.right)
         let frame = CGRect(x: 0, y: 0, width: width, height: room.height)
-        if text.frame != frame { text.frame = frame }
+        if text.frame != frame {
+            // Lines that wrap are in other places at another width.
+            let top = wraps && incoming == nil && text.bounds.width > 0 && text.bounds.width != width ? topLine : nil
+            text.frame = frame
+            if let top, target == nil { (target, isPlaceKept) = (top...top, true) }
+        }
         sideways.contentSize = CGSize(width: width, height: room.height)
         // Under the title, but not under the keyboard.
         let isCovered = sideways.frame.maxY < bounds.maxY - 1
@@ -306,13 +317,14 @@ final class SourceTextView: UIView, UITextViewDelegate {
     func find() { finding.presentFindNavigator(showingReplace: false) }
 
     func text(of lines: ClosedRange<Int>) -> String? {
-        source?.range(of: lines).map { (text.text as NSString).substring(with: $0) }
+        guard let source, let range = source.range(of: lines) else { return nil }
+        return source.plain.substring(with: range)
     }
 
     /// Where the first line in view starts.
     fileprivate var firstInView: Int? { topLine.flatMap { source?.range(of: $0...$0)?.location } }
 
-    private var topLine: Int? {
+    var topLine: Int? {
         let y = text.contentOffset.y + text.contentInset.top + 12
         return text.closestPosition(to: CGPoint(x: Self.inset.left + 1, y: y)).flatMap {
             source?.line(at: text.offset(from: text.beginningOfDocument, to: $0))
@@ -363,7 +375,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
         }
         // A selection to the end of a line can reach the start of the next.
         model.selection = .init(
-            text: (view.text as NSString).substring(with: range),
+            text: source.plain.substring(with: range),
             lines: source.line(at: range.location)...source.line(at: range.upperBound - 1))
     }
 }

@@ -264,4 +264,25 @@ import UIKit
         #expect(places("measured") == [0, 23, 32])
         #expect(places("nothing").isEmpty)
     }
+
+    @Test func anotherWidthKeepsThePlace() throws {
+        let text = (1...900).map { "line \($0) " + String(repeating: "word ", count: 20) }.joined(separator: "\n")
+        let (view, _, window) = try reader(ParsedSource(text, colors: [], size: 13), wraps: true, at: 600...600)
+        defer { window.isHidden = true }
+        let top = try #require(view.topLine)
+        view.frame.size.width *= 1.7
+        view.layoutIfNeeded()
+        #expect(abs(try #require(view.topLine) - top) <= 1)
+    }
+
+    @Test func aBlockNobodyWaitsForIsNotKeptAsPlain() async {
+        let text = "let never = 1 // asked for"
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await CodeColorer.shared.colors(of: text, in: "swift")
+        }
+        task.cancel()
+        #expect(await task.value == nil)
+        #expect(await CodeColorer.shared.colors(of: text, in: "swift")?.spans.isEmpty == false)
+    }
 }

@@ -386,7 +386,8 @@ def _version(place: Path, file: Path, blob: str) -> str | None:
     """The file as Git's `blob` has it. One it doesn't keep is of what isn't committed yet, so
     it is the file there now."""
     try:
-        text, cut = _read_some(place, "cat-file", "blob", blob)
+        # Of what it doesn't have, a partial clone would ask its server.
+        text, cut = _read_some(place, "cat-file", "blob", blob, env={"GIT_NO_LAZY_FETCH": "1"})
         return None if cut else text
     except OSError:
         pass
@@ -398,7 +399,7 @@ def _version(place: Path, file: Path, blob: str) -> str | None:
         return None
 
 
-def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
+def _read_some(cwd: Path, *args: str, env: dict[str, str] | None = None) -> tuple[str, bool]:
     """The start of Git's output, and whether there was more. A generated file's diff can be
     any size, so the rest is never read. OSError when Git could not say."""
     process = subprocess.Popen(
@@ -406,7 +407,7 @@ def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, **DIFF_ENV},
+        env={**os.environ, **DIFF_ENV, **(env or {})},
     )
     deadline = threading.Timer(GIT_SECONDS, process.kill)
     deadline.start()

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from pcode import code_colors, mobile_diff
+from pcode import code_colors, mobile_changes, mobile_diff
 from pcode.code_colors import KINDS, lines, packed, spans
 from pcode.mobile_changes import _version
 from pcode.mobile_diff import Part, shown
@@ -166,3 +166,44 @@ def test_versions_are_colored_once(changed, monkeypatch):
     first = shown("a.py", [part], False)
     monkeypatch.setattr(code_colors, "lines", lambda *_, **__: pytest.fail("colored again"))
     assert shown("a.py", [part], False) == first
+
+
+def test_a_minified_line_is_read_quickly():
+    line = "var a=1;" * 20_000
+    began = time.monotonic()
+    found = shown("a.js", [Part(f"@@ -0,0 +1 @@\n+\t{line}")], False)
+    assert time.monotonic() - began < 4
+    row = found.patch.split("\n")[1]
+    assert len(row) == mobile_diff.MAX_LINE and row.startswith("+   var a=1;")
+    assert colored(row, found.colors[1])[:2] == [("var", "keyword"), ("1", "number")]
+
+
+def test_a_diff_waits_only_so_long_for_its_colors(monkeypatch):
+    monkeypatch.setattr(mobile_diff, "_ALL_SECONDS", 0.4)
+    monkeypatch.setattr(code_colors, "lines", lambda _n, _t, timeout: time.sleep(timeout) or [])
+    patch = "\n".join(f"@@ -{n} +{n} @@\n-a\n+b" for n in range(1, 300))
+    began = time.monotonic()
+    assert len(shown("a.py", [Part(patch)], False).patch.split("\n")) == 897
+    assert time.monotonic() - began < 2
+
+
+def test_a_text_that_takes_too_long_is_not_tried_twice(monkeypatch):
+    painter, asked = code_colors._Painter(), []
+    monkeypatch.setattr(painter, "_ask", lambda *args: asked.append(time.sleep(args[-1])))
+    began = time.monotonic()
+    assert painter.spans("a.py", "x", 0.3) == []
+    assert len(asked) == 1 and time.monotonic() - began < 1
+
+
+def test_without_a_process_code_is_plain(monkeypatch):
+    monkeypatch.setattr(code_colors, "_painter", code_colors._Painter())
+    monkeypatch.setattr(code_colors.sys, "executable", "/nowhere/python")
+    found = shown("a.py", [Part("@@ -0,0 +1 @@\n+x = 1")], False)
+    assert found == ("@@ -0,0 +1 @@\n+x = 1", False, [[], []])
+
+
+def test_git_is_not_sent_for_what_it_does_not_have(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(mobile_changes, "_read_some", lambda *_, env: seen.append(env) or ("", 0))
+    _version(tmp_path, tmp_path / "a.py", "abc")
+    assert seen == [{"GIT_NO_LAZY_FETCH": "1"}]
