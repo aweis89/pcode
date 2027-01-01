@@ -62,7 +62,7 @@ struct LaunchRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if launch.problem == nil {
-                ProgressView().controlSize(.mini)
+                RunningDot()
             } else {
                 Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
             }

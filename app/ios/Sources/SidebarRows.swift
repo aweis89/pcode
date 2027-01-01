@@ -238,14 +238,14 @@ private struct StateMark: View {
         Image(systemName: symbol)
             .font(.system(size: size))
             .foregroundStyle(color)
-            .overlay { if isSpinning { RunningDot(quiet: activity == "quiet") } }
+            .overlay { if showsRunningDot { RunningDot(quiet: activity == "quiet") } }
             .frame(width: 14)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
     }
 
     /// Not while disconnected: it may have finished since.
-    private var isSpinning: Bool { group == .running && isLive && !isCommand }
+    private var showsRunningDot: Bool { group == .running && isLive && !isCommand }
 
     /// The turn is over and a command it started is not.
     private var isCommand: Bool { group == .running && activity == "command" }
@@ -277,7 +277,7 @@ private struct StateMark: View {
             : questionSettled ? .clear : SessionGroupTint.needsText(for: scheme)
         case .todo: isUnread ? .accentColor : .clear
         case .unread: .accentColor
-        case .running: isSpinning ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
+        case .running: showsRunningDot ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
         case .read, .done: .clear
         }
     }
@@ -323,14 +323,12 @@ struct UndoBar: View {
     }
 }
 
-/// The Mac sidebar's RunningDot: a steady center and a fading arc, one orbit every 1.5s.
 struct RunningDot: View {
     var size: CGFloat = 14
     /// Hollow: the turn is open, but nothing new has come for a while.
     var quiet = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
-    @State private var spinning = false
 
     private var ink: Color { Self.ink(for: scheme) }
 
@@ -341,37 +339,37 @@ struct RunningDot: View {
     }
 
     var body: some View {
-        ZStack {
-            if quiet {
-                Circle().strokeBorder(ink.opacity(0.85), lineWidth: 1.2)
-                    .frame(width: size * 0.42, height: size * 0.42)
-            } else {
-                Circle().fill(ink.opacity(0.85)).frame(width: size * 0.4, height: size * 0.4)
-            }
+        Group {
             if reduceMotion {
-                Circle().strokeBorder(ink, lineWidth: 1.5)
+                dot
             } else {
-                Circle().trim(from: 0, to: 0.32)
-                    .stroke(
-                        AngularGradient(colors: [ink.opacity(0), ink], center: .center,
-                                        startAngle: .zero, endAngle: .degrees(360 * 0.32)),
-                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                    .padding(0.8)
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
-                    .animation(.linear(duration: 1.5).repeatForever(autoreverses: false), value: spinning)
-                    .onAppear { spinning = true }
-                    .onDisappear { spinning = false }
+                dot.phaseAnimator([false, true]) { content, dimmed in
+                    content.opacity(dimmed ? 0.55 : 1)
+                } animation: { _ in
+                    .easeInOut(duration: 1.2)
+                }
             }
         }
         .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        .accessibilityElement()
+        .accessibilityLabel("Running")
+    }
+
+    @ViewBuilder private var dot: some View {
+        let diameter = size * 0.6
+        if quiet {
+            Circle().strokeBorder(ink, lineWidth: 1.5)
+                .frame(width: diameter, height: diameter)
+        } else {
+            Circle().fill(ink).frame(width: diameter, height: diameter)
+        }
     }
 }
 
 struct ConnectingStyle: ProgressViewStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack {
-            RunningDot(size: 24)
+            RunningDot(size: 24).accessibilityHidden(true)
             configuration.label
         }
         .foregroundStyle(.secondary)
