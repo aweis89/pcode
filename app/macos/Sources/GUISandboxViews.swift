@@ -112,6 +112,7 @@ private struct GUISandboxSessionView: View {
     @State private var tint: Color?
 
     private var icon: NSImage? { session.apps.last.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.icon } }
+    private var accent: NSColor { palette?.color(.accent) ?? .pcodeAccent }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -139,7 +140,8 @@ private struct GUISandboxSessionView: View {
             }
         }
         .background { GUISandboxBackdrop(tint: tint) }
-        .onChange(of: palette, initial: true) { session.surface.palette = palette ?? .current }
+        .onChange(of: palette, initial: true) { session.surface.accent = accent }
+        .onChange(of: session.id) { session.surface.accent = accent }
         .onReceive(session.$fitWidth) { width in
             if let width { fit(width) }
         }

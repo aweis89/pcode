@@ -1007,14 +1007,14 @@ struct GUISandboxViewsTests {
         let session = GUISandboxSession(id: "outline", directory: "/tmp")
         let surface = session.surface
         surface.appearance = NSAppearance(named: .aqua)
-        surface.palette = .ember
+        surface.accent = .red
         let line = try #require(surface.layer?.sublayers?.first)
         #expect(line.borderWidth == 1)
         session.agentActed()
         #expect(line.borderWidth == 2)
-        let ember = line.borderColor
-        surface.palette = .cobalt
-        #expect(line.borderColor != ember)
+        #expect(line.borderColor == NSColor.red.cgColor)
+        surface.accent = .blue
+        #expect(line.borderColor == NSColor.blue.cgColor)
         session.userActed()
         #expect(line.borderWidth == 1)
         session.paused = true

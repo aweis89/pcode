@@ -62,10 +62,10 @@ enum GUIStageOutline: Equatable {
 
     var width: CGFloat { self == .idle ? 1 : 2 }
 
-    func color(in palette: AppPalette) -> NSColor {
+    func color(accent: NSColor) -> NSColor {
         switch self {
         case .idle: .gray.withAlphaComponent(0.35)
-        case .agent: palette.color(.accent)
+        case .agent: accent
         case .recording: .systemRed
         case .held: .systemOrange
         }
@@ -83,9 +83,9 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private let outline = CALayer()
     private var state = GUIStageOutline.idle
     private var control: AnyCancellable?
-    /// The palette of the views around this one.
-    var palette = AppPalette.current {
-        didSet { if palette != oldValue { shade() } }
+    /// The accent of the views around this one, which may be their session's own.
+    var accent = NSColor.controlAccentColor {
+        didSet { if accent != oldValue { shade() } }
     }
     private let pointer = LiveAgentOverlay()
     private let stream = GUISandboxStream()
@@ -190,7 +190,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         outline.shadowOpacity = dark ? 0.5 : 0.22
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            outline.borderColor = state.color(in: palette).cgColor
+            outline.borderColor = state.color(accent: accent).cgColor
         }
     }
 
