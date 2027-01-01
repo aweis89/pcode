@@ -200,6 +200,21 @@ struct ModelsTests {
         #expect(hidden.map(\.id) == ["ask", "reply"])
     }
 
+    @Test func aWarningDoesNotCollapseAThoughtStillStreamingAboveIt() {
+        var transcript = Transcript(session: "s")
+        transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "running")]))
+        transcript.apply(.rows(session: "s", rows: [row("retry", "note", state: "warning")]))
+        transcript.apply(.rows(session: "s", rows: [], appended: ["t": "hought"]))
+        func inline() -> [String] {
+            let items = TranscriptItem.items(transcript.rows, isWorking: true)
+            guard case .work(let work) = items.first else { return [] }
+            return work.inlineThoughts.map(\.text)
+        }
+        #expect(inline() == ["thought"])
+        transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done")]))
+        #expect(inline().isEmpty)
+    }
+
     @Test func aLongConversationIsLaidOutFromItsLatestTurns() {
         func turn(_ id: String, _ size: Int) -> [TranscriptItem] {
             [.prompt(Row(id: "ask \(id)", kind: "prompt", text: "?")),

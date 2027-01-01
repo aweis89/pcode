@@ -26,7 +26,8 @@ struct Work: Identifiable, Equatable {
     }
 
     var inlineThoughts: [Row] {
-        steps.filter { $0.kind == "thinking" && (thinking == .shown || (isRunning && $0.state == "running")) }
+        // A warning can close this group without ending the thought streaming above it.
+        steps.filter { $0.kind == "thinking" && (thinking == .shown || $0.state == "running") }
     }
 
     private var tools: [Row] { steps.filter { $0.kind == "tool" } }
