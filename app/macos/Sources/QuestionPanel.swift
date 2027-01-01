@@ -6,7 +6,7 @@ import SwiftUI
 ///
 /// A question arrives as one line, so it covers little of what is being read. Resting the mouse
 /// on it opens the card for as long as the mouse stays; a click or the global shortcut keeps it
-/// open. Others waiting are stacked behind the line, and listed under the open card.
+/// open. The line counts any others waiting, and the open card lists them below its answers.
 ///
 /// It never takes the keyboard by itself, so nothing typed into another app can answer a
 /// question. A click in it or the shortcut does, without bringing Pcode forward, and folding it
@@ -370,7 +370,9 @@ enum QuestionStack {
 struct QuestionPanelView: View {
     /// A card sliding in under a click meant for something else must not take it as an answer.
     static let armDelay: Duration = .milliseconds(400)
-    static let lineHeight: CGFloat = 40
+    static let lineHeight: CGFloat = 54
+    /// From the card's edge to its text.
+    static let textInset: CGFloat = 16
 
     @ObservedObject var watcher: NotificationWatcher
     @ObservedObject var disclosure: QuestionDisclosure
@@ -386,10 +388,10 @@ struct QuestionPanelView: View {
     /// None while the shortcut belongs to the question in the session in front.
     private var shortcut: String? { keys.sessionCard == nil ? hotkeys.questionShortcut?.label : nil }
     private var open: Bool { disclosure.state != .line }
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: FloatingCard.cornerRadius) }
 
     var body: some View {
-        VStack(spacing: 6) {
+        Group {
             if let event = watcher.panelQuestion {
                 card(event)
                     .id(event.id)
@@ -397,7 +399,6 @@ struct QuestionPanelView: View {
                     .offset(y: shownID == event.id || reduceMotion || open ? 0 : -Self.lineHeight - 8)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
-                if open { others.allowsHitTesting(armedID == event.id) }
             }
         }
         // Not the card's own `task` or `onDisappear`: handing the keyboard back orders the panel
@@ -437,77 +438,50 @@ struct QuestionPanelView: View {
     private func card(_ event: SessionAttention) -> some View {
         let hidden = isHidden(event)
         return VStack(alignment: .leading, spacing: 0) {
-            // The same height either way, so what the mouse is on stays under it.
-            Group {
-                if open { header(event, hidden: hidden) } else { line(event, hidden: hidden) }
-            }
-            .frame(height: Self.lineHeight)
             if open {
-                details(event, hidden: hidden).padding(.bottom, 12).transition(.opacity)
+                header(event, hidden: hidden)
+                details(event, hidden: hidden).transition(.opacity)
+                others.transition(.opacity)
+            } else {
+                line(event, hidden: hidden).frame(height: Self.lineHeight)
             }
         }
-        .padding(.horizontal, 14)
-        .background { surface(tint: open ? 0.04 : 0.10) }
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.accentColor.opacity(open ? 0.30 : 0.55), lineWidth: 1))
-        .background { if !open { stackEdges } }
-        .padding(.bottom, open ? 0 : CGFloat(edgeCount) * 5)
+        .pcodeCardSurface(.appOrDefault)
         .background { glow }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from Pcode")
     }
 
-    private func surface(tint: Double) -> some View {
-        shape.fill(.regularMaterial).overlay(shape.fill(Color.accentColor.opacity(tint)))
-    }
-
     /// Lights up twice as a question comes in, which one line alone could let you miss.
     private var glow: some View {
-        shape.fill(Color.black.opacity(0.001))
-            .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
-            .overlay {
-                shape.stroke(Color.accentColor, lineWidth: 5).blur(radius: 7)
-                    .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : glows) { view, light in
-                        view.opacity(light)
-                    } keyframes: { _ in
-                        CubicKeyframe(1, duration: 0.35)
-                        CubicKeyframe(0.15, duration: 0.45)
-                        CubicKeyframe(1, duration: 0.45)
-                        CubicKeyframe(0, duration: 0.9)
-                    }
+        shape.stroke(Color.accentColor, lineWidth: 5).blur(radius: 7)
+            .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : glows) { view, light in
+                view.opacity(light)
+            } keyframes: { _ in
+                CubicKeyframe(1, duration: 0.35)
+                CubicKeyframe(0.15, duration: 0.45)
+                CubicKeyframe(1, duration: 0.45)
+                CubicKeyframe(0, duration: 0.9)
             }
-    }
-
-    private var edgeCount: Int { min(watcher.panelQuestions.count - 1, 2) }
-
-    /// The lower edges of the questions behind this one.
-    private var stackEdges: some View {
-        ZStack {
-            ForEach((1...2).reversed(), id: \.self) { depth in
-                if depth <= edgeCount {
-                    surface(tint: 0.07)
-                        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.38)))
-                        .padding(.horizontal, CGFloat(depth) * 10)
-                        .offset(y: CGFloat(depth) * 5)
-                }
-            }
-        }
-        // The line in front is translucent, and they would show through it.
-        .mask { OutsideShape(shape: shape).fill(style: FillStyle(eoFill: true)) }
-        .accessibilityHidden(true)
     }
 
     private func line(_ event: SessionAttention, hidden: Bool) -> some View {
         let waiting = watcher.panelQuestions.count - 1
         return HStack(spacing: 8) {
             Button { disclosure.hold() } label: {
-                HStack(spacing: 8) {
-                    QuestionSummary(event: event, hidden: hidden)
-                    Spacer(minLength: 4)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !hidden {
+                            Text(verbatim: title(event)).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim: hidden ? "Pcode has a question" : question(event))
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
                     if waiting > 0 {
-                        Text("+\(waiting)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .help("\(waiting) more waiting")
+                        Text("\(waiting) more").font(.system(size: 11.5)).monospacedDigit()
+                            .foregroundStyle(.secondary).fixedSize()
                             .accessibilityLabel("\(waiting) more waiting")
                     }
                     QuestionFoldMark(open: false, shortcut: shortcut)
@@ -520,6 +494,7 @@ struct QuestionPanelView: View {
             .accessibilityHint("Opens the answers")
             closeButton(event)
         }
+        .padding(.leading, Self.textInset).padding(.trailing, 10)
     }
 
     private func closeButton(_ event: SessionAttention) -> some View {
@@ -537,16 +512,18 @@ struct QuestionPanelView: View {
         return event.cardSource(project: label?.project, sessionTitle: label?.title)
     }
 
+    /// The session alone, where there is no room to name its project too.
+    private func title(_ event: SessionAttention) -> String {
+        event.cardTitle(sessionTitle: watcher.sessionLabel?(event.sessionID).title)
+    }
+
+    private func question(_ event: SessionAttention) -> String { event.asks.first?.question ?? event.message }
+
     private func header(_ event: SessionAttention, hidden: Bool) -> some View {
-        let source = source(event)
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-            Text(verbatim: hidden ? "Pcode has a question" : source)
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).help(hidden ? "" : source)
+        HStack(spacing: 8) {
+            Text(verbatim: hidden ? "Pcode has a question" : title(event))
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(hidden ? "" : source(event))
             Spacer(minLength: 4)
             Button { disclosure.fold() } label: {
                 QuestionFoldMark(open: true, shortcut: shortcut)
@@ -556,26 +533,33 @@ struct QuestionPanelView: View {
             .accessibilityLabel("Fold to one line")
             closeButton(event)
         }
+        .padding(.leading, Self.textInset).padding(.trailing, 10).padding(.top, 8)
     }
 
     private func details(_ event: SessionAttention, hidden: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             if hidden {
                 Button("Show Question") { watcher.revealedQuestionID = event.id }
+                    .padding(.horizontal, Self.textInset).padding(.vertical, 8)
             } else {
                 if let context = event.questionContext {
                     Text(verbatim: context)
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Self.textInset).padding(.vertical, 4)
                 }
                 QuestionForm(
                     draft: watcher.draft(for: event), maxAnswersHeight: 380, keysLive: disclosure.keysLive,
                     typingChanged: { disclosure.typing = $0 })
+                    .padding(.horizontal, Self.textInset - QuestionMetrics.inset)
             }
-            footer(event)
-            QuestionKeyHints(
-                draft: watcher.draft(for: event), hidden: hidden, held: disclosure.state == .held,
-                typing: disclosure.typing, shortcut: shortcut)
+            VStack(alignment: .leading, spacing: 8) {
+                footer(event)
+                QuestionKeyHints(
+                    draft: watcher.draft(for: event), hidden: hidden, held: disclosure.state == .held,
+                    typing: disclosure.typing)
+            }
+            .padding(.horizontal, Self.textInset).padding(.top, 6).padding(.bottom, 12)
         }
     }
 
@@ -596,52 +580,63 @@ struct QuestionPanelView: View {
             }
         }
         .buttonStyle(.plain)
-        .font(.system(size: 11.5, weight: .medium))
+        .font(.system(size: 12))
         .foregroundStyle(.secondary)
     }
 
     // MARK: The rest of the stack
 
-    private var others: some View {
+    @ViewBuilder private var others: some View {
         let stack = QuestionStack.others(watcher)
-        return VStack(spacing: 5) {
-            ForEach(stack.listed) { item in
-                Button { disclosure.choose(item.event.id, in: watcher) } label: {
-                    HStack(spacing: 8) {
-                        QuestionSummary(event: item.event, hidden: isHidden(item.event))
-                        Spacer(minLength: 4)
-                        if disclosure.keysLive {
-                            QuickKeycap(key: item.key, size: .small, highlighted: true).accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background { surface(tint: 0.06) }
-                    .overlay(shape.strokeBorder(Color.accentColor.opacity(0.28)))
-                    .contentShape(shape)
+        if !stack.listed.isEmpty {
+            Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(stack.listed) { item in
+                    OtherQuestion(
+                        question: isHidden(item.event) ? "Pcode has a question" : question(item.event),
+                        session: isHidden(item.event) ? "" : title(item.event),
+                        key: disclosure.keysLive ? item.key : nil
+                    ) { disclosure.choose(item.event.id, in: watcher) }
+                        .help(isHidden(item.event) ? "Switch to this question" : source(item.event))
                 }
-                .buttonStyle(.plain)
-                .help(isHidden(item.event) ? "Switch to this question" : source(item.event))
-                .accessibilityHint("Switches to this question")
+                if stack.more > 0 {
+                    Text("\(stack.more) more waiting").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 6)
+                }
             }
-            if stack.more > 0 {
-                Text("\(stack.more) more waiting")
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(.regularMaterial, in: Capsule())
-            }
+            .padding(Self.textInset - QuestionMetrics.inset)
         }
-        .transition(.opacity)
     }
 }
 
-/// Everything around `shape`, filled even-odd.
-private struct OutsideShape<Inner: Shape>: Shape {
-    let shape: Inner
+/// Another session's question, which a click switches to.
+private struct OtherQuestion: View {
+    let question: String
+    let session: String
+    /// The letter that switches to it, while keys work.
+    let key: String?
+    let choose: () -> Void
+    @State private var hovering = false
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path(rect.insetBy(dx: -40, dy: -40))
-        path.addPath(shape.path(in: rect))
-        return path
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 12) {
+                Text(verbatim: question).font(.system(size: 13))
+                Spacer(minLength: 0)
+                Text(verbatim: session).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .frame(maxWidth: 150, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+                if let key { QuickKeycap(key: key, size: .small).accessibilityHidden(true) }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, QuestionMetrics.inset)
+            .frame(height: 32)
+            .background(
+                Color.primary.opacity(hovering ? 0.05 : 0),
+                in: RoundedRectangle(cornerRadius: QuestionMetrics.radius, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityHint("Switches to this question")
     }
 }

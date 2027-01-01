@@ -1,83 +1,67 @@
 import SwiftUI
 
-/// Prototype switch between designs for the question in its session. Goes away with the
-/// designs that aren't chosen: `defaults write <bundle id> PcodeQuestionLook card` (or `page`).
-enum QuestionLook: String {
-    case today, card, page
-
-    static var saved: QuestionLook {
-        UserDefaults.standard.string(forKey: "PcodeQuestionLook").flatMap(QuestionLook.init) ?? .today
-    }
-}
-
-private struct QuestionLookKey: EnvironmentKey {
-    static var defaultValue: QuestionLook { .saved }
-}
-
-extension EnvironmentValues {
-    var questionLook: QuestionLook {
-        get { self[QuestionLookKey.self] }
-        set { self[QuestionLookKey.self] = newValue }
-    }
-}
-
-private enum QuestionMetrics {
+enum QuestionMetrics {
     static let radius: CGFloat = 9
     static let mark: CGFloat = 20
     static let markGap: CGFloat = 12
-    /// How far a highlight on the page reaches past the prose's edges.
-    static let bleed: CGFloat = 12
+    /// From the form's edge to its text. A highlight fills this, so a container with padding of
+    /// its own can let the form reach into it.
+    static let inset: CGFloat = 10
     static func line(_ scheme: ColorScheme) -> Color { .primary.opacity(scheme == .dark ? 0.12 : 0.10) }
 }
 
-/// The neutral surface of the `card` look, and nothing at all around the `page` one.
+/// The quiet card around a question in its session.
 struct QuestionSurface: ViewModifier {
-    let look: QuestionLook
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if look == .card {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            content.padding(6)
-                .background(shape.fill(surfaceColors.background).overlay(shape.fill(Color.primary.opacity(0.025))))
-                .overlay(shape.strokeBorder(QuestionMetrics.line(colorScheme)))
-        } else {
-            content
-        }
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        content.padding(6)
+            .background(shape.fill(surfaceColors.background).overlay(shape.fill(Color.primary.opacity(0.025))))
+            .overlay(shape.strokeBorder(QuestionMetrics.line(colorScheme)))
     }
 }
 
 /// Every question of the draft: the open one with its answers, the others as one line each.
-struct QuestionSheet: View {
+struct QuestionForm: View {
+    /// How the question folds to one line, where it can.
+    struct Fold {
+        var shortcut: String?
+        /// Towards the editor below it, rather than up.
+        var down = false
+        let toggle: () -> Void
+    }
+
     @ObservedObject var draft: QuestionDraft
-    let look: QuestionLook
+    /// Room the answers may take before they scroll.
+    var maxAnswersHeight: CGFloat = 320
+    /// Whether number keys pick an answer right now.
     var keysLive = false
+    /// Each change puts the cursor in the text field.
     var typeRequests = 0
-    var shortcut: String?
+    var fold: Fold?
     var typingChanged: (Bool) -> Void = { _ in }
+    /// Return was pressed in the text field, which may be gone with its question a moment later.
     var submitted: () -> Void = {}
-    let toggleFold: () -> Void
     @FocusState private var typing: Bool
     @State private var hovered: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    private var inset: CGFloat { look == .card ? 10 : 0 }
+    private var folded: Bool { fold != nil && draft.folded }
     private var line: some View { Rectangle().fill(QuestionMetrics.line(colorScheme)).frame(height: 1) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if draft.folded {
-                head
+            if folded {
+                foldedHead
             } else {
                 ForEach(draft.questions.indices, id: \.self) { index in
-                    if index > 0 {
-                        if look == .card { line.padding(.vertical, 6) } else { Color.clear.frame(height: 6) }
-                    }
+                    if index > 0 { line.padding(.vertical, 6) }
                     if index == draft.step {
                         head
-                        answers.id(index).transition(.opacity)
+                        scrollingAnswers.id(index).transition(.opacity)
                     } else {
                         other(index)
                     }
@@ -96,21 +80,51 @@ struct QuestionSheet: View {
             Text(verbatim: draft.current.question)
                 .font(.system(size: 15, weight: .semibold))
                 .lineSpacing(2)
-                .lineLimit(draft.folded ? 1 : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            Button(action: toggleFold) { QuestionFoldMark(open: !draft.folded, shortcut: shortcut) }
+            if let fold {
+                Button(action: fold.toggle) {
+                    QuestionFoldMark(open: true, shortcut: fold.shortcut, foldsDown: fold.down)
+                }
                 .buttonStyle(.plain)
-                .help(draft.folded ? "Open the question" : "Collapse question")
-                .accessibilityLabel(draft.folded ? "Open question" : "Fold question")
+                .help("Collapse question")
+                .accessibilityLabel("Fold question")
+            }
         }
-        .padding(.leading, inset).padding(.trailing, look == .card ? 8 : 2)
-        .padding(.top, look == .card ? 5 : 2).padding(.bottom, draft.folded ? 4 : 6)
+        .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 5)
+    }
+
+    private var foldedHead: some View {
+        Button { fold?.toggle() } label: {
+            HStack(spacing: 10) {
+                Text(verbatim: draft.current.question).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 0)
+                QuestionFoldMark(open: false, shortcut: fold?.shortcut, foldsDown: fold?.down == true)
+            }
+            .padding(.horizontal, QuestionMetrics.inset)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open the question")
+        .accessibilityHint("Opens the answers")
     }
 
     // MARK: The open question
+
+    @ViewBuilder private var scrollingAnswers: some View {
+        if maxAnswersHeight.isInfinite {
+            answers
+        } else {
+            // As tall as the answers from the first frame, without measuring them first.
+            ScrollView { answers }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: maxAnswersHeight)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var answers: some View {
         let options = draft.current.options
@@ -124,13 +138,6 @@ struct QuestionSheet: View {
 
     private func isFilled(_ index: Int) -> Bool {
         draft.answer.picked.contains(index) || draft.highlighted == index || hovered == index
-    }
-
-    /// Thin lines between rows on the page, left out where a highlight already separates them.
-    @ViewBuilder private func divider(above index: Int) -> some View {
-        if look == .page {
-            line.opacity(isFilled(index) || (index > 0 && isFilled(index - 1)) ? 0 : 1)
-        }
     }
 
     private func row(_ index: Int, _ option: AskedQuestion.Option) -> some View {
@@ -155,19 +162,18 @@ struct QuestionSheet: View {
                 .multilineTextAlignment(.leading)
                 .padding(.top, 1.5)
                 Spacer(minLength: 0)
-                if draft.highlighted == index, !draft.multiSelect {
-                    Text("↩").font(.system(size: 12)).foregroundStyle(.secondary).accessibilityHidden(true)
+                if let key = trailingKey(index) {
+                    Text(key).font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+                        .padding(.top, 1.5).accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, inset).padding(.vertical, look == .card ? 8 : 10)
+            .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 8)
             .background {
                 RoundedRectangle(cornerRadius: QuestionMetrics.radius, style: .continuous).fill(fill(index, picked))
-                    .padding(.horizontal, look == .page ? -QuestionMetrics.bleed : 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .top) { divider(above: index) }
         .opacity(draft.isBusy && !picked ? 0.4 : 1)
         .onHover { inside in
             if inside { hovered = index } else if hovered == index { hovered = nil }
@@ -176,6 +182,13 @@ struct QuestionSheet: View {
         .accessibilityLabel(option.recommended ? "\(option.label), recommended" : option.label)
         .accessibilityHint(option.detail)
         .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// What Return would pick, or the number of a row whose mark is a checkbox.
+    private func trailingKey(_ index: Int) -> String? {
+        guard !draft.isBusy else { return nil }
+        if draft.highlighted == index { return "↩" }
+        return draft.multiSelect && keysLive && index < 9 ? "\(index + 1)" : nil
     }
 
     private func fill(_ index: Int, _ picked: Bool) -> Color {
@@ -217,9 +230,7 @@ struct QuestionSheet: View {
             HStack(spacing: 16) { field.frame(minWidth: 180); controls }
             VStack(alignment: .leading, spacing: 8) { field; HStack(spacing: 16) { Spacer(minLength: 0); controls } }
         }
-        .padding(.horizontal, inset).padding(.vertical, look == .card ? 7 : 9)
-        .overlay(alignment: .top) { divider(above: draft.current.options.count) }
-        .overlay(alignment: .bottom) { if look == .page { line } }
+        .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 7)
         .opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
     }
 
@@ -247,14 +258,21 @@ struct QuestionSheet: View {
     private var controls: some View {
         HStack(spacing: 16) {
             if draft.phase == .sending { ProgressView().controlSize(.small) }
+            if draft.phase == .sent {
+                Label("Sent", systemImage: "checkmark").font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.pcodeSuccess)
+            }
             if draft.canSwitchMode, !draft.isBusy {
                 quiet(draft.multiSelect ? "Choose just one" : "Choose several") { draft.switchMode() }
+                    .help(draft.multiSelect ? "Answer with one click (M)" : "Choose more than one answer (M)")
             }
             if !draft.isBusy {
                 let press = { if !Self.isSecondClick { draft.pressButton() } }
                 if draft.canSkip {
-                    quiet(draft.buttonTitle, action: press).help("Let the agent decide")
+                    quiet(draft.buttonTitle, action: press).help("Let the agent decide (S)")
                 } else {
+                    // Drawn here because `.borderedProminent` goes grey in a window that isn't active, as
+                    // the floating panel usually isn't.
                     Button(action: press) {
                         Text(draft.buttonTitle).font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Color.pcodeOnAccent)
@@ -279,7 +297,7 @@ struct QuestionSheet: View {
     @ViewBuilder private var status: some View {
         if draft.phase == .failed {
             Text("Couldn’t send. Try again.").font(.system(size: 12)).foregroundStyle(.pcodeError)
-                .padding(.horizontal, inset).padding(.vertical, 6)
+                .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 6)
         } else if !draft.isBusy, draft.unsentCount > 0, draft.remainingCount > 0 {
             HStack {
                 Spacer(minLength: 0)
@@ -289,7 +307,7 @@ struct QuestionSheet: View {
                 .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.accentColor)
                 .help("Send these answers and leave the other questions open")
             }
-            .padding(.horizontal, inset).padding(.vertical, 6)
+            .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 6)
         }
     }
 
@@ -301,13 +319,17 @@ struct QuestionSheet: View {
             QuestionAnswerLine(
                 question: draft.questions[index].question,
                 answer: draft.answers[index].isEmpty ? nil : draft.entries[index], waiting: true, sent: sent)
-                .padding(.horizontal, inset).padding(.vertical, 7)
+                .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 7)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(sent || draft.isBusy)
+        .buttonStyle(.plain)
+        // Not `disabled`, which would fade an answer worth reading back.
+        .allowsHitTesting(!sent)
+        .accessibilityRemoveTraits(sent ? .isButton : [])
     }
 
-    /// The second half of a double-click, which would land on the next question.
+    /// The second half of a double-click, which would land on the next question. Only a mouse
+    /// event may be asked for its click count; any other raises.
     private static var isSecondClick: Bool {
         guard let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown
         else { return false }
@@ -322,9 +344,10 @@ struct QuestionAnswerLine: View {
     /// Still to be answered, rather than left without one.
     var waiting = false
     var sent = false
+    var expanded = false
 
     var body: some View {
-        HStack(spacing: QuestionMetrics.markGap) {
+        HStack(alignment: expanded ? .top : .center, spacing: QuestionMetrics.markGap) {
             Group {
                 if let answer {
                     Image(systemName: answer.skipped ? "minus" : "checkmark").font(.system(size: 11, weight: .bold))
@@ -335,8 +358,10 @@ struct QuestionAnswerLine: View {
                     Image(systemName: "bubble.left").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            .frame(width: QuestionMetrics.mark)
-            HStack(spacing: 10) {
+            .frame(width: QuestionMetrics.mark, height: 18)
+            let layout = expanded
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
                 if let answer {
                     Text(answer.plainAnswer).fontWeight(.medium).layoutPriority(1)
                 }
@@ -345,6 +370,6 @@ struct QuestionAnswerLine: View {
             Spacer(minLength: 0)
             if sent { Text("Sent").font(.system(size: 12)).foregroundStyle(.secondary) }
         }
-        .font(.system(size: 13.5)).lineLimit(1)
+        .font(.system(size: 13.5)).lineLimit(expanded ? nil : 1)
     }
 }
