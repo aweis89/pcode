@@ -294,7 +294,7 @@ class LiveBrowser:
         """Start Chrome and the relay as needed; True when Chrome was started."""
         async with self._starting:
             if self._closed:
-                raise RuntimeError("The live browser was closed.")
+                raise RuntimeError("Pcode's browser was closed.")
             self._used_at = time.monotonic()
             try:
                 started = await self._ensure()
@@ -539,7 +539,7 @@ class LiveBrowser:
         self._thread.start()
         if not ready.wait(5) or failure:
             self._thread = None
-            raise RuntimeError(f"The live browser relay did not start: {failure or 'timeout'}")
+            raise RuntimeError(f"Pcode's browser relay did not start: {failure or 'timeout'}")
 
     async def _serve(self, ready: threading.Event) -> None:
         from websockets.asyncio.server import serve

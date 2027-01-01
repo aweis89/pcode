@@ -1439,10 +1439,10 @@ def test_the_users_pick_works_in_the_same_turn(tmp_path, fresh_state, monkeypatc
     app = _App({"ok": True, "choice": "live"})
     before, granted, page, again = _run_offered(tmp_path, app, NAVIGATE, REQUEST, NAVIGATE, REQUEST)
     assert "`browser_request` asks the user" in before
-    assert granted.startswith("The browser is on, live in Pcode.app")
+    assert granted.startswith("The browser is on, Pcode's own")
     assert "browser_request_human" in granted  # How to use the one they picked.
     assert page == "at https://example.com" and navigated == ["https://example.com"]
-    assert again.startswith("The browser is on, live")  # And didn't ask twice.
+    assert again.startswith("The browser is on, Pcode's own")  # And didn't ask twice.
     (ask,) = [params for action, params in app.actions if action == "ask"]
     assert ask["reason"] == "check the page"
     assert fresh_state.enabled and fresh_state.live is not None
@@ -1512,7 +1512,7 @@ def test_one_they_opened_while_asked_is_used(tmp_path, fresh_state, monkeypatch,
 
     app = _App(opened_from_the_title_bar)
     (granted,) = _run_offered(tmp_path, app, REQUEST)
-    assert "live in Pcode.app" in granted and not fresh_state.attach and app.reloads == []
+    assert "Pcode's own" in granted and not fresh_state.attach and app.reloads == []
 
 
 def test_a_message_or_the_clis_limit_takes_the_question_down(tmp_path, fresh_state, monkeypatch):
