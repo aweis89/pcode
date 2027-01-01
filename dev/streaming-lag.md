@@ -20,9 +20,12 @@ summary is in [docs/transcript.md](../docs/transcript.md#how-far-behind-the-mode
 These timings are for the Mac. The iPhone uses the same reveal queue, but measures lines with
 UIKit and scrolls with SwiftUI rather than the Mac's `SmoothScrollGlide`.
 
+Live thought bodies use the same open ink sweep as prose in `typed`. The benchmark models
+prose, not the timing of thought deltas or their transition into folded rows.
+
 Seconds behind, typical / longest, from `uv run python dev/reveal_lag_bench.py`:
 
-| Tokens/s | Models near it | Prose, `typed` | Same, in 0.25 s bursts | Code, 300 lines | Prose, `rows` |
+| Tokens/s | Models near it | Streamed prose, `typed` | Same, in 0.25 s bursts | Code, 300 lines | Prose, `rows` |
 | --- | --- | --- | --- | --- | --- |
 | 60 | GPT-6.3 Astra (60), GPT-6.2 Sol (66), Gemini 4 Argon (64) | 0.3 / 0.4 | 0.3 / 0.6 | 0.5 / 0.8 | 1.9 / 6.4 |
 | 80 | Gemini 4 Carbon (80) | 0.3 / 0.4 | 0.3 / 0.6 | 0.5 / 0.7 | 1.5 / 4.9 |

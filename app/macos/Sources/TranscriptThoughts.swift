@@ -2,6 +2,20 @@ import AppKit
 
 /// Which thoughts are folded, and when one folds on its own (`ThinkingCardView.Look`).
 extension TranscriptDocumentView {
+    /// Resume against the old layout, before the delta changes its line lengths. A title
+    /// can become a paragraph, and a settled thought can fold or continue under the same ID.
+    func prepareThoughtReveal(_ item: TranscriptItem, reveal: Bool) {
+        let style = reveals.state(of: item.id)?.style
+        guard reveal, showThinking, reveals.typesThought(item) else {
+            if style == .inkSweep { reveals.forget(item.id) }
+            return
+        }
+        if style == .curtain { reveals.forget(item.id) }
+        resumeDraftRevealIfNeeded(for: item)
+        reveals.textPaused(item.id, false)
+        scheduleTextPause(thoughtID: item.id)
+    }
+
     func thoughtLook(of item: TranscriptItem) -> ThinkingCardView.Look {
         guard case .thinking(let thinking) = item.payload, thinking.caption == nil else { return .open }
         if thinking.isStreaming || item.id == awakeThoughtID { return .live }

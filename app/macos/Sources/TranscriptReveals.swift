@@ -80,6 +80,12 @@ final class TranscriptReveals {
         queue.entries.first { $0.itemID == rowID }?.progress
     }
 
+    /// A title over tool calls is a heading, not a growing paragraph.
+    func typesThought(_ row: TranscriptItem) -> Bool {
+        guard paceMode == .typed, case .thinking(let thought) = row.payload else { return false }
+        return thought.isStreaming && thought.caption == nil && !thought.text.allSatisfy(\.isWhitespace)
+    }
+
     /// Queue a row the reader is there to see arrive. False when rows appear at once.
     ///
     /// `isOpen` is for a row whose text is still being written. `alreadyShown` is how much of
@@ -89,6 +95,7 @@ final class TranscriptReveals {
         _ row: TranscriptItem, estimatedHeight: CGFloat, isOpen: Bool = false, alreadyShown: CGFloat? = nil
     ) -> Bool {
         let style: RevealQueue.Style
+        let typingThought = typesThought(row)
         // It has no words to sweep, so a sweep would show it at once, ahead of the text above
         // it still typing out. A row still being written is never a picture yet.
         let isMedia = if !isOpen, case .prose(let markdown, let definitions, _, _, _, _) = row.payload {
@@ -102,8 +109,7 @@ final class TranscriptReveals {
         case .rows:
             style = .curtain
         case .typed:
-            // Ghostty Smooth parity: ink-sweep for prose, curtain for media/code/tables/tools/diffs.
-            style = row.kind == .prose && !isMedia ? .inkSweep : .curtain
+            style = typingThought || (row.kind == .prose && !isMedia) ? .inkSweep : .curtain
         }
         queue.enqueue(
             itemID: row.id,
@@ -112,7 +118,7 @@ final class TranscriptReveals {
                 ? max(120, CGFloat(row.plainText.count) * 7.5)
                 : max(20, estimatedHeight),
             featherMargin: look.settleWidth,
-            isOpen: isOpen,
+            isOpen: isOpen || typingThought,
             progress: alreadyShown.map { style == .inkSweep ? $0 + look.settleWidth : $0 } ?? 0,
             pace: isMedia ? Self.mediaPace : 1)
         return true
