@@ -13,7 +13,7 @@ from test_session_host import host_dir as host_dir
 
 from pcode import mobile
 from pcode.mobile_options import limit_context, start_options, start_problem
-from pcode.preferences import update_preferences
+from pcode.preferences import save_model_effort, update_preferences
 from pcode.remote import request_host
 
 
@@ -28,9 +28,10 @@ def options(project, model="function:script") -> dict:
 
 def test_options_are_the_saved_defaults_within_the_models_window(tmp_path):
     full = {"limit": 300_000, "minimum": 50_000, "maximum": 300_000}
-    assert options(tmp_path) == {"context": full}
+    asked = {"model": "function:script", "effort": ""}
+    assert options(tmp_path) == {**asked, "context": full}
     update_preferences({"autocompact_tokens": "200000"})
-    assert options(tmp_path) == {"context": {**full, "limit": 200_000}}
+    assert options(tmp_path) == {**asked, "context": {**full, "limit": 200_000}}
     # Off, it fills the window.
     update_preferences({"autocompact": "off"})
     assert options(tmp_path)["context"] == full
@@ -40,7 +41,33 @@ def test_a_projects_own_settings_win_and_an_empty_model_is_the_saved_one(tmp_pat
     (tmp_path / ".pcode").mkdir()
     (tmp_path / ".pcode" / "preferences.json").write_text('{"autocompact_tokens": "100000"}')
     update_preferences({"model": "function:script", "autocompact_tokens": "200000"})
-    assert options(tmp_path, "")["context"]["limit"] == 100_000
+    found = options(tmp_path, "")
+    assert (found["model"], found["context"]["limit"]) == ("function:script", 100_000)
+
+
+def test_the_model_and_effort_are_the_ones_a_session_would_run_on(tmp_path):
+    opus = "claude:claude-opus-5-6"
+
+    def asked(model: str = "") -> tuple[str, str]:
+        found = options(tmp_path, model)
+        return found["model"], found["effort"]
+
+    assert asked() == ("", "")
+    update_preferences({"model": opus})
+    assert asked() == (opus, "default")
+    update_preferences({"effort": "high"})
+    assert asked() == asked(opus) == (opus, "high")
+    save_model_effort(opus, "low")
+    assert asked() == (opus, "low")
+    (tmp_path / ".pcode").mkdir()
+    own = {
+        "model": "openai-codex:gpt-6.3-astra",
+        "model_efforts": {"openai-codex:gpt-6.3-astra": "medium"},
+    }
+    (tmp_path / ".pcode" / "preferences.json").write_text(json.dumps(own))
+    assert asked() == ("openai-codex:gpt-6.3-astra", "medium")
+    # Which one Auto picks, and so its effort, isn't known yet.
+    assert asked("auto") == ("auto", "")
 
 
 def test_a_window_that_is_not_known_has_no_limit_to_set(tmp_path, monkeypatch):

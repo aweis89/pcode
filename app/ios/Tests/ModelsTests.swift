@@ -1087,6 +1087,16 @@ struct ModelsTests {
         #expect(StartSettings(contextLimit: 700_000).payload(small) == StartSettings(contextLimit: 200_000))
         #expect(StartSettings(contextLimit: 700_000).payload(nil) == StartSettings(contextLimit: 700_000))
         let unknown = try decode(#"{"type": "done", "tag": "t", "error": "", "options": {"context": null}}"#)
+        let named = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "options":
+              {"model": "claude:claude-opus-5-6", "effort": "high", "context": null}}
+            """#)
+        let usual = StartOptions(model: "claude:claude-opus-5-6", effort: "high", context: nil)
+        #expect(named == .done(tag: "t", error: "", session: nil, options: usual))
+        #expect(ModelChoice().filled(from: usual) == ModelChoice(model: "claude:claude-opus-5-6", effort: "high"))
+        #expect(ModelChoice(effort: "low").filled(from: usual)
+            == ModelChoice(model: "claude:claude-opus-5-6", effort: "low"))
+        #expect(ModelChoice(model: "auto").filled(from: nil) == ModelChoice(model: "auto"))
         #expect(unknown == .done(tag: "t", error: "", session: nil, options: StartOptions(context: nil)))
     }
 }

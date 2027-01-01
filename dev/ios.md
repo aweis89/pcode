@@ -258,8 +258,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   only. One with a later answer since (`Session.mark`) is waited for instead, as it would open at
   the old answer and then jump. "Updating" shows only once the Mac takes over a second.
 - **New Session shows what the Mac would start with** (`options` message, advertised as
-  `"options": true`): the context limit on that model (`pcode.mobile_options`), which the sheet
-  can change for that session only. A model whose window isn't known has no limit to set, as on
+  `"options": true`): the project's model by its name, its effort, and the context limit on it
+  (`pcode.mobile_options`), which the sheet can change for that session only. A model whose window isn't known has no limit to set, as on
   the Mac.
 - **Forking copies lock-free and works even while a turn is running** (`fork` message,
   advertised as `"fork": true` in `hello`). Finished answers carry their `turn` ID

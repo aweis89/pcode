@@ -8,8 +8,21 @@ struct StartOptions: Decodable, Equatable {
         let maximum: Int
     }
 
+    /// The model asked about, or the project's own. Empty when it has none, and nil from an older pcode.
+    var model: String?
+    /// What it runs at. Empty when it takes none.
+    var effort: String?
     /// Nil when the size of the model's window isn't known.
     let context: Context?
+}
+
+extension ModelChoice {
+    /// With what the Mac uses for whatever wasn't picked.
+    func filled(from options: StartOptions?) -> ModelChoice {
+        ModelChoice(
+            model: model.isEmpty ? options?.model ?? "" : model,
+            effort: effort.isEmpty ? options?.effort ?? "" : effort)
+    }
 }
 
 /// What was changed of it, and so is the new session's own. Nil follows the default.

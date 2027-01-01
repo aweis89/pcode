@@ -30,7 +30,7 @@ enum ModelName {
 
     /// `Opus 5.6` for `claude:claude-opus-5-6`.
     static func short(_ model: String) -> String {
-        model.isEmpty ? "Default model" : ModelShorthand.name(model)
+        model.isEmpty ? "Set by your Mac" : ModelShorthand.name(model)
     }
 
     static func effort(_ effort: String) -> String {
@@ -43,6 +43,8 @@ struct ModelPill: View {
     /// What to call it as a form's row, which then opens the picker wherever it is tapped.
     var title: String?
     let choice: ModelChoice
+    /// The Mac is being asked which model it is.
+    var isLoading = false
     let onChange: (ModelChoice) async -> String?
     @State private var isPicking = false
 
@@ -80,7 +82,11 @@ struct ModelPill: View {
     private var pill: some View {
         HStack(spacing: 5) {
             Image(systemName: "cpu").imageScale(.small)
-            Text(ModelName.short(choice.model)).lineLimit(1).truncationMode(.middle)
+            if isLoading {
+                ProgressView().controlSize(.mini).accessibilityLabel("Loading model")
+            } else {
+                Text(ModelName.short(choice.model)).lineLimit(1).truncationMode(.middle)
+            }
             if !choice.effort.isEmpty, choice.effort != "default" {
                 Text(ModelName.effort(choice.effort)).foregroundStyle(.secondary).lineLimit(1)
             }

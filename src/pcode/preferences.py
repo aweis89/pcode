@@ -1500,18 +1500,18 @@ def _model_efforts(path: Path | None) -> dict[str, str]:
     }
 
 
-def model_efforts() -> dict[str, str]:
+def model_efforts(workspace: Path | None = None) -> dict[str, str]:
     """Saved effort per model, with the workspace overlay layered on top."""
     merged = _model_efforts(preferences_path())
-    if "effort" not in blocked_project_keys(("effort",)):
-        merged.update(_model_efforts(project_preferences_path()))
+    if "effort" not in blocked_project_keys(("effort",), workspace=workspace):
+        merged.update(_model_efforts(project_preferences_path(workspace)))
     return merged
 
 
-def effort_for(model: str | None) -> str | None:
+def effort_for(model: str | None, workspace: Path | None = None) -> str | None:
     """The effort to request for `model`: its own, else the shared default."""
-    saved = model_efforts().get(model or "")
-    return saved if saved is not None else load_preferences().get("effort")
+    saved = model_efforts(workspace).get(model or "")
+    return saved if saved is not None else load_preferences(workspace=workspace).get("effort")
 
 
 def save_model_effort(model: str, effort: str) -> None:

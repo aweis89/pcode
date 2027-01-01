@@ -186,6 +186,11 @@ final class SessionUITests: XCTestCase {
         wait(for: [expectation(
             for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
         new.tap()
+        XCTAssertTrue(app.buttons["model"].firstMatch.waitForExistence(timeout: 30))
+        // What the Mac would use, by its name.
+        let named = NSPredicate(format: "label MATCHES 'Model.*[0-9].*'")
+        wait(for: [expectation(for: named, evaluatedWith: app.buttons["model"].firstMatch)], timeout: 15)
+        attach("new session")
         openPicker()
         attach("new session's model picker")
         XCTAssertGreaterThan(app.navigationBars["Model"].frame.width, 300)

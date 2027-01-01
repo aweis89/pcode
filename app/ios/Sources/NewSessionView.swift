@@ -17,7 +17,7 @@ struct NewSessionView: View {
     @State private var choice: ModelChoice
     @State private var settings: StartSettings
     /// What the Mac last said, and of which project and model.
-    @State private var options: (asked: Asked, found: StartOptions)?
+    @State private var options: (asked: Asked, found: StartOptions?)?
     @State private var problem: String?
 
     private struct Asked: Equatable {
@@ -32,6 +32,11 @@ struct NewSessionView: View {
 
     /// Nil while those of another project or model are still on screen.
     private var currentOptions: StartOptions? { options?.asked == asked ? options?.found : nil }
+
+    private var isAskingForModel: Bool {
+        choice.model.isEmpty && gateway.hasStartOptions && !project.isEmpty
+            && asked.isConnected && options?.asked != asked
+    }
 
     init(failed: Launch? = nil, onStart: @escaping (String) -> Void) {
         self.failed = failed
@@ -79,8 +84,11 @@ struct NewSessionView: View {
                     .disabled(voice.active)
                 }
                 if !gateway.models.isEmpty {
-                    ModelPill(title: "Model", choice: choice) { new in
-                        choice = new
+                    let shown = choice.filled(from: currentOptions)
+                    ModelPill(title: "Model", choice: shown, isLoading: isAskingForModel) { new in
+                        // Another effort alone leaves the model to the project.
+                        let isSameModel = new.model == shown.model && !new.effort.isEmpty
+                        choice = ModelChoice(model: isSameModel ? choice.model : new.model, effort: new.effort)
                         return nil
                     }
                     .disabled(voice.active)
@@ -101,8 +109,8 @@ struct NewSessionView: View {
                             .foregroundStyle(.red)
                     }
                 }
-                if let options {
-                    StartSettingsSection(options: options.found, settings: $settings)
+                if let found = options?.found {
+                    StartSettingsSection(options: found, settings: $settings)
                         .disabled(voice.active || currentOptions == nil)
                 }
             }
@@ -134,7 +142,7 @@ struct NewSessionView: View {
         .task(id: asked) {
             let asked = asked
             let found = await gateway.startOptions(project: asked.project, model: asked.model)
-            if !Task.isCancelled { options = found.map { (asked, $0) } }
+            if !Task.isCancelled { options = (asked, found) }
         }
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
