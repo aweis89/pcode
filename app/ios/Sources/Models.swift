@@ -668,12 +668,12 @@ struct Transcript: Equatable {
 
     init(session: String) { self.session = session }
 
-    init(of launch: Launch) {
+    /// `choice` is what the Mac has said of it since, if it has.
+    init(of launch: Launch, choice: ModelChoice? = nil) {
         session = launch.id
         preview = launch.progress
         rows = launch.rows
-        let choice = launch.choice.filled(from: launch.options)
-        self.choice = choice.model.isEmpty ? nil : choice
+        self.choice = choice ?? launch.expectedChoice
         isLoaded = true
         isWorking = launch.problem == nil
     }

@@ -638,7 +638,8 @@ struct SessionListView: View {
                         excerpt: nil,
                         choice: ModelChoice(model: session.model),
                         isWorking: group == .running,
-                        hasUncommittedChanges: false)
+                        hasUncommittedChanges: false,
+                        isChoiceExact: false)
                 }
                 .disabled(gateway.status != .connected)
             }

@@ -12,6 +12,8 @@ struct ForkTarget: Identifiable, Equatable {
     let choice: ModelChoice
     let isWorking: Bool
     let hasUncommittedChanges: Bool
+    /// False when `choice` is from the list, which names the model Auto or a team is on, not them.
+    var isChoiceExact = true
 
     /// Only what the user actually changed relative to `choice`, so leaving the model alone
     /// keeps the source session's team or Auto choice intact.

@@ -295,7 +295,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   for a fork, the rows it goes on from). Once the Mac answers, the session's name takes the launch's
   place in the same screen, with whatever was typed. The first message is this device's own bubble
   until the prompt's row comes: the Mac's copy of it, queued and then briefly in neither place, would
-  make it blink. One that fails stays in the list, to edit or try again.
+  make it blink. One that fails stays in the list, to edit or try again. The message box names the
+  model the sheet showed until the Mac says (`Launch.expectedChoice`).
 - **The list's selection says which conversation is open** (`Gateway.show`), never its screen's
   `onAppear` and `onDisappear`. SwiftUI can call those in any order while a sheet closes over the
   screen. That closed a new session's conversation while it was on screen, which left it on

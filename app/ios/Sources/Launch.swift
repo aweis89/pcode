@@ -34,6 +34,13 @@ struct Launch: Identifiable, Equatable {
         return line.isEmpty ? "New Session" : line
     }
 
+    /// What it will run on, as far as this device can tell.
+    var expectedChoice: ModelChoice? {
+        if case .fork(let target, _) = source, !target.isChoiceExact, choice.model == target.choice.model { return nil }
+        let expected = choice.filled(from: options)
+        return expected.model.isEmpty ? nil : expected
+    }
+
     var progress: String {
         if case .new = source { "Starting" } else { "Forking" }
     }

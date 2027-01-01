@@ -103,7 +103,7 @@ struct TranscriptView: View {
 
     private var transcript: Transcript? {
         // One just started is all here, also before the selection opens it.
-        gateway.transcript?.session == session ? gateway.transcript : launch.map(Transcript.init(of:))
+        gateway.transcript?.session == session ? gateway.transcript : launch.map { Transcript(of: $0) }
     }
 
     private var conversationItems: [TranscriptItem] {
@@ -822,7 +822,8 @@ struct TranscriptView: View {
             excerpt: excerpt.flatMap { ForkTarget.excerpt(from: $0) },
             choice: model,
             isWorking: transcript?.isWorking == true,
-            hasUncommittedChanges: transcript?.changes?.state == "uncommitted")
+            hasUncommittedChanges: transcript?.changes?.state == "uncommitted",
+            isChoiceExact: transcript?.choice != nil)
     }
 
     private var staleNotice: some View {

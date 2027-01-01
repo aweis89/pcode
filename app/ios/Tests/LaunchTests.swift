@@ -203,6 +203,13 @@ private struct LaunchedScreen: View {
         #expect(gateway.transcript?.choice == ModelChoice(model: "claude:opus", effort: "high"))
         gateway.receive(.model(session: "host", choice: ModelChoice(model: "auto")))
         #expect(gateway.transcript?.choice == ModelChoice(model: "auto"))
+
+        // Opened again while its first message is still this device's own.
+        gateway.receive(.transcript(session: "host", rows: [], truncated: false))
+        gateway.show(nil)
+        #expect(gateway.opening(of: "host") != nil)
+        gateway.show("host")
+        #expect(gateway.transcript?.choice == ModelChoice(model: "auto"))
     }
 
     @Test func aLaunchNamesOnlyAModelItKnows() {
@@ -213,6 +220,17 @@ private struct LaunchedScreen: View {
         launch.choice = ModelChoice(effort: "low")
         launch.options = StartOptions(model: "claude:opus", effort: "high", context: nil)
         #expect(Transcript(of: launch).choice == ModelChoice(model: "claude:opus", effort: "low"))
+
+        func fork(isExact: Bool, to model: String) -> ModelChoice? {
+            let target = ForkTarget(
+                session: "s", title: "S", turn: nil, excerpt: nil, choice: ModelChoice(model: "claude:opus"),
+                isWorking: false, hasUncommittedChanges: false, isChoiceExact: isExact)
+            return Transcript(of: Launch(source: .fork(target, rows: []), choice: ModelChoice(model: model))).choice
+        }
+        #expect(fork(isExact: true, to: "claude:opus") == ModelChoice(model: "claude:opus"))
+        // It may be on Auto, which the list doesn't say.
+        #expect(fork(isExact: false, to: "claude:opus") == nil)
+        #expect(fork(isExact: false, to: "claude:haiku") == ModelChoice(model: "claude:haiku"))
     }
 
     @Test func aFailedFirstMessageIsNotTakenForAnOlderPrompt() {

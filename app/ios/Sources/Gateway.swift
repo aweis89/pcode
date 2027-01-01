@@ -478,14 +478,15 @@ final class Gateway {
 
     /// What this device can show of `session` before the Mac sends it.
     private func atHand(_ session: String) -> Transcript? {
+        let id = key(session)
+        let copy = copies.first { key($0.transcript.session) == id }
         // Until the Mac shows the message it was started with.
         if let launch = origin(of: session), launch.id == session || opening(of: session) != nil {
-            var transcript = Transcript(of: launch)
+            var transcript = Transcript(of: launch, choice: copy?.transcript.choice)
             transcript.session = session
             return transcript
         }
-        let id = key(session)
-        guard let copy = copies.first(where: { key($0.transcript.session) == id }),
+        guard let copy,
               let listed = sessions.first(where: { $0.id == id }),
               // With a later answer it would open at the wrong one, and jump.
               copy.mark == listed.mark else { return nil }
