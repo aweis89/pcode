@@ -40,29 +40,36 @@ if [ "$command" = device ]; then
     targets=$(mktemp)
     launch_log=$(mktemp)
     trap 'rm -f "$listing" "$targets" "$launch_log"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     xcrun devicectl list devices --quiet --json-output "$listing" >/dev/null
     python3 -I -c '
 import json, sys
 wanted, found = sys.argv[2], {}
 for device in json.load(open(sys.argv[1]))["result"]["devices"]:
-    hardware, connection = device["hardwareProperties"], device["connectionProperties"]
-    raw_name = device["deviceProperties"].get("name") or hardware["udid"]
-    if (hardware.get("reality") != "simulated" and hardware.get("deviceType") in ("iPhone", "iPad")
+    hardware = device.get("hardwareProperties", {})
+    connection = device.get("connectionProperties", {})
+    udid = hardware.get("udid")
+    raw_name = device.get("deviceProperties", {}).get("name") or ""
+    name = " ".join(raw_name.split()) or udid
+    if (udid and hardware.get("reality") != "simulated" and hardware.get("deviceType") in ("iPhone", "iPad")
             and connection.get("pairingState") == "paired"
             and connection.get("tunnelState") != "unavailable"
-            and wanted in ("", raw_name, hardware["udid"])):
-        name = " ".join(raw_name.split())
+            and wanted in ("", raw_name, name, udid)):
         key = (
             connection.get("tunnelState") != "connected",
             connection.get("transportType") != "wired",
             name,
-            hardware["udid"],
+            udid,
         )
-        prev = found.get(hardware["udid"])
+        prev = found.get(udid)
         if prev is None or key < prev:
-            found[hardware["udid"]] = key
+            found[udid] = key
 if not found:
     sys.exit("No paired iPhone or iPad" + (f" called {wanted}" if wanted else "") + ". Connect it and tap Trust.")
+if wanted and len(found) > 1:
+    choices = ", ".join(f"{udid} ({name})" for _, _, name, udid in sorted(found.values()))
+    sys.exit(f"Several devices match {wanted}. Set PCODE_IOS_DEVICE to a UDID: {choices}")
 for _, _, name, udid in sorted(found.values()):
     print(f"{udid}\t{name}")
 ' "$listing" "${PCODE_IOS_DEVICE:-}" > "$targets"
@@ -77,24 +84,25 @@ for _, _, name, udid in sorted(found.values()):
     count=$(wc -l < "$targets" | tr -d ' ')
     failed=0
     tab=$(printf '\t')
-    while IFS="$tab" read -r phone name; do
-        [ "$count" -le 1 ] || echo "==> $name ($phone)"
+    while IFS="$tab" read -r phone name <&3; do
+        [ "$count" -le 1 ] || printf '==> %s (%s)\n' "$name" "$phone"
         if ! xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
             -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
             -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build; then
-            echo "Build failed for $name ($phone)." >&2
+            printf 'Build failed for %s (%s).\n' "$name" "$phone" >&2
             failed=1
             continue
         fi
         if ! xcrun devicectl device install app --device "$phone" \
             "$derived/Build/Products/Debug-iphoneos/PcodeMobile.app"; then
-            echo "Install failed for $name ($phone)." >&2
+            printf 'Install failed for %s (%s).\n' "$name" "$phone" >&2
             failed=1
             continue
         fi
         # Made last, as it soon expires. devicectl hands DEVICECTL_CHILD_* to the app, which keeps
         # the link out of its arguments.
         if ! link=$(mobile_link "${PCODE_MOBILE_URL:-}"); then
+            printf 'Installed on %s (%s), but could not get a mobile link.\n' "$name" "$phone" >&2
             failed=1
             continue
         fi
@@ -103,14 +111,14 @@ for _, _, name, udid in sorted(found.values()):
             >"$launch_log" 2>&1; then
             cat "$launch_log"
         elif grep -Eq 'BSErrorCodeDescription = Locked|not, or could not be, unlocked' "$launch_log"; then
-            echo "$name is locked; app installed, not launched."
+            printf '%s is locked; app installed, not launched.\n' "$name"
         else
             cat "$launch_log" >&2
-            echo "Launch failed for $name ($phone)." >&2
+            printf 'Launch failed for %s (%s).\n' "$name" "$phone" >&2
             failed=1
             continue
         fi
-    done < "$targets"
+    done 3< "$targets"
     exit "$failed"
 fi
 
