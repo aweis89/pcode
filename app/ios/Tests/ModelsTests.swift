@@ -179,13 +179,43 @@ struct ModelsTests {
         Row(id: id, kind: kind, text: id, state: state, label: kind == "tool" ? id : nil, final: final)
     }
 
+    @Test func titledThoughtsKeepOneIdentityAcrossToolsAndDeltas() {
+        let first = Row(id: "a", kind: "thinking", text: "**Checking screenshot**")
+        var work = Work(id: "w", steps: [first, row("build", "tool")], thinking: .shown)
+        #expect(work.inlineThoughts.map(\.id) == ["a"])
+        work.steps.append(Row(id: "b", kind: "thinking", text: "**", state: "running"))
+        #expect(work.inlineThoughts.map(\.captions) == [["Checking screenshot"]])
+        work.steps[2].text += "Verifying menu*"
+        #expect(work.inlineThoughts.map(\.id) == ["a"])
+        #expect(work.inlineThoughts.map(\.captions) == [["Checking screenshot", "Verifying menu"]])
+        #expect(work.visible(in: .autoCollapsed).inlineThoughts.map(\.id) == ["b"])
+        #expect(work.visible(in: .hidden).inlineThoughts.isEmpty)
+        work.steps[2].text += "*\n\nIt fits."
+        #expect(work.inlineThoughts.map(\.id) == ["a", "b"])
+        #expect(work.inlineThoughts.last?.captions.isEmpty == true)
+        #expect(work.listed.map(\.id) == ["a", "build", "b"])
+    }
+
+    @Test func onlyPlainTitlesJoinAndMessagesEndTheRun() {
+        func thought(_ text: String) -> Row { row(text, "thinking") }
+        let work = Work(id: "w", steps: [
+            thought("## One"), thought("__Two__"), row("update", "answer"),
+            thought("**Three**"), row("note", "note"), thought("**Four**"),
+        ], thinking: .shown)
+        #expect(work.inlineThoughts.map(\.captions) == [["One", "Two"], ["Three"], ["Four"]])
+        for text in ["Short sentence.", "**Title** and text", "**Checking `file`**", "# [link](url)",
+                     "**\(String(repeating: "a", count: 97))**"] {
+            #expect(thought(text).thoughtCaption == nil)
+        }
+    }
+
     @Test func thinkingStreamsThenFoldsWithoutCountingAsAnAction() {
         var transcript = Transcript(session: "s")
         transcript.apply(.rows(session: "s", rows: [row("ask", "prompt"), row("t", "thinking", state: "running")]))
         transcript.apply(.rows(session: "s", rows: [], appended: ["t": "hought"]))
         let live = TranscriptItem.items(transcript.rows, isWorking: true)
         guard case .work(let work) = live.last else { Issue.record("Missing live work"); return }
-        #expect(work.inlineThoughts.map(\.text) == ["thought"])
+        #expect(work.inlineThoughts.map(\.first.text) == ["thought"])
         #expect(work.summary.isEmpty)
 
         transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done"), row("reply", "answer")]))
@@ -208,7 +238,7 @@ struct ModelsTests {
         func inline() -> [String] {
             let items = TranscriptItem.items(transcript.rows, isWorking: true)
             guard case .work(let work) = items.first else { return [] }
-            return work.inlineThoughts.map(\.text)
+            return work.inlineThoughts.map(\.first.text)
         }
         #expect(inline() == ["thought"])
         transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done")]))

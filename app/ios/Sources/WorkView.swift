@@ -31,7 +31,11 @@ struct WorkLine: View {
             .accessibilityIdentifier("work")
             .accessibilityHint(work.steps.isEmpty ? "" : "Shows the steps")
             ForEach(work.inlineThoughts) { thought in
-                ThoughtCard(row: thought)
+                if thought.captions.isEmpty {
+                    ThoughtCard(row: thought.first)
+                } else {
+                    ThoughtTitles(titles: thought.captions)
+                }
             }
             if let progress = work.progress {
                 Text(MarkdownText.inline(progress, codeFont: .footnote.monospaced()))
@@ -84,7 +88,11 @@ struct WorkSteps: View {
                     }
                     .accessibilityElement(children: .combine)
                 } else if step.kind == "thinking" {
-                    ThoughtCard(row: step)
+                    if let caption = step.thoughtCaption {
+                        Text(caption).fontWeight(.medium).foregroundStyle(.secondary)
+                    } else {
+                        ThoughtCard(row: step)
+                    }
                 } else {
                     MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media)
                         .foregroundStyle(.secondary)
@@ -108,6 +116,52 @@ private struct StepMark: View {
             Image(systemName: "stop").foregroundStyle(.secondary).accessibilityLabel("Stopped")
         default:
             Image(systemName: "checkmark").foregroundStyle(.tertiary).accessibilityLabel("Done")
+        }
+    }
+}
+
+/// A live title replaces its predecessor rather than stacking another card above the answer.
+private struct ThoughtTitles: View {
+    let titles: [String]
+    @State private var expanded = false
+
+    var body: some View {
+        if let latest = titles.last {
+            VStack(alignment: .leading, spacing: 0) {
+                if titles.count == 1 {
+                    Text(latest).fontWeight(.medium).padding(.bottom, 6)
+                } else {
+                    Button { expanded.toggle() } label: {
+                        HStack(spacing: 6) {
+                            if expanded {
+                                Text("\(titles.count) steps")
+                            } else {
+                                Text(latest).fontWeight(.medium).lineLimit(1)
+                                Text(titles.count == 2 ? "· 1 earlier step" : "· \(titles.count - 1) earlier steps")
+                                    .font(.footnote).layoutPriority(1)
+                            }
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    if expanded {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(titles.indices, id: \.self) { index in
+                                Text(titles[index])
+                            }
+                        }
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 2) }
+                        .padding(.bottom, 6)
+                    }
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
     }
 }
