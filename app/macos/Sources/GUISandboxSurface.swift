@@ -49,6 +49,29 @@ struct GUIStageLayout: Equatable {
     }
 }
 
+/// What the line around the picture says.
+enum GUIStageOutline: Equatable {
+    case idle, agent, recording, held
+
+    /// Holding the apps ends a recording. One under way outranks the agent, which the toolbar names.
+    static func resolve(held: Bool, recording: Bool, userDriving: Bool, agentActive: Bool) -> Self {
+        if held { return .held }
+        if recording { return .recording }
+        return agentActive && !userDriving ? .agent : .idle
+    }
+
+    var width: CGFloat { self == .idle ? 1 : 2 }
+
+    func color(in palette: AppPalette) -> NSColor {
+        switch self {
+        case .idle: .gray.withAlphaComponent(0.35)
+        case .agent: palette.color(.accent)
+        case .recording: .systemRed
+        case .held: .systemOrange
+        }
+    }
+}
+
 /// A session's sandboxed apps, live: shows their windows and passes the user's mouse and
 /// keys to them. Only what the session launched is ever captured or sent input.
 @MainActor
@@ -56,10 +79,14 @@ final class GUISandboxSurface: NSView, LiveSurface {
     /// Weak: the session owns this view.
     private weak var session: GUISandboxSession?
     private let picture = CALayer()
-    /// Around the picture: a hairline, orange while the user holds the apps, or red while the
-    /// agent records them.
+    /// Around the picture, with its shadow.
     private let outline = CALayer()
+    private var state = GUIStageOutline.idle
     private var control: AnyCancellable?
+    /// The palette of the views around this one.
+    var palette = AppPalette.current {
+        didSet { if palette != oldValue { shade() } }
+    }
     private let pointer = LiveAgentOverlay()
     private let stream = GUISandboxStream()
     private var watching: Task<Void, Never>?
@@ -81,7 +108,7 @@ final class GUISandboxSurface: NSView, LiveSurface {
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull()]
         picture.masksToBounds = true
         picture.cornerCurve = .continuous
-        outline.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull(), "hidden": NSNull(), "shadowPath": NSNull()]
+        outline.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull(), "borderWidth": NSNull(), "hidden": NSNull(), "shadowPath": NSNull()]
         outline.cornerCurve = .continuous
         outline.isHidden = true
         outline.shadowColor = .black
@@ -96,8 +123,10 @@ final class GUISandboxSurface: NSView, LiveSurface {
         stream.onFrame = { [weak self] surface in self?.show(surface) }
         let recording = session.$recorder
             .map { $0?.$isRecording.eraseToAnyPublisher() ?? Just(false).eraseToAnyPublisher() }.switchToLatest()
-        control = session.$paused.removeDuplicates().combineLatest(recording.removeDuplicates())
-            .sink { [weak self] in self?.outline(held: $0, recording: $1) }
+        control = session.$paused.combineLatest(recording, session.$userDriving, session.$agentActive)
+            .map { GUIStageOutline.resolve(held: $0, recording: $1, userDriving: $2, agentActive: $3) }
+            .removeDuplicates()
+            .sink { [weak self] in self?.outline($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -138,10 +167,11 @@ final class GUISandboxSurface: NSView, LiveSurface {
             roundedRect: outline.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
-    private func outline(held: Bool, recording: Bool) {
-        if held { pointer.hide() }
-        outline.borderWidth = held || recording ? 2 : 1
-        outline.borderColor = (held ? NSColor.systemOrange : recording ? .systemRed : .gray.withAlphaComponent(0.35)).cgColor
+    private func outline(_ state: GUIStageOutline) {
+        self.state = state
+        if state == .held { pointer.hide() }
+        outline.borderWidth = state.width
+        shade()
         place()
     }
 
@@ -159,6 +189,9 @@ final class GUISandboxSurface: NSView, LiveSurface {
     private func shade() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         outline.shadowOpacity = dark ? 0.5 : 0.22
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            outline.borderColor = state.color(in: palette).cgColor
+        }
     }
 
     override func viewDidMoveToWindow() {

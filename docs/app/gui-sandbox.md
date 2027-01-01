@@ -194,6 +194,9 @@ While a session has apps on the display, **Apps** in the title bar shows them li
 until you stop, and has to take a fresh look before it clicks or types again. Only while the
 agent [records](#recordings) do you need to take over first. The picture streams only while the tab is showing.
 
+The outline around the app says who has it: your accent color while the agent works, orange
+while you have taken over, and red while it is being recorded.
+
 | Control | What it does |
 | --- | --- |
 | **Take Over** | Keeps the agent off the apps, including screenshots and recordings, until you press **Hand Back**. What it was about to do waits, then it looks again and carries on, even if a message from you ended its turn meanwhile. |

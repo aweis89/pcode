@@ -79,17 +79,6 @@ struct GUISandboxInspectorView: View {
     }
 }
 
-/// Border state for the GUI Sandbox stage, matching Live Browser's `LiveStageBorder` rules.
-struct GUISandboxStageBorderState: Equatable {
-    let held: Bool
-    let agentActive: Bool
-
-    static func resolve(takenOver: Bool, paused: Bool, userDriving: Bool, agentActive: Bool) -> Self {
-        guard !takenOver else { return Self(held: false, agentActive: false) }
-        return Self(held: paused, agentActive: agentActive && !userDriving)
-    }
-}
-
 /// Adaptive toolbar density for `GUISandboxToolbar` so narrow Inspector splits (~360pt)
 /// keep the app title, driver control, and menu unclipped.
 struct GUISandboxToolbarLayout: Equatable {
@@ -119,18 +108,10 @@ private struct GUISandboxSessionView: View {
     let fit: (CGFloat) -> Void
     let refit: (() -> Void)?
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
+    @Environment(\.pcodePalette) private var palette
     @State private var tint: Color?
 
     private var icon: NSImage? { session.apps.last.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.icon } }
-
-    private var borderState: GUISandboxStageBorderState {
-        GUISandboxStageBorderState.resolve(
-            takenOver: session.takenOver,
-            paused: session.paused,
-            userDriving: session.userDriving,
-            agentActive: session.agentActive
-        )
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -156,11 +137,9 @@ private struct GUISandboxSessionView: View {
                     GUISandboxOpening(name: session.apps.last?.name, icon: icon, hasWindows: session.hasWindows)
                 }
             }
-            .overlay {
-                LiveStageBorder(held: borderState.held, agentActive: borderState.agentActive)
-            }
         }
         .background { GUISandboxBackdrop(tint: tint) }
+        .onChange(of: palette, initial: true) { session.surface.palette = palette ?? .current }
         .onReceive(session.$fitWidth) { width in
             if let width { fit(width) }
         }
