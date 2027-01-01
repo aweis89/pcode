@@ -54,12 +54,14 @@ import Testing
         controller.markLocalPromptsSent()
         controller.receiveHostEvent(.turnStarted(prompt: "Fix it", isSide: false, runID: "turn-1"))
         doc.appendCompleteMessage(id: "note", markdown: "Looking first.")
-        doc.upsertItem(.init(
-            id: "call-1",
-            payload: .tool(PeekToolCall(
-                id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 1, command: "ls"),
-                isExpanded: false),
-            spacingAfter: 5))
+        for id in 1...2 {
+            doc.upsertItem(.init(
+                id: "call-\(id)",
+                payload: .tool(PeekToolCall(
+                    id: id, name: "shell", detail: "ls", failed: false, elapsedSeconds: 1, command: "ls"),
+                    isExpanded: false),
+                spacingAfter: 5))
+        }
         doc.appendCompleteMessage(id: "answer", markdown: "Done.")
         doc.finishStreamingTurn(status: .complete)
         doc.foldsFinishedWork = true

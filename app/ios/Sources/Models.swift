@@ -150,6 +150,8 @@ struct Row: Decodable, Identifiable, Equatable {
     var label: String?
     /// Whether an answer is its turn's last. Nil from a pcode that doesn't say.
     var final: Bool?
+    /// A short message the model went on from, on the way to its answer: drawn dimmer.
+    var muted: Bool? = nil
     /// How long a thought or the turn a final answer ends took.
     var seconds: Double?
     /// Steps of a prompt's turn that the Mac left out.

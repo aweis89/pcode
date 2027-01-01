@@ -193,7 +193,8 @@ struct FoldingDecisionTests {
     // MARK: Turns
 
     private static func turn(_ middle: TranscriptItem) -> [TranscriptItem] {
-        [prompt, prose("note"), call("a"), prose("note2"), middle, prose("answer", answer: true)]
+        let saved = TranscriptItem(id: "saved", payload: .note(text: "Saved", tone: .info))
+        return [prompt, prose("note"), saved, middle, prose("answer", answer: true)]
     }
 
     private static func fold(
@@ -210,13 +211,13 @@ struct FoldingDecisionTests {
     @Test func aFinishedTurnWaitsUntilItIsAskedForAndOutOfView() {
         let folding = TranscriptFolding()
         let rows = Self.turn(Self.call("b"))
-        let folded = ["p", "turn-work-p", "answer-b0"]
+        let folded = ["p", "note-b0", "work-section-note-b0", "answer-b0"]
         #expect(Self.fold(folding, rows, shown: [], .none) == folded)
 
-        #expect(Self.fold(folding, rows, .none).contains("note-b0"))
+        #expect(Self.fold(folding, rows, .none).contains("call-b"))
         #expect(folding.isHoldingTurn("p"))
         let onScreen = CGRect(x: 0, y: 150, width: 500, height: 400)
-        #expect(Self.fold(folding, rows, .clearOfReader, viewport: onScreen).contains("note-b0"))
+        #expect(Self.fold(folding, rows, .clearOfReader, viewport: onScreen).contains("call-b"))
         #expect(!folding.canFoldHeldWork(in: Self.context(rows, viewport: onScreen)))
         #expect(folding.canFoldHeldWork(in: Self.context(rows)))
         #expect(Self.fold(folding, rows, .clearOfReader) == folded)
@@ -240,19 +241,19 @@ struct FoldingDecisionTests {
         let rows = Self.turn(Self.call("b"))
         let folding = TranscriptFolding()
         folding.turnElapsed = ["p": 60]
-        folding.openGroup("turn-work-p")
+        folding.openGroup("work-section-note-b0")
         folding.toggleEvent("job")
-        #expect(folding.isGroupOpen("turn-work-p") && folding.isEventToggled("job"))
-        #expect(Self.fold(folding, rows, shown: [], .none).contains("note-b0"))
-        folding.closeGroup("turn-work-p")
-        #expect(Self.fold(folding, rows, shown: [], .none) == ["p", "turn-work-p", "answer-b0"])
+        #expect(folding.isGroupOpen("work-section-note-b0") && folding.isEventToggled("job"))
+        #expect(Self.fold(folding, rows, shown: [], .none).contains("call-b"))
+        folding.closeGroup("work-section-note-b0")
+        #expect(Self.fold(folding, rows, shown: [], .none) == ["p", "note-b0", "work-section-note-b0", "answer-b0"])
         folding.toggleEvent("job")
         #expect(!folding.isEventToggled("job"))
 
-        folding.openGroup("turn-work-p")
+        folding.openGroup("work-section-note-b0")
         _ = Self.fold(folding, rows, .none)
         folding.reset()
-        #expect(!folding.isGroupOpen("turn-work-p"))
+        #expect(!folding.isGroupOpen("work-section-note-b0"))
         // The turn's time arrives ahead of its rows, so it stays.
         #expect(folding.inputs(in: Self.context(rows)).turnElapsed == ["p": 60])
     }

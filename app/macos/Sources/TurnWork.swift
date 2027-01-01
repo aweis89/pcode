@@ -1,28 +1,37 @@
 import Foundation
 
-/// What makes a `.toolGroup` row stand for a finished turn's work ("Worked for 3m 12s"):
-/// everything between the prompt and the answer, one click away. See "Finished turns" in
-/// `dev/quiet-transcript.md`.
+/// What makes a `.toolGroup` row stand for a stretch of a turn's work: the commands and
+/// thoughts between two messages, one click away. What the model wrote is never in it. See
+/// "Folded work" in `dev/quiet-transcript.md`.
 struct TurnWork: Equatable {
     /// The row that opened the turn: its prompt, or a continuation divider.
     let turnID: String
-    /// How long the whole turn took; nil when unknown, and on the later folds of a turn a
-    /// steering message split.
-    let elapsed: Double?
-    /// The rows this one stands for, as they show when it is expanded.
-    let rowIDs: [String]
+    /// How long the whole turn took, on its last row; nil on the others, or when unknown.
+    var elapsed: Double?
+    /// The turn has no other row of work, so this one stands for all of it.
+    var isWhole = false
+    /// The turn hasn't ended: the model only moved on from this stretch.
+    var isRunning = false
 
     static let idPrefix = "turn-work-"
 
     /// Gap between the row and what follows it.
     static let spacingAfter: CGFloat = 10
     /// What the row takes above an answer. A view that stops at the answer leaves this much of
-    /// the work showing, and the row takes its place when the turn ends.
+    /// the work showing, and the row takes its place when the work folds.
     static let room: CGFloat = ToolGroupCardView.rowHeight + spacingAfter
 
-    var title: String {
+    /// What the row opens with, or nil when the count of calls does.
+    var title: String? {
+        guard isWhole else { return nil }
         guard let elapsed, elapsed >= 1 else { return "Worked" }
         return "Worked for \(ComposerStatus.formatElapsed(elapsed))"
+    }
+
+    /// The turn's time on the last of several rows, which has only its own calls beside it.
+    var total: String? {
+        guard !isWhole, let elapsed, elapsed >= 1 else { return nil }
+        return "\(ComposerStatus.formatElapsed(elapsed)) in total"
     }
 
     /// The row that opened the turn `rows` ends in.
@@ -62,18 +71,19 @@ struct JournalTurnClock {
 }
 
 extension ToolGrouper.Projection {
-    /// Fold each finished turn's work into one row above its answer.
+    /// Fold each stretch of work between two messages into one row: `42 tools · 5 edits`.
+    /// Messages stay where they are, so a wrong guess about which one is the answer can never
+    /// hide it. Warnings, errors and questions split a stretch (`staysOutOfFolds`).
     ///
-    /// A turn is finished once its answer carries the copy action, which only
-    /// `finishStreamingTurn` gives it. Turns that failed or were stopped have no such row and
-    /// stay as they are, and so does a turn with something still running.
+    /// A finished turn folds all of them. It is finished once its answer carries the copy
+    /// action, which only `finishStreamingTurn` gives it. In any other turn a stretch folds
+    /// when a message follows it, or when `closed` names it because one is about to
+    /// (`foldsRunning`). Nothing folds while a call in it runs.
     ///
-    /// These stay outside the fold: warnings and errors, messages the user sent mid-turn with
-    /// the reply to each, an answer the user wrote right after (`answersRepliedTo`), and one a
-    /// short last word only signs off (`fullerReply`).
-    /// `itemized` turns are left alone: the document holds them while folding would take rows
-    /// from under the reader (`TranscriptFolding`).
-    func foldingFinishedTurns(
+    /// `itemized` turns and `held` stretches are left alone: the document holds them while
+    /// folding would take rows from under the reader (`TranscriptFolding`).
+    func foldingWork(
+        foldsRunning: Bool, closed: Set<String>, held: Set<String>,
         itemized: Set<String>, expanded: Set<String>, elapsed: [String: Double]
     ) -> Self {
         var rows: [TranscriptItem] = []
@@ -86,30 +96,48 @@ extension ToolGrouper.Projection {
             while end < items.count, !Self.startsSegment(items[end]) { end += 1 }
             defer { start = end }
             let turn = items[start]
-            guard !itemized.contains(turn.id), let answer = Self.foldableAnswerStart(in: items, turn: start..<end)
-            else { continue }
+            let answer = itemized.contains(turn.id) ? nil : Self.foldableAnswerStart(in: items, turn: start..<end)
+            guard answer != nil || (foldsRunning && TurnWork.opensTurn(turn)) else { continue }
 
-            var foldCount = 0
-            for run in Self.foldableRuns(in: items, start + 1..<answer) {
-                let hidden = items[run]
-                foldCount += 1
-                let id = TurnWork.idPrefix + turn.id + (foldCount > 1 ? "#\(foldCount)" : "")
+            let work = Self.stretches(in: items, start + 1..<(answer ?? end), turnID: turn.id)
+            let stretches = work.filter { Self.isFoldable(items[$0.rows]) }
+            for (position, stretch) in stretches.enumerated() {
+                let id = stretch.id
+                let hidden = items[stretch.rows]
+                if answer == nil {
+                    guard stretch.messageRowID != nil, !held.contains(id),
+                          stretch.leadsToMessage || closed.contains(id), !hidden.contains(where: Self.isLive)
+                    else { continue }
+                }
+                let isLast = position == stretches.count - 1
+                let standing = TurnWork(
+                    turnID: turn.id, elapsed: answer != nil && isLast ? elapsed[turn.id] : nil,
+                    isWhole: answer != nil && work.count == 1, isRunning: answer == nil)
+                rows += items[copied..<stretch.rows.lowerBound]
+                copied = stretch.rows.upperBound
+
+                // Calls with nothing around them are one row already: it only gets the label.
+                if let first = hidden.first, case .toolGroup(let group) = first.payload, Self.isLoneGroup(hidden) {
+                    rows.append(TranscriptItem(
+                        id: first.id, payload: .toolGroup(group.standing(for: standing)),
+                        // Before a turn's first message nothing set the gap as the answer
+                        // landed, and it must not change under it now.
+                        spacingAfter: group.isExpanded || stretch.messageRowID == nil
+                            ? first.spacingAfter : TurnWork.spacingAfter,
+                        revision: first.revision))
+                    rows += hidden.dropFirst()
+                    continue
+                }
                 let isExpanded = expanded.contains(id)
-                rows += items[copied..<run.lowerBound]
                 rows.append(TranscriptItem(
                     id: id,
-                    payload: .toolGroup(Self.foldPayload(
-                        for: hidden, isExpanded: isExpanded,
-                        work: TurnWork(
-                            turnID: turn.id, elapsed: foldCount == 1 ? elapsed[turn.id] : nil,
-                            rowIDs: hidden.map(\.id)))),
+                    payload: .toolGroup(Self.foldPayload(for: hidden, isExpanded: isExpanded, work: standing)),
                     spacingAfter: TurnWork.spacingAfter))
                 if isExpanded {
                     rows += hidden
                 } else {
                     for row in hidden { foldByRowID[row.id] = id }
                 }
-                copied = run.upperBound
             }
         }
         guard copied > 0 else { return self }
@@ -173,68 +201,82 @@ extension ToolGrouper.Projection {
         }
     }
 
-    /// Runs of rows worth folding: more than one row (or a section), with work among them.
-    static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
-        let fuller = Narration.fullerReply(before: range.upperBound, in: items)?.messageID
-        let repliedTo = answersRepliedTo(in: items, range)
-        var runs: [Range<Int>] = []
-        var runStart = range.lowerBound
-        func close(at end: Int) {
-            let run = runStart..<end
-            let isSection = if case .toolGroup(let group)? = items[run].first?.payload { group.section != nil } else { false }
-            if run.count > 1 || isSection, items[run].contains(where: Narration.isToolLike) { runs.append(run) }
+    /// The rows between two messages, or between a message and a row that stays.
+    struct Stretch {
+        /// Named after the message it follows and, when a warning or what the user said splits
+        /// the work under one message, its place there. Calls joining it don't change that.
+        let id: String
+        let rows: Range<Int>
+        /// The first row of the message it follows; nil before the turn's first.
+        let messageRowID: String?
+        /// A message comes after it, so the model has moved on.
+        let leadsToMessage: Bool
+    }
+
+    /// The stretches of `range` with a call in them, in order.
+    static func stretches(in items: [TranscriptItem], _ range: Range<Int>, turnID: String) -> [Stretch] {
+        // Whether a message comes at or after each row of `range`, or right after it.
+        var messageFollows = [Bool](repeating: false, count: range.count + 1)
+        messageFollows[range.count] = items.indices.contains(range.upperBound)
+            && Narration.messageID(for: items[range.upperBound]) != nil
+        for index in range.reversed() {
+            messageFollows[index - range.lowerBound] = messageFollows[index - range.lowerBound + 1]
+                || isMessage(items[index])
         }
-        var awaitingReply = false
-        var steeringReply: String?
+
+        var found: [Stretch] = []
+        var messageRowID: String?
+        var start = range.lowerBound
         var parentStays = false
+        var seen: [String: Int] = [:]
+        func close(at end: Int) {
+            guard start < end, items[start..<end].contains(where: Narration.isToolLike) else { return }
+            let base = messageRowID.map(WorkSection.id(forFirstRowID:)) ?? TurnWork.idPrefix + turnID
+            seen[base, default: 0] += 1
+            found.append(Stretch(
+                id: seen[base] == 1 ? base : "\(base)#\(seen[base]!)", rows: start..<end, messageRowID: messageRowID,
+                leadsToMessage: messageFollows[end - range.lowerBound]))
+        }
         for index in range {
             let item = items[index]
-            let stays: Bool
-            if item.depth > 0 {
-                stays = parentStays
-            } else if let key = Narration.messageID(for: item) {
-                if awaitingReply { steeringReply = key }
-                awaitingReply = false
-                stays = key == steeringReply || key == fuller || repliedTo.contains(key)
-                    || Narration.isToUser(messageID: key)
-            } else {
-                stays = Self.staysOutOfFolds(item)
-                if stays, case .prompt = item.payload { awaitingReply = true }
-                if Narration.isToolLike(item) { awaitingReply = false }
-            }
-            parentStays = stays
-            if stays {
-                close(at: index)
-                runStart = index + 1
+            if item.depth == 0 { parentStays = isMessage(item) || staysOutOfFolds(item) }
+            guard parentStays else { continue }
+            close(at: index)
+            start = index + 1
+            if let key = messageKey(item), index == range.lowerBound || messageKey(items[index - 1]) != key {
+                messageRowID = item.id
             }
         }
         close(at: range.upperBound)
-        return runs
+        return found
     }
 
-    /// Messages the user wrote right after, with no call in between. The model had stopped
-    /// there, and only the user's message kept the turn going: each is the answer to what was
-    /// asked before it, not a note on the way to the turn's last one.
-    private static func answersRepliedTo(in items: [TranscriptItem], _ range: Range<Int>) -> Set<String> {
-        var answers: Set<String> = []
-        var latest: String?
-        for item in items[range] where item.depth == 0 {
-            if let key = Narration.messageID(for: item) {
-                latest = key
-            } else if case .prompt = item.payload, staysOutOfFolds(item) {
-                // A worker exchange is a call drawn as a prompt, and some notices are pcode's own.
-                let isReply = !item.hasWorkerPrompt && !ConversationTree.isAutomatic(source: item.promptSource)
-                if isReply, let latest { answers.insert(latest) }
-                latest = nil
-            } else if Narration.isToolLike(item) {
-                latest = nil
-            }
-        }
-        return answers
+    /// Something the model wrote, in full or as a dimmed note.
+    private static func isMessage(_ item: TranscriptItem) -> Bool { messageKey(item) != nil }
+
+    private static func messageKey(_ item: TranscriptItem) -> String? {
+        if case .narration(let note) = item.payload { return note.messageID }
+        return Narration.messageID(for: item)
     }
 
-    /// What a row standing for `rows` says about them: a finished turn's (`work`) or a
-    /// section's.
+    /// Whether `rows` are work worth one row: a few of them, or what is one already.
+    private static func isFoldable(_ rows: ArraySlice<TranscriptItem>) -> Bool {
+        rows.count > 1 || rows.first.map { EarlierSteps.isRow($0) || isLoneGroup(rows) } == true
+    }
+
+    private static func isLoneGroup(_ rows: ArraySlice<TranscriptItem>) -> Bool {
+        guard let first = rows.first, case .toolGroup(let group) = first.payload, group.sectionTitle == nil,
+              group.section == nil, !group.isLiveHeading else { return false }
+        return rows.dropFirst().allSatisfy { $0.depth > 0 }
+    }
+
+    /// The stretches of a finished turn that fold, for a pass that leaves them alone.
+    static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
+        stretches(in: items, range, turnID: "").map(\.rows).filter { isFoldable(items[$0]) }
+    }
+
+    /// What a row standing for `rows` says about them: a stretch of work (`work`) or the
+    /// steps in it (`section`).
     static func foldPayload(
         for rows: ArraySlice<TranscriptItem>, isExpanded: Bool,
         work: TurnWork? = nil, section: WorkSection? = nil
@@ -293,16 +335,14 @@ extension Narration {
         return start
     }
 
-    /// Whether the answer that starts at `index` stands right below its turn's work: the
-    /// finished turn's "Worked for" row, or the rows that one will stand for.
+    /// Whether the answer that starts at `index` stands right below work: the row it folded
+    /// into, or the rows that one will stand for.
     static func followsWork(_ index: Int, in items: [TranscriptItem]) -> Bool {
         for item in items[..<index].reversed() where item.depth == 0 {
             // What is above belongs to another turn.
             if ToolGrouper.Projection.startsSegment(item) { return false }
             if isToolLike(item) { return true }
-            if let key = messageID(for: item) {
-                if isToUser(messageID: key) { return false }
-            } else if ToolGrouper.Projection.staysOutOfFolds(item) {
+            if messageID(for: item) != nil || ToolGrouper.Projection.staysOutOfFolds(item) {
                 return false
             }
         }

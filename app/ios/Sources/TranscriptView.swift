@@ -326,10 +326,13 @@ struct TranscriptView: View {
     private func conversation(_ items: [TranscriptItem]) -> some View {
         let reading = TranscriptItem.reading(of: items)
         let first = firstLaidOut(of: items)
+        let afterWork = Set(zip(items, items.dropFirst()).compactMap { above, item in
+            if case .work = above { item.id } else { nil }
+        })
         let toFinish = sessionToFinish
         return ScrollView {
             // Not lazy: guessed row heights make the end jump. The Mac sends 400 rows at
-            // most to begin with, and most of those fold into a line per turn.
+            // most to begin with, and most of those fold into lines of work.
             VStack(alignment: .leading, spacing: 0) {
                 if transcript?.truncated == true, first == 0 {
                     Text("Earlier messages are on your Mac.")
@@ -383,7 +386,7 @@ struct TranscriptView: View {
                         } action: { old, new in
                             if item.id == below, let old, let new { keepPlace(movedBy: new.y - old.y) }
                         }
-                        .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id))
+                        .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id, isAfterWork: afterWork.contains(item.id)))
                         .onGeometryChange(for: Mark?.self) { geometry in
                             item.id == reading?.start
                                 ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
@@ -509,9 +512,9 @@ struct TranscriptView: View {
             // Another conversation took its place, or its rows have other names now.
             if isGone { laidOut = tail(of: items) }
         }
-        .onChange(of: isHeldFolded(in: items)) { _, isFolded in
-            // It was progress after all: go on with the work.
-            if isFolded { scrollToEnd() }
+        .onChange(of: held.map { TranscriptItem.goesOn(after: $0, in: items) }) { _, goesOn in
+            // It was said on the way after all: go on with the work, to where the answer starts.
+            if goesOn == true { scrollToEnd() }
         }
         .overlay {
             if let transcript, transcript.isLoaded || transcript.ended != nil, !isLanding {
@@ -961,15 +964,6 @@ struct TranscriptView: View {
         withTransaction(still) { position.scrollTo(y: target) }
     }
 
-    /// Whether the answer the view rests at has become a step of the work. One that is only
-    /// gone came back under another name when the phone reconnected.
-    private func isHeldFolded(in items: [TranscriptItem]) -> Bool {
-        guard let held else { return false }
-        return items.contains { item in
-            if case .work(let work) = item { work.steps.contains { $0.id == held } } else { false }
-        }
-    }
-
     /// The reader asked for the end: the answer above it doesn't stop them on the way.
     private func followToEnd() {
         let items = conversationItems
@@ -984,13 +978,13 @@ struct TranscriptView: View {
         withAnimation { position.scrollTo(edge: .bottom) }
     }
 
-    private func topSpace(of item: TranscriptItem, isFirst: Bool) -> CGFloat {
+    private func topSpace(of item: TranscriptItem, isFirst: Bool, isAfterWork: Bool) -> CGFloat {
         if isFirst { return 0 }
         switch item {
         case .prompt: return 20
         // Its tap target has room of its own.
         case .work: return 2
-        case .answer: return 6
+        case .answer: return isAfterWork ? 6 : 16
         case .note: return 10
         }
     }
@@ -1012,6 +1006,8 @@ private struct ItemView: View {
     let quote: (String) -> Void
     let sideQuote: (String) -> Void
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         switch item {
         case .prompt(let row):
@@ -1024,6 +1020,7 @@ private struct ItemView: View {
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
                 MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media, sources: row.sources).equatable()
+                    .muted(row.muted == true && contrast != .increased)
                 if row.state != "running", row.final != false {
                     AnswerActions(
                         markdown: row.text,

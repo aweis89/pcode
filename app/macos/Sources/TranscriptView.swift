@@ -88,6 +88,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         let tableSort: TableSort?
         /// What its done button does, on the one row that has it.
         let done: DoneAction?
+        /// Drawn as a note on the way to the answer (`Narration.isNote`).
+        let isMuted: Bool
     }
 
     /// No `oldValue`, so element edits stay in place.
@@ -249,7 +251,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             positionAnswerRule()
         }
     }
-    /// When `true` (default), sections of a turn fold into their headlines as it moves on.
+    /// When `true` (default), a turn's work folds into one row as the next message begins.
     var foldsSections: Bool = TranscriptPreferences.shared.foldSections {
         didSet {
             guard foldsSections != oldValue else { return }
@@ -1840,8 +1842,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     // MARK: Folding finished work
 
-    /// Fold the section a new message is about to follow, and any held above it, into their
-    /// headlines. The message isn't there yet, so the rows shrink at the end of the
+    /// Fold the section a new message is about to follow, and any held above it, into one
+    /// row each. The message isn't there yet, so the rows shrink at the end of the
     /// transcript, where nothing has to move.
     private func closeWorkSection(beforeMessage messageID: String) {
         guard foldSettings.foldsSectionsNow, !isReloadingHistory else { return }
@@ -4768,7 +4770,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                 canExpandWidth: rowCanExpandWidth,
                 isWidthExpanded: rowIsWidthExpanded,
                 tableSort: tableSorts[item.id],
-                done: item.id == doneRowID ? doneAction : nil)
+                done: item.id == doneRowID ? doneAction : nil,
+                isMuted: mutesRow(at: idx))
 
             // A watched job can remount the viewport between thinking deltas.
             // Keep the revision dirty until the next paint, but honor geometry changes.
@@ -5333,7 +5336,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
                     && MarkdownImage.replacesText(attr, with: previews)
             ) ? max(1, column.wideWidth - ProseRowView.textInsetX * 2) : nil
             return view.configure(
-                attributedText: attr,
+                attributedText: mutedText(at: index) ?? attr,
                 copyMarkdown: copyMarkdown,
                 showCopyButton: showCopyButton,
                 quoteCopyText: quoteCopyText,

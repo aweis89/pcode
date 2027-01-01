@@ -2,7 +2,7 @@
 
 This note documents the transcript's compaction and stability machinery: optional mid-turn note dimming, quiet settled tool pills, one-line sub-agents, and in-place background shell jobs.
 
-Since Activity became the view for watching live work ([session-display.md](session-display.md)), mid-turn note dimming (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Dim progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running commands stay on one line until opened, and short live edits open inline when **Edits and writes** auto-expand is on (off by default). The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
+Since Activity became the view for watching live work ([session-display.md](session-display.md)), clamping mid-turn notes (`demoteNotes`) is **off by default** (opt-in under **Settings > Transcript > Shorten progress notes**, stored in `PCodeTranscriptDimNotes`), thinking renders with higher contrast, running commands stay on one line until opened, and short live edits open inline when **Edits and writes** auto-expand is on (off by default). The structural projection, grouping, sectioning, and height-stability invariants below remain in place.
 
 ## Why the app does not read `ResponseEnd`
 
@@ -22,7 +22,7 @@ Every display update runs from canonical `rawItems` through a fixed pipeline:
 2. `Narration.project` (when `demoteNotes == true`) collapses intermediary messages into `.narration` rows and builds `narrationIDByRawItemID`.
 3. `ToolGrouper.project` (when `groupTools == true`) folds consecutive standalone settled tool/edit runs into `.toolGroup` rows, rolls each sub-agent's nested calls into an inline `DelegateNestedSummary` on the sub-agent's own row, emits nested groups for non-delegate parents (such as workflows), and builds `groupIDByRawItemID`.
 4. `ToolGrouper.foldWorkBlocks` (when `groupTools == true && demoteNotes == true`) folds each contiguous settled top-level stretch containing at least one `.narration` and one settled tool/edit/group into a single expandable work-group `.toolGroup` (`work-group-<anchor>`, `noteCount > 0`), leaving pure tool runs, lone notes without settled tools, active/held-open tools, sub-agents, background shell jobs, and non-delegate nested parents outside.
-5. `foldingFinishedTurns` (when `foldFinishedWork == true`, the default) folds each finished turn's work into one row (`turn-work-<turn row id>`). See "Finished turns".
+5. `foldingWork` (when `foldFinishedWork == true`, the default) folds each stretch of work between two messages into one row. See "Folded work".
 6. `TranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
 
 Key files:
@@ -38,32 +38,35 @@ Key files:
 - `app/macos/Sources/TranscriptFolding.swift`: what the reader opened and closed, and which turns, sections and `Commands` lists wait before they fold. `CardHolds.swift` times how long a settled call keeps its running look and its own row. Both decide on a `FoldContext` the document builds, so they can be tested without a view.
 - `app/macos/Sources/TranscriptFindAndAccessibility.swift` and `app/macos/Sources/TranscriptSelection.swift`: Find highlight clipping, accessibility proxies, and plain-text vs. Markdown selection/copy.
 - `app/macos/Sources/BtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
-- `app/macos/Sources/TranscriptSettingsPane.swift`: live **Dim progress notes** toggle (off by default, stored under `PCodeTranscriptDimNotes`).
+- `app/macos/Sources/TranscriptSettingsPane.swift`: live **Shorten progress notes** toggle (off by default, stored under `PCodeTranscriptDimNotes`).
 - `app/macos/Tests/QuietTranscriptTests.swift`: unit and document-level tests for demotion, one-line sub-agents, in-place background jobs, quiet pills, and edge cases.
 
-## Finished turns
+## Folded work
 
-`TurnWork.swift` folds the rows between a prompt (or continuation) and its answer into a `.toolGroup` whose payload has `turnWork` set.
+**What the model wrote is never folded.** Folding everything but a turn's last message hid real answers again and again: models answer, then check on CI or tick off a step, and end on "already covered above". Each fix added an exception (a write-up under a short last word, a reply the user wrote back to) and the next case slipped through. No signal says which message is the answer: only OpenAI labels its text, `ResponseEnd` says a message led into a call but not that it wasn't an answer, and `antigravity:` records neither. So the guess now only decides how bright a message is.
 
-- **Finished** means the answer carries the copy action, which only `finishStreamingTurn` adds. Failed and stopped turns, side questions, and turns with anything still running stay itemized.
-- **Kept out of the fold:** warning and error notes, steering messages and the reply to each, an answer that a steering message came right after (it kept the turn going, so the model had stopped there), and a write-up that a short last message signs off (`Narration.fullerReply`). Each splits the work into separate folds; only the first shows the turn's time.
-- **Expanded**, the row is followed by the turn's rows exactly as the earlier passes left them, at their own depth.
-- **Never under the reader.** `TranscriptFolding` keeps a live turn itemized (`itemizedTurnRows`) while any row the fold would take is on screen, open or selected. A live edit that opened itself (`opensLiveEdit`) only counts while on screen, or most coding turns would never fold. Only a sync with `turnFolds: .clearOfReader` lets go of one (at turn end, or from `scheduleSectionFoldCheck`), because then nothing else changes and the scroll origin can make up for the lost height exactly. An ordinary sync that also changed the tail would turn the shrink into bottom slack and pull the answer up.
-- **The row above a held answer.** The answer hold and Peek's opening position leave `TurnWork.room` above an answer that `Narration.followsWork`: exactly the "Worked for" row's height and gap. While the turn runs, the end of its work shows there. When it ends, `FoldContext.heldAnswerTop` lets the work fold although that much of it is on screen, and the row lands in the room without moving the answer. Once the reader scrolls, the hold is released and the rule above applies again.
-- **Find** searches displayed rows, so finished turns unfold while the Find bar is up (`isFinding`).
+`foldingWork` (`TurnWork.swift`) folds each stretch of commands and thoughts between two messages into a `.toolGroup` whose payload has `turnWork` set.
+
+- **IDs.** A stretch is named after the first row of the message above it (`work-section-<row>`), or `turn-work-<turn>` before the first message, with `#2` and so on when something splits the work under one message. It is the same row while the turn runs and after, so a turn's end changes no row but the last one's text.
+- **A finished turn** folds all its stretches. It is finished once its answer carries the copy action, which only `finishStreamingTurn` adds. Failed and stopped turns only keep the folds they had while running. Side questions, and turns with anything still running, stay itemized. The turn's time goes on the last stretch, or opens the row as "Worked for" when there is only one.
+- **A running turn** folds a stretch just before the next message's first row lands (`settleRowsAbove` → `closeWorkSection`). It is then the last thing in the transcript, so it shrinks where it stands. Folding any later would have to move text the reader can see: don't trigger it from a tool start or in the sync that appends one. Off with **Shorten progress notes**, without **Group tool calls** or **Fold finished work**, and while Find is up.
+- **One row already.** A lone call stays as it is, and a lone group of calls keeps its own row and ID and only gets the label (`ToolGroupPayload.standing`).
+- **What splits a stretch:** warnings, errors, questions, and messages the user sent (`staysOutOfFolds`).
+- **Expanded**, the row is followed by its rows exactly as the earlier passes left them, at their own depth.
+- **Never under the reader.** `TranscriptFolding` keeps a live turn itemized (`itemizedTurnRows`), and single stretches too (`heldSectionRows`), while any row the fold would take is on screen, open or selected. Only a sync with `turnFolds: .clearOfReader` lets go of one (at turn end, or from `scheduleSectionFoldCheck`), because then nothing else changes and the scroll origin can make up for the lost height exactly. A message stays below a held stretch now, so it folds once it is off screen and not with the next message.
+- **The row above a held answer.** The answer hold and Peek's opening position leave `TurnWork.room` above an answer that `Narration.followsWork`: exactly the folded row's height and gap.
+- **Following** stops at the top of a long message, and goes on once a call shows it was said on the way (`resumeFromHeldAnswer`; `TranscriptItem.goesOn` on the phone).
 - **Elapsed time** is measured live, and comes from the journal's record times on replay (`JournalTurnClock`, `.turnElapsed`).
 
-`fullerReply` also places the line above an answer whose work is left open and Peek's opening scroll position (`leadingAnswerStart`). It uses Results' size rule (`SessionResults.isFuller`), which `pcode.copy_ui.fuller_block` repeats for the terminal's `/copy`. The live answer hold still follows the last message.
+`fullerReply` still places the line above an answer whose work is left open and Peek's opening scroll position (`leadingAnswerStart`). It uses Results' size rule (`SessionResults.isFuller`), which `pcode.copy_ui.fuller_block` repeats for the terminal's `/copy`.
 
-## Sections of a running turn
+## Muted notes
 
-`WorkSection.swift` folds each section of a turn (a progress note and the work after it) into one row showing the note's opening words, with the tool count and time at its end. It is a `.toolGroup` whose payload has `section` set, and opens the way a finished turn's row does.
+`Narration.isNote` (`MutedNotes.swift`) picks the messages drawn in the secondary ink: under `noteLimit`, prose only, with a call or another message after it. Not one sent with `message_user`, a reply to what the user said mid-turn, one the user replied to, or one that leads up to a question. The turn's last message has nothing after it, so it is never muted; a call alone only counts while the turn runs, as it can be stopped there.
 
-- **When.** Just before the next message's first row lands (`settleRowsAbove` → `closeWorkSection`). The section is then the last thing in the transcript, so it shrinks where it stands and the new note appears under it. Folding any later would have to move text the reader can see: don't trigger it from a tool start or in the sync that appends one.
-- **What stays.** Work before the first note, a section with something still running, a reply to a mid-turn message, warnings and errors, and a note over `WorkSection.noteLimit` or with code or a table in it.
-- **Waiting.** A section that can't fold in place (`canFoldInPlace`: another row stays below it, the reader scrolled up, uses a row in it, or it fills more than half the window) stays itemized in `heldSectionRows`. It folds with the next note, or once it is off screen (`scheduleSectionFoldCheck`).
-- **The end of the turn** adds nothing: "Worked for" takes the section rows along with everything else, and counts the same tools and notes.
-- It is off with **Dim progress notes** (which has its own folding), without **Group tool calls** or **Fold finished work**, and while Find is up.
+Only the ink differs. The text is built with `ThinkingCardView.mutedTheme`, so its height is the same and nothing moves when a message turns out to be a note. Increase Contrast turns it off.
+
+The phone gets `muted` on the row from `mobile_transcript`. `tests/data/muted_notes.json` holds both to the same cases, and `dev/answer_audit.py` replays every saved session to check that no message goes missing.
 
 ## Rules and exceptions
 

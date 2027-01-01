@@ -304,16 +304,16 @@ struct ModelsTests {
         #expect(TranscriptItem.turns(before: 2, of: turn("a", 10)) == 0)
     }
 
-    @Test func aFinishedTurnIsItsPromptOneLineAndItsAnswer() throws {
+    @Test func aFinishedTurnWithOneStretchOfWorkIsItsPromptOneLineAndItsAnswer() throws {
         var answer = row("done", "answer", final: true)
         answer.seconds = 65
         let items = TranscriptItem.items([
-            row("ask", "prompt"), row("a", "tool", state: "done"), row("so far", "answer", final: false),
+            row("ask", "prompt"), row("a", "tool", state: "done"), row("t", "thinking"),
             row("b", "tool", state: "failed"), answer, row("late", "tool", state: "done"), row("next", "prompt"),
         ], isWorking: false)
         #expect(items.map(\.id) == ["ask", "work after ask", "done", "next"])
         guard case .work(let work) = items[1] else { throw CancellationError() }
-        #expect(work.steps.map(\.id) == ["a", "so far", "b", "late"])
+        #expect(work.steps.map(\.id) == ["a", "t", "b", "late"])
         #expect(work.title == "Worked 1m 5s" && work.summary == "3 actions, 1 failed")
     }
 
@@ -339,13 +339,59 @@ struct ModelsTests {
         rows += [row("a", "tool", state: "done"), row("so far", "answer", final: false)]
         // Until a step follows it, it may be the answer.
         #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask", "so far"])
-        #expect(work(rows)?.title == "Answering" && work(rows)?.progress == nil)
+        #expect(work(rows)?.title == "Answering")
         // Answering wins even if an earlier background tool is still marked running.
         #expect(work([row("ask", "prompt"), row("bg", "tool", state: "running"),
                       row("reply", "answer", state: "running", final: false)])?.title == "Answering")
         rows.append(row("b", "tool", state: "running"))
-        #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask"])
-        #expect(work(rows)?.title == "Working" && work(rows)?.progress == "so far")
+        // It stays where it was said, and the work goes on below it.
+        let items = TranscriptItem.items(rows, isWorking: true)
+        #expect(items.map(\.id) == ["ask", "work after ask", "so far", "work after so far"])
+        guard case .work(let before) = items[1], case .work(let after) = items[3] else { return #expect(Bool(false)) }
+        #expect(!before.isRunning && after.title == "Working")
+        #expect(TranscriptItem.reading(of: items) == nil)
+    }
+
+    @Test func onlyWorkMakesTheViewGoOnFromWhatWasSaid() {
+        func goesOn(_ rows: [Row]) -> Bool {
+            TranscriptItem.goesOn(after: "said", in: TranscriptItem.items(rows, isWorking: true))
+        }
+        let said = [row("ask", "prompt"), row("said", "answer", final: false)]
+        #expect(!goesOn(said))
+        #expect(!goesOn(said + [row("t", "thinking")]))
+        #expect(!goesOn(said + [row("more", "answer", final: false)]))
+        #expect(goesOn(said + [row("t", "thinking"), row("a", "tool")]))
+        // One given on purpose is where the reader is.
+        #expect(!goesOn([row("ask", "prompt"), row("said", "answer", final: true), row("a", "tool")]))
+    }
+
+    @Test func aTurnKeepsItsMessagesAndSaysItsTimeOnce() {
+        var done = row("done", "answer", final: true)
+        done.seconds = 192
+        let turn = [row("ask", "prompt"), row("note", "answer", final: false), row("a", "tool"), row("b", "tool"),
+                    row("full", "answer", final: false), row("c", "tool"), done]
+        let items = TranscriptItem.items(turn, isWorking: false)
+        #expect(items.map(\.id) == ["ask", "note", "work after note", "full", "work after full", "done"])
+        let lines = items.compactMap { if case .work(let work) = $0 { "\(work.title) · \(work.summary)" } else { nil } }
+        #expect(lines == ["2 actions · ", "1 action · 3m 12s in total"])
+        // One a job started has no prompt, and doesn't change the line of the one before it.
+        var woken = row("woken", "answer", final: true)
+        woken.seconds = 5
+        let next = TranscriptItem.items(
+            [row("ask", "prompt"), row("a", "tool"), done, row("b", "tool"), woken], isWorking: false)
+        #expect(next.compactMap { if case .work(let work) = $0 { work.title } else { nil } }
+            == ["Worked 3m 12s", "Worked 5s"])
+        // What the user said meanwhile doesn't start the count again.
+        let steered = TranscriptItem.items(
+            [row("ask", "prompt"), row("a", "tool"), row("also", "prompt"), row("b", "tool"), done], isWorking: false)
+        #expect(steered.compactMap { if case .work(let work) = $0 { "\(work.title) · \(work.summary)" } else { nil } }
+            == ["1 action · ", "1 action · 3m 12s in total"])
+        // The time is not lost when the last message follows another one.
+        let signedOff = TranscriptItem.items(
+            [row("ask", "prompt"), row("a", "tool"), row("full", "answer", final: false), done], isWorking: false)
+        #expect(signedOff.map(\.id) == ["ask", "work after ask", "full", "done"])
+        guard case .work(let work) = signedOff[1] else { return #expect(Bool(false)) }
+        #expect(work.title == "Worked 3m 12s")
     }
 
     @Test func aReplyDuringATurnAndALaterTurnKeepTheirPlaces() {
@@ -623,7 +669,7 @@ struct ModelsTests {
         })
         #expect(work.listed.map(\.times) == [2, 1, 1, 1])
         #expect(work.listed.map(\.id) == ["a", "said", "a3", "a4"])
-        #expect(work.summary == "4 actions, 1 failed")
+        #expect(work.title == "4 actions, 1 failed")
     }
 
     @Test func promptThumbnailsMatchByPathAndKeepTheOrderOfThePrompt() {

@@ -506,18 +506,17 @@ final class TranscriptFolding {
         var folding: [(id: String, rows: Range<Int>)] = []
         var newIDs: Set<String>?
         for item in projection.items {
-            guard case .toolGroup(let payload) = item.payload, payload.section != nil, !payload.isExpanded,
-                  !EarlierSteps.isRow(item),
-                  context.indexByID[item.id] == nil,
-                  let start = context.indexByID[String(item.id.dropFirst(WorkSection.idPrefix.count))]
+            guard case .toolGroup(let payload) = item.payload, payload.turnWork?.isRunning == true,
+                  !payload.isExpanded, Self.isStretch(item.id), context.indexByID[item.id] == nil
             else { continue }
             let surviving = newIDs ?? Set(projection.items.map(\.id))
             newIDs = surviving
-            let key = Narration.messageID(for: items[start])
-            var end = start + 1
-            while end < items.count, !surviving.contains(items[end].id),
-                  Narration.messageID(for: items[end]).map({ $0 == key }) ?? true { end += 1 }
-            folding.append((item.id, start..<end))
+            // Read from what is shown: the fold can name a row's group rather than the row.
+            let taken = items.indices.filter {
+                projection.groupIDByRawItemID[items[$0].id] == item.id && !surviving.contains(items[$0].id)
+            }
+            guard let first = taken.first, let last = taken.last else { continue }
+            folding.append((item.id, first..<last + 1))
         }
 
         var held: [String: [String]] = [:]
@@ -568,23 +567,26 @@ final class TranscriptFolding {
         let projection = projectHoldingCommandSections(
             in: context, bypassCommandSectionHolds: bypassCommandSectionHolds, run: run)
         guard context.settings.foldsFinishedWork, turnFolds != .all else { return projection }
+        let newIDs = Set(projection.items.map(\.id))
         let folding = Set(projection.items.compactMap { item -> String? in
-            guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork,
-                  !payload.isExpanded, context.indexByID[item.id] == nil, context.indexByID[work.turnID] != nil
+            guard case .toolGroup(let payload) = item.payload, let work = payload.turnWork, !work.isRunning,
+                  // A group that only got the label takes no row.
+                  Self.isStretch(item.id), context.indexByID[work.turnID] != nil
             else { return nil }
-            return work.turnID
+            // One the reader opened shows its rows, but no longer a summary of their steps.
+            let takesRows = payload.isExpanded
+                ? displayedRows(ofTurn: work.turnID, missingFrom: newIDs, in: context).contains {
+                    $0.hasPrefix(EarlierSteps.idPrefix)
+                }
+                : context.indexByID[item.id] == nil
+            return takesRows ? work.turnID : nil
         })
         guard !folding.isEmpty else { return projection }
-        let newIDs = Set(projection.items.map(\.id))
         var holds = false
         for turnID in folding {
             let rows = displayedRows(ofTurn: turnID, missingFrom: newIDs, in: context)
-            // The sole step summary and Worked row have the same height and trailing gap.
-            if rows.count == 1, let index = context.indexByID[rows[0]], EarlierSteps.isRow(context.rows[index]),
-               context.rows[index].spacingAfter == TurnWork.spacingAfter, !isRowInUse(at: index, in: context),
-               case .toolGroup(let previous) = context.rows[index].payload,
-               !previous.entries.isEmpty, let owner = projection.groupIDByRawItemID[previous.entries[0].id],
-               owner == TurnWork.idPrefix + turnID { continue }
+            // A summary of steps and the row that replaces it have the same height and trailing gap.
+            if rows.allSatisfy({ isReplacedInPlace($0, by: projection, in: context) }) { continue }
             guard turnFolds == .clearOfReader
                 ? turnFoldDisturbsReader(rows, givesWayAbove: answerTop, in: context) : !rows.isEmpty
             else { continue }
@@ -597,21 +599,37 @@ final class TranscriptFolding {
             : projection
     }
 
-    /// The section that ends where the message `messageID` is about to begin, and its first row.
+    /// Whether `id` names a row that stands for rows between two messages.
+    private static func isStretch(_ id: String) -> Bool {
+        id.hasPrefix(TurnWork.idPrefix) || id.hasPrefix(WorkSection.idPrefix)
+    }
+
+    /// Whether `rowID` is the summary of a stretch's steps, and all that its fold takes.
+    private func isReplacedInPlace(
+        _ rowID: String, by projection: ToolGrouper.Projection, in context: FoldContext
+    ) -> Bool {
+        guard let index = context.indexByID[rowID], EarlierSteps.isRow(context.rows[index]),
+              context.rows[index].spacingAfter == TurnWork.spacingAfter, !isRowInUse(at: index, in: context),
+              case .toolGroup(let previous) = context.rows[index].payload, let entry = previous.entries.first,
+              let owner = projection.groupIDByRawItemID[entry.id]
+        else { return false }
+        return Self.isStretch(owner)
+    }
+
+    /// The stretch of work that ends where the message `messageID` is about to begin, and its
+    /// first row.
     func sectionEnding(
         beforeMessage messageID: String, in context: FoldContext
     ) -> (id: String, firstRowID: String)? {
         let items = context.rows
-        // Look at the rows on display: a report can be drawn in the middle of a message.
-        var scan = items.count - 1
-        while scan >= 0, !ToolGrouper.Projection.startsSegment(items[scan]),
-              Narration.messageID(for: items[scan]) == nil { scan -= 1 }
-        guard scan >= 0, let key = Narration.messageID(for: items[scan]), key != messageID,
-              !Narration.isToUser(messageID: key),
-              items[(scan + 1)...].contains(where: Narration.isToolLike)
+        guard let opener = items.lastIndex(where: ToolGrouper.Projection.startsSegment),
+              let last = ToolGrouper.Projection.stretches(
+                  in: items, opener + 1..<items.count, turnID: items[opener].id).last,
+              // A report can be drawn in the middle of a message, which goes on after it.
+              let message = last.messageRowID.flatMap({ context.indexByID[$0] }),
+              Narration.messageID(for: items[message]) != messageID, !last.leadsToMessage
         else { return nil }
-        let firstRowID = items[Narration.messageStart(key, endingAt: scan, in: items)].id
-        return (WorkSection.id(forFirstRowID: firstRowID), firstRowID)
+        return (last.id, items[last.rows.lowerBound].id)
     }
 
     // MARK: Checking held folds again

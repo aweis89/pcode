@@ -265,7 +265,7 @@ enum TranscriptPreviewModel {
         /// Folded tool calls; `children` is non-empty when the group shows its rows.
         case group(summary: String, children: [Row])
         case note(String, dimmed: Bool, nested: Bool)
-        /// Folded finished-turn summary ("Worked for 12s") or folded earlier-step headline.
+        /// A stretch of work in one line ("2 tools").
         case collapsed(summary: String)
     }
 
@@ -280,7 +280,8 @@ enum TranscriptPreviewModel {
     static let prompt = "Fix the flaky login test"
     static let reply = "The retry timer now resets between attempts, and the test passes."
     static let note = "The retry loop never resets its timer."
-    static let finishedTurnSummary = "Worked for 12s"
+    static let workSummary = "2 tools"
+    static let lastWorkSummary = "2 tools · 12s in total"
     static let activePhase = "Running tests"
     static let before = [
         Tool(name: "read", title: "Read", detail: "LoginTests.swift"),
@@ -294,7 +295,7 @@ enum TranscriptPreviewModel {
     static func rows(groupTools: Bool, demoteNotes: Bool, autoExpand: Set<AutoExpand>) -> [Row] {
         guard groupTools else {
             return before.map { .tool($0, nested: false) }
-                + [.note(note, dimmed: demoteNotes, nested: false)]
+                + [.note(note, dimmed: true, nested: false)]
                 + after.map { .tool($0, nested: false) }
         }
         if demoteNotes {
@@ -302,7 +303,7 @@ enum TranscriptPreviewModel {
             return [group(before + after, note: note, autoExpand: autoExpand)]
         }
         return run(before, autoExpand: autoExpand)
-            + [.note(note, dimmed: false, nested: false)]
+            + [.note(note, dimmed: true, nested: false)]
             + run(after, autoExpand: autoExpand)
     }
 
@@ -318,11 +319,14 @@ enum TranscriptPreviewModel {
         spinnerStyle: ActivitySpinnerStyle
     ) -> PreviewState {
         let workRows = rows(groupTools: groupTools, demoteNotes: demoteNotes, autoExpand: autoExpand)
-        let finishedRows: [Row] = foldFinishedWork ? [.collapsed(summary: finishedTurnSummary)] : workRows
+        let finishedRows: [Row] = foldFinishedWork
+            ? [.collapsed(summary: workSummary), .note(note, dimmed: true, nested: false), .collapsed(summary: lastWorkSummary)]
+            : workRows
         let runningRows: [Row]
         if foldFinishedWork {
             if foldSections && groupTools && !demoteNotes {
-                runningRows = [.collapsed(summary: note)] + run(after, autoExpand: autoExpand)
+                runningRows = [.collapsed(summary: workSummary), .note(note, dimmed: true, nested: false)]
+                    + run(after, autoExpand: autoExpand)
             } else {
                 runningRows = workRows
             }

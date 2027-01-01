@@ -39,13 +39,6 @@ struct WorkLine: View {
                     ThoughtTitles(titles: thought.captions)
                 }
             }
-            if let progress = work.progress {
-                Text(MarkdownText.inline(progress, codeFont: .footnote.monospaced()))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .padding(.bottom, 6)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -95,8 +88,7 @@ struct WorkSteps: View {
                         ThoughtCard(row: step)
                     }
                 } else {
-                    MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media, sources: step.sources)
-                        .foregroundStyle(.secondary)
+                    Text(step.text).foregroundStyle(.secondary)
                 }
             }
             .font(.subheadline)
