@@ -26,13 +26,10 @@ from pcode.config import configure
 from pcode.live import AgentRuntime
 from pcode.preferences import SETTINGS, load_preferences, preferences_path, save_preferences
 from pcode.runtime import ToolSummary
+from pcode.sessions import tool_results_path
 from pcode.shell import REDUCED_SHELL_OUTPUT
 from pcode.tool_display import job_status, result_detail
-from pcode.tool_output_limits import (
-    create_tool_output_limits,
-    read_file_limit,
-    tool_results_path,
-)
+from pcode.tool_output_limits import create_tool_output_limits, read_file_limit
 
 
 @pytest.fixture(autouse=True)

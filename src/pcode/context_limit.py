@@ -177,8 +177,6 @@ class ContextLimit:
 
     def state(self) -> dict | None:
         """The session's limit and what it can be set to; None while it can't be."""
-        from pcode.compaction import CompactionError, effective_window
-
         model = getattr(getattr(self.runtime, "agent", None), "model", None)
         if (
             model is None
@@ -187,6 +185,10 @@ class ContextLimit:
             or self.controller.startup_error is not None
         ):
             return None
+        # Not before the check above: the runtime's thread imports Harness while starting,
+        # and Pydantic AI fails if another thread registers Harness's events meanwhile.
+        from pcode.compaction import CompactionError, effective_window
+
         try:
             window = effective_window(model)
         except CompactionError:

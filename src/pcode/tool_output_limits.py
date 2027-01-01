@@ -1,9 +1,7 @@
 """Configure Harness's production-time tool reduction, independently of compaction."""
 
-import os
 from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
 
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai_harness.tool_output_limits import (
@@ -18,6 +16,7 @@ from pydantic_ai_harness.tool_output_limits import (
 
 from pcode.images import has_files
 from pcode.preferences import SETTINGS, load_preferences
+from pcode.sessions import tool_results_path
 from pcode.shell import REDUCED_SHELL_OUTPUT, split_envelope
 
 # Tools that bound and page their own output (result limits, character offsets).
@@ -46,12 +45,6 @@ MAX_READ_CHARS = 50_000
 # A smaller window could not hold the header, the notice and one longest line,
 # and `read_file` would tell the model to skip lines it could have been shown.
 MIN_READ_CHARS = 4_000
-
-
-def tool_results_path() -> Path:
-    """Stable across workspaces and restarts so saved spill handles remain readable."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return state / "pcode" / "tool-results"
 
 
 class CodingToolOutputLimits(ToolOutputLimits):

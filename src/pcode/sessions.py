@@ -117,6 +117,12 @@ def session_root() -> Path:
     return state / "pcode" / "sessions"
 
 
+def tool_results_path() -> Path:
+    """Stable across workspaces and restarts so saved spill handles remain readable."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "pcode" / "tool-results"
+
+
 def _unsaved_workers(directory: str, names: list[str]) -> list[str]:
     """What a fork leaves out of `workers/`: half-written temporaries and symlinks."""
     return [n for n in names if n.startswith(".") or (Path(directory) / n).is_symlink()]

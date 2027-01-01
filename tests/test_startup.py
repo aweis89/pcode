@@ -94,6 +94,38 @@ for name in ('anthropic', 'openai', 'pydantic_ai.models.anthropic', 'pcode.claud
     )
 
 
+def test_reading_a_booting_host_leaves_harness_to_the_runtime_thread(tmp_path):
+    # Its modules register event classes as they load. A second thread importing some
+    # while the runtime's thread builds the agent makes Pydantic AI fail with
+    # "dictionary changed size during iteration", and the session does not start.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import asyncio, os, sys
+from pcode.host import SessionHost, plan_startup
+from pcode.host_protocol import HostEntry
+
+async def main():
+    host = SessionHost(
+        HostEntry(id='aaaa1111', pid=os.getpid(), model='test', workspace=os.getcwd())
+    )
+    plan_startup(host.controller, 'test', None)
+    assert (await host.peek())['startup_pending']
+    assert host.controller.session_state()['startup_pending']
+
+asyncio.run(main())
+loaded = [name for name in sys.modules if name.startswith('pydantic_ai_harness')]
+assert not loaded, loaded
+""",
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=60,
+    )
+
+
 def test_provider_shutdown_wrapper_stops_loaded_providers(monkeypatch):
     from types import SimpleNamespace
 

@@ -668,8 +668,7 @@ class Policy:
         from pcode.host_protocol import host_dir
         from pcode.library_log import library_log_path
         from pcode.mcp import credentials_path as mcp_credentials_path
-        from pcode.sessions import session_root
-        from pcode.tool_output_limits import tool_results_path
+        from pcode.sessions import session_root, tool_results_path
 
         config = load_config() if config is None else config
         base_list = list(base)
