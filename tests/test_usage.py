@@ -1,6 +1,7 @@
 import json
 import stat
 import subprocess
+import sys
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
@@ -96,9 +97,175 @@ def test_chatgpt_usage_directs_to_settings(monkeypatch):
     with pytest.raises(usage.UsageUnavailable, match="/login openai-codex"):
         usage.codex_usage()
     monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["work"])
-    assert "chatgpt.com" in usage.codex_usage()[0]
+    lines = usage.codex_usage()
+    assert "chatgpt.com" in lines[0]
+    assert "codex login" in lines[1]
     summary = usage.usage_summary("openai-codex")
     assert summary["windows"] == [] and summary["manage_url"].startswith("https://chatgpt.com/")
+    assert "codex login" in summary["manage_hint"]
+
+
+def _fake_codex_app_server(tmp_path: Path, body: str) -> str:
+    script = tmp_path / "codex"
+    script.write_text(f"#!{sys.executable}\n{body}")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return str(script)
+
+
+def test_chatgpt_usage_reads_live_meters_from_matching_codex_cli(monkeypatch, tmp_path):
+    monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
+    monkeypatch.setattr("pcode.codex_login.stored_email", lambda: "dev@example.com")
+    fake = _fake_codex_app_server(
+        tmp_path,
+        """
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "method": "notice", "params": {}}), flush=True)
+        print(json.dumps({"id": mid, "result": {"codexHome": "/tmp"}}), flush=True)
+    elif method == "account/read":
+        acct = {"type": "chatgpt", "email": "DEV@example.com", "planType": "prolite"}
+        print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+    elif method == "account/rateLimits/read":
+        res = {
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "prolite",
+                "primary": {"usedPercent": 33, "windowDurationMins": 10080, "resetsAt": 1799370728},
+                "secondary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1798785000},
+                "credits": {"hasCredits": True, "unlimited": False, "balance": "$5.00"},
+                "individualLimit": {
+                    "used": "$2.00",
+                    "limit": "$10.00",
+                    "remainingPercent": 80,
+                    "resetsAt": 1799999999,
+                },
+                "spendControlReached": False,
+            },
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "primary": {"usedPercent": 33, "windowDurationMins": 10080},
+                },
+                "spark": {
+                    "limitId": "spark",
+                    "limitName": "Spark",
+                    "primary": {"usedPercent": 5, "windowDurationMins": 300},
+                },
+            },
+        }
+        print(json.dumps({"id": mid, "result": res}), flush=True)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: fake if name == "codex" else None)
+
+    summary = usage.codex_usage_summary()
+    assert summary["provider"] == "openai-codex"
+    assert summary["email"] == "dev@example.com"
+    assert summary["manage_url"].startswith("https://chatgpt.com/")
+    assert "manage_hint" not in summary
+    assert summary["windows"] == [
+        {"key": "5h", "label": "5h", "used_percent": 12, "reset_at": 1798785000.0},
+        {"key": "weekly", "label": "wk", "used_percent": 33, "reset_at": 1799370728.0},
+    ]
+
+    lines = usage.codex_usage()
+    assert lines[0] == "Plan: prolite"
+    assert any("Weekly limit: 33% used" in line for line in lines)
+    assert any("5-hour limit: 12% used" in line for line in lines)
+    assert any("Spark 5-hour limit: 5% used" in line for line in lines)
+    assert "Credits: $5.00" in lines
+    assert "Spend: $2.00 of $10.00 (20% used)" in lines
+
+
+def test_chatgpt_usage_refreshes_expired_codex_cli_token_and_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
+    monkeypatch.setattr("pcode.codex_login.stored_email", lambda: "dev@example.com")
+
+    # 1. Missing codex binary -> install hint.
+    monkeypatch.setattr(usage.shutil, "which", lambda _name: None)
+    summary = usage.codex_usage_summary()
+    assert summary["windows"] == []
+    assert "install" in summary["manage_hint"].lower() and "codex login" in summary["manage_hint"]
+
+    # 2. Mismatched account -> sign into this account hint, never leaks other account's limits.
+    mismatch = _fake_codex_app_server(
+        tmp_path,
+        """
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+    elif method == "account/read":
+        acct = {"type": "chatgpt", "email": "other@example.com"}
+        print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+    elif method == "account/rateLimits/read":
+        raise SystemExit(9)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: mismatch if name == "codex" else None)
+    summary = usage.codex_usage_summary()
+    assert summary["windows"] == []
+    assert "this account" in summary["manage_hint"]
+
+    # 3. 401 on first rateLimits/read -> refreshes token via account/read and succeeds.
+    refresh_ok = _fake_codex_app_server(
+        tmp_path,
+        """
+import json, sys
+refreshed = False
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+    elif method == "account/read":
+        if (msg.get("params") or {}).get("refreshToken"):
+            refreshed = True
+        acct = {"type": "chatgpt", "email": "dev@example.com"}
+        print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+    elif method == "account/rateLimits/read":
+        if not refreshed:
+            err = {"code": -32603, "message": "401 Unauthorized token_expired"}
+            print(json.dumps({"id": mid, "error": err}), flush=True)
+        else:
+            res = {"rateLimits": {"primary": {"usedPercent": 42, "windowDurationMins": 10080}}}
+            print(json.dumps({"id": mid, "result": res}), flush=True)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: refresh_ok if name == "codex" else None)
+    summary = usage.codex_usage_summary()
+    assert summary["windows"] == [{"key": "weekly", "label": "wk", "used_percent": 42}]
+
+    # 4. Expired refresh token -> falls back to codex login hint.
+    expired = _fake_codex_app_server(
+        tmp_path,
+        """
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+    elif method == "account/read":
+        is_refresh = (msg.get("params") or {}).get("refreshToken")
+        acct = None if is_refresh else {"type": "chatgpt", "email": "dev@example.com"}
+        print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+    elif method == "account/rateLimits/read":
+        err = {"code": -32603, "message": "401 token_expired"}
+        print(json.dumps({"id": mid, "error": err}), flush=True)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: expired if name == "codex" else None)
+    summary = usage.codex_usage_summary()
+    assert summary["windows"] == []
+    assert "codex login" in summary["manage_hint"]
+    lines = usage.codex_usage()
+    assert "chatgpt.com" in lines[0] and "codex login" in lines[1]
 
 
 def _script(path: Path, body: str) -> str:

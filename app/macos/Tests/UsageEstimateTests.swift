@@ -249,7 +249,7 @@ struct UsageEstimateTests {
         let scratch = ScratchLedger()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         scratch.add(ts: t0.timeIntervalSince1970 - 60, cost: 10, provider: "openai-codex")
-        let answer = #"{"provider":"openai-codex","windows":[],"manage_url":"https://chatgpt.com/#settings/Usage"}"#
+        let answer = #"{"provider":"openai-codex","windows":[],"manage_url":"https://chatgpt.com/#settings/Usage","manage_hint":"Or run codex login for live meters"}"#
         let limits = ProviderUsage(
             provider: "openai-codex",
             windows: [UsageWindow(
@@ -266,6 +266,7 @@ struct UsageEstimateTests {
         #expect(store.windows(forModel: model).isEmpty)
         let shown = try #require(store.displayUsage(forProvider: "openai-codex"))
         #expect(shown.manageURL?.host() == "chatgpt.com")
+        #expect(shown.manageHint == "Or run codex login for live meters")
         #expect(store.errorByProvider["openai-codex"] == nil)
     }
 
