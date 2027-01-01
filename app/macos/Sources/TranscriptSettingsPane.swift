@@ -38,9 +38,9 @@ struct TranscriptSettingsPane: View {
                     .settingsAnchor("transcript.foldSummaryFade")
                 Toggle(isOn: $transcriptPrefs.demoteNotes) {
                     SettingLabel(
-                        "Dim progress notes",
-                        detail: "Shrinks what the model writes between tool calls to two dim lines "
-                            + "and folds it in with the calls around it.")
+                        "Shorten progress notes",
+                        detail: "Cuts what the model writes between tool calls to two lines and folds it in "
+                            + "with the calls around it. Off, short notes are dimmed but shown in full.")
                 }
                 .settingsAnchor("transcript.demoteNotes")
                 Toggle(isOn: $transcriptPrefs.foldThoughts) {
@@ -54,15 +54,16 @@ struct TranscriptSettingsPane: View {
                 Toggle(isOn: $transcriptPrefs.foldFinishedWork) {
                     SettingLabel(
                         "Fold finished work",
-                        detail: "Once a turn ends, shows everything between your prompt and the answer "
-                            + "as one line. Click it to see the work.")
+                        detail: "Once a turn ends, shows the commands and thoughts between two messages as "
+                            + "one line. What the model wrote stays. Click the line to see the work.")
                 }
                 .settingsAnchor("transcript.foldFinishedWork")
                 Toggle(isOn: $transcriptPrefs.foldSections) {
                     SettingLabel(
                         "Fold earlier steps while working",
-                        detail: "When the model moves on to its next step, shrinks the last one to a single "
-                            + "line. Needs Group tool calls and Fold finished work, with Dim progress notes off.")
+                        detail: "When the model writes its next message, folds the commands before it into a "
+                            + "single line. Needs Group tool calls and Fold finished work, with Shorten progress "
+                            + "notes off.")
                 }
                 .disabled(!transcriptPrefs.foldFinishedWork || !transcriptPrefs.groupTools
                     || transcriptPrefs.demoteNotes)

@@ -149,14 +149,18 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   `note` rows, not pcode's events. Host protocol versions must match exactly, and
   a phone's app will often be older than the Mac's pcode. Unknown message types
   and fields are ignored; only a changed `VERSION` refuses to connect.
-- **A turn is its message, one line of work, and its answer** (`TranscriptItem`). The
-  Mac says which answers are `final`: a turn's last one, a reply to a mid-turn message, and
-  one the user wrote right after (the message joined the turn as it ended). Tool calls and what was said between
-  them fold into the line, which opens a sheet. While a turn runs, the line stays on `Thinking`,
-  `Working` (once actions start), or `Answering` beside the action count rather than naming
-  individual running commands, so fast tool bursts never flash in the scrollback. Never inline: a turn can have hundreds
-  of steps, and opening them would lose the reader's place. Only failures, warnings and
-  Stopped are shown unfolded.
+- **A turn is its message, what the model wrote, and a line of work between each two**
+  (`TranscriptItem`). Text never folds: guessing which message was the answer kept hiding real
+  ones. The Mac says which are `final` (a turn's last one, a reply to a mid-turn message, and
+  one the user wrote right after), which only decides their buttons, and which are `muted`:
+  short, and the model went on from them. See [Muted notes](quiet-transcript.md#muted-notes).
+  Tool calls and thoughts fold into the line, which opens a sheet. While a turn runs, its last
+  line stays on `Thinking`, `Working` (once actions start), or `Answering` beside the action
+  count rather than naming individual running commands, so fast tool bursts never flash in the
+  scrollback. Never inline: a turn can have hundreds of steps, and opening them would lose the
+  reader's place. Failures, warnings and Stopped are shown unfolded.
+- **Following goes past notes.** It stops where a message longer than the page starts, and goes
+  on once a call follows that message (`TranscriptItem.goesOn`).
 - **A long conversation is laid out from its end.** All at once took about two seconds, most of
   it measuring text. The turns where reading starts show first, and older ones come in above in
   batches of a few screens (`layOutOlder`), with the page scrolled by as much in the same frame.

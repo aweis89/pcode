@@ -57,11 +57,12 @@ import Testing
                 reducer.apply(.toolSummary(
                     callID: id, parentCallID: "", name: "read_file", detail: "a.py", command: "", failed: false,
                     elapsedSeconds: 1, error: "", result: "", isBackgroundJob: false), reveal: false)
-                // Two rows even with the thought hidden: a turn's only call isn't folded.
-                note("Next.")
             }
             note("Done.")
             reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+        var foldsWork: Bool {
+            doc.items.contains { if case .toolGroup(let group) = $0.payload { group.turnWork != nil } else { false } }
         }
         doc.setThinking(.shown)
         finishTurn()
@@ -70,13 +71,13 @@ import Testing
             doc.setThinking(.autoCollapsed)
             doc.setThinking(folded)
             #expect(thoughts.isEmpty)
-            #expect(doc.items.contains { $0.id.hasPrefix("turn-work-") })
+            #expect(foldsWork)
 
             doc.setThinking(.shown)
             #expect(doc.thinkingBeforeShown == folded)
             #expect(thoughts.count == 1)
             #expect(card?.look == .open)
-            #expect(!doc.items.contains { $0.id.hasPrefix("turn-work-") })
+            #expect(!foldsWork)
         }
     }
 

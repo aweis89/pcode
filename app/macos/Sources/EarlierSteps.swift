@@ -111,7 +111,7 @@ extension ToolGrouper.Projection {
                 rows.append(TranscriptItem(
                     id: id,
                     payload: .toolGroup(Self.foldPayload(
-                        for: folded[...], isExpanded: isExpanded, section: WorkSection(title: title, openTitle: title))),
+                        for: folded[...], isExpanded: isExpanded, section: WorkSection(title: title))),
                     spacingAfter: replacesWork ? TurnWork.spacingAfter : 6))
                 rows += kept
                 if !isExpanded { for row in folded { foldByRowID[row.id] = id } }

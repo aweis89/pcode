@@ -108,8 +108,8 @@ final class TranscriptPreferences: ObservableObject {
         }
     }
 
-    /// When `true` (default), a finished turn's work folds into one "Worked for ..." row
-    /// between the prompt and the answer (`foldingFinishedTurns`).
+    /// When `true` (default), a finished turn's commands and thoughts fold into one row
+    /// between each two messages (`foldingWork`).
     @Published var foldFinishedWork: Bool {
         didSet {
             guard foldFinishedWork != oldValue else { return }
@@ -117,8 +117,8 @@ final class TranscriptPreferences: ObservableObject {
         }
     }
 
-    /// When `true` (default), a running turn's earlier sections fold into their headlines as
-    /// it moves on (`foldingWorkSections`). Only takes effect with `foldFinishedWork`.
+    /// When `true` (default), a running turn's work folds that way too once a message
+    /// follows it. Only takes effect with `foldFinishedWork`.
     @Published var foldSections: Bool {
         didSet {
             guard foldSections != oldValue else { return }
@@ -454,10 +454,10 @@ struct ToolGroupPayload: Equatable {
     /// Sub-agents handed out together: one line where they were delegated, which only ticks
     /// them off. What they are doing now is in Activity’s Sub-agents list.
     let isAgentReceipt: Bool
-    /// Set on the row a finished turn's work folds into. Expanded, the rows it stands for
+    /// Set on the row a stretch of a turn's work folds into. Expanded, the rows it stands for
     /// follow it just as they were, at their own depth.
-    let turnWork: TurnWork?
-    /// Set on the row a section of a turn folds into; it opens the way `turnWork` does.
+    private(set) var turnWork: TurnWork?
+    /// Set on the row that earlier steps fold into; it opens the way `turnWork` does.
     let section: WorkSection?
     /// The row the live heading stands on (`LiveHeading`), which draws its line.
     var isLiveHeading = false
@@ -497,6 +497,13 @@ struct ToolGroupPayload: Equatable {
         self.isAgentReceipt = isAgentReceipt
         self.turnWork = turnWork
         self.section = section
+    }
+
+    /// The same calls as the only ones in a stretch of work.
+    func standing(for work: TurnWork) -> ToolGroupPayload {
+        var group = self
+        group.turnWork = work
+        return group
     }
 
     func pinningWindowEntry(_ id: String?) -> ToolGroupPayload {
@@ -573,7 +580,8 @@ struct ToolGroupPayload: Equatable {
     /// The duration a group's own row shows; the hover peek keeps every total.
     var rowElapsedText: String? {
         // Background commands overlap each other and the turn, so their sum times nothing.
-        guard sectionTitle == nil, turnWork == nil else { return nil }
+        // A turn's own time says more than the sum of its calls.
+        guard sectionTitle == nil, turnWork?.isWhole != true, turnWork?.elapsed == nil else { return nil }
         let elapsed = totalElapsedSeconds.flatMap {
             $0 >= Self.rowElapsedFloorSeconds ? PeekToolCall.formatDuration($0) : nil
         }
@@ -665,8 +673,8 @@ struct ToolGroupPayload: Equatable {
         var parts: [SummaryPart] = []
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
         if let section {
-            // Open, the note itself follows; collapsed, the counts are at the row's end.
-            parts.append(SummaryPart(text: isExpanded ? section.openTitle : section.title, role: .head))
+            // The counts are at the row's end.
+            parts.append(SummaryPart(text: section.title, role: .head))
             guard !capped, totalCount > 0 else { return parts }
             parts.append(SummaryPart(text: toolCountText, role: .category))
             parts += categories.map { SummaryPart(text: label($0), role: .category) }
@@ -677,8 +685,8 @@ struct ToolGroupPayload: Equatable {
         }
         if let turnWork {
             // Collapsed, one short line: how long, how much, what changed, what went wrong.
-            parts.append(SummaryPart(text: turnWork.title, role: .head))
-            parts.append(SummaryPart(text: toolCountText, role: .category))
+            if let title = turnWork.title { parts.append(SummaryPart(text: title, role: .head)) }
+            parts.append(SummaryPart(text: toolCountText, role: parts.isEmpty ? .head : .category))
             for cat in categories where !capped || cat.key == "edit" || cat.key == "write" {
                 parts.append(SummaryPart(text: label(cat), role: .category))
             }
@@ -688,6 +696,7 @@ struct ToolGroupPayload: Equatable {
             if failedCount > 0 {
                 parts.append(SummaryPart(text: "\(failedCount) failed", role: .failed))
             }
+            if let total = turnWork.total { parts.append(SummaryPart(text: total, role: .category)) }
             return parts
         }
         if categories.isEmpty && noteCount > 0 {

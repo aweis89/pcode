@@ -6,9 +6,18 @@ extension EnvironmentValues {
     @Entry var quoteActionTitle = "Add to Message"
     @Entry var quoteSource: PromptQuote.Origin = .reply
     @Entry var isBlockQuote = false
+    /// A note on the way to an answer.
+    @Entry var isMuted = false
     /// In a thought, how far in its first line starts, after its label. Thoughts are set smaller
     /// than other steps.
     @Entry var thoughtIndent: CGFloat?
+}
+
+extension View {
+    /// Draw Markdown in a dimmer ink, as tall as before.
+    func muted(_ isMuted: Bool) -> some View {
+        foregroundStyle(isMuted ? Color(TranscriptText.mutedInk) : .primary).environment(\.isMuted, isMuted)
+    }
 }
 
 /// SwiftUI Text doesn't expose the selected range or its edit menu on iOS.
@@ -22,6 +31,9 @@ struct TranscriptText: UIViewRepresentable {
     var firstLineIndent: CGFloat = 0
     /// Of code.
     var colors: [CodeColors.Span] = []
+
+    /// As the Mac's secondary ink. `secondaryLabel` is too faint for whole paragraphs.
+    static let mutedInk = UIColor.label.withAlphaComponent(0.68)
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -49,9 +61,10 @@ struct TranscriptText: UIViewRepresentable {
         }
         view.textContainer.lineBreakMode = limit == 0 ? .byWordWrapping : .byTruncatingTail
         let isStep = context.environment.quoteSource == .activity
+        let isSubdued = secondary || isStep || context.environment.isBlockQuote
         let content = styled(
             for: view.traitCollection, isStep: isStep, isThought: context.environment.thoughtIndent != nil,
-            subdued: secondary || isStep || context.environment.isBlockQuote,
+            ink: isSubdued ? .secondaryLabel : context.environment.isMuted ? Self.mutedInk : .label,
             links: context.environment.sourceLinks)
         context.coordinator.apply(content, to: view, reveal: context.environment.answerReveal)
     }
@@ -66,7 +79,7 @@ struct TranscriptText: UIViewRepresentable {
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.
     private func styled(
-        for traits: UITraitCollection, isStep: Bool, isThought: Bool, subdued: Bool, links: SourceLinks
+        for traits: UITraitCollection, isStep: Bool, isThought: Bool, ink: UIColor, links: SourceLinks
     ) -> NSAttributedString {
         let style = isThought ? .footnote : isStep && style == .body ? .subheadline : style
         let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
@@ -86,7 +99,7 @@ struct TranscriptText: UIViewRepresentable {
                 font = UIFont(descriptor: descriptor, size: font.pointSize)
             }
             result[run.range].uiKit.font = font
-            result[run.range].uiKit.foregroundColor = subdued ? .secondaryLabel : .label
+            result[run.range].uiKit.foregroundColor = ink
             if intent.contains(.code) { result[run.range].uiKit.backgroundColor = .tertiarySystemFill }
             if intent.contains(.strikethrough) { result[run.range].uiKit.strikethroughStyle = .single }
         }

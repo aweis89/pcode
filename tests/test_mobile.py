@@ -1119,6 +1119,16 @@ def test_a_long_turn_loses_its_oldest_steps_and_not_what_was_said():
     assert len(transcript.rows) == 34
     said = [(row["text"], row.get("omitted")) for row in transcript.rows if row["kind"] != "tool"]
     assert said == [("ask 0", 50), ("answer 0", None), ("ask 1", 20), ("answer 1", None)]
+    # Nor does it lose the notes on the way.
+    noted = Transcript()
+    noted.call("turn_started", ["ask"], {})
+    for step in range(5):
+        noted.call(*event(Message(f"note {step}")))
+        noted.call(*event(ToolStarted("shell", "ls", f"{step}")))
+    assert noted.trim(7) is False
+    assert [row["text"] for row in noted.rows if row["kind"] == "answer"] == [
+        f"note {step}" for step in range(5)
+    ]
     # Only then what was said, from the start.
     assert transcript.trim(2) is True
     assert [row["text"] for row in transcript.rows] == ["ask 1", "answer 1"]
@@ -1195,6 +1205,53 @@ def test_a_reply_to_what_the_user_said_during_a_turn_is_not_folded_away():
     ]
     timed = [row["text"] for row in transcript.rows if row.get("seconds") is not None]
     assert timed == ["Done."]
+
+
+MUTED_NOTES = json.loads((Path(__file__).parent / "data/muted_notes.json").read_text())
+
+
+@pytest.mark.parametrize("case", MUTED_NOTES, ids=lambda case: case["name"])
+def test_short_messages_on_the_way_are_muted(case):
+    """The cases the Mac app's transcript is held to as well (`TurnWorkTests`)."""
+    records = [{"kind": "turn_started", "prompt": "ask", "run_id": "t1"}]
+    for index, step in enumerate(case["turn"]):
+        [(kind, value)] = step.items()
+        text = f"{index} ".ljust(value, "x") if isinstance(value, int) else ""
+        call = {"kind": "ToolStarted", "call_id": f"c{index}"}
+        table = f"{index} kinds:\n\n| Kind |\n|---|\n| a |"
+        records.append(
+            {
+                "say": {"kind": "Message", "markdown": text},
+                "tell": {"kind": "Message", "markdown": text, "phase": "to_user"},
+                "table": {"kind": "Message", "markdown": table},
+                "think": {"kind": "Thinking", "text": text},
+                "steer": {"kind": "steering", "prompt": text},
+                "wake": {"kind": "steering", "prompt": "[j1] exit 0", "source": WAKE_SOURCE},
+                "ask": {**call, "name": "ask_user"},
+                "call": {**call, "name": value},
+            }[kind]
+        )
+    records.append({"kind": "turn_completed", "run_id": "t1"})
+    transcript = Transcript()
+    transcript.load(records)
+    answers = [row for row in transcript.rows if row["kind"] == "answer"]
+    assert [int(row["text"].split()[0]) for row in answers if row.get("muted")] == case["muted"]
+
+
+def test_a_note_is_muted_as_soon_as_the_model_goes_on():
+    transcript = Transcript()
+    transcript.call("turn_started", ["big job"], {"run_id": "t1"})
+    transcript.call(*event(Message("Looking.")))
+    assert "muted" not in transcript.rows[-1]
+    transcript.take_changed()
+    transcript.call(*event(ToolStarted("shell", "ls", "c1")))
+    assert [(row["text"], row.get("muted")) for row in transcript.take_changed()] == [
+        ("Looking.", True),
+        ("ls", None),
+    ]
+    # Cut off there, it is the last thing that was said.
+    transcript.call("cancelled", [], {})
+    assert "muted" not in transcript.rows[1]
 
 
 def test_side_questions_merged_with_no_turn_running_show_their_answers():

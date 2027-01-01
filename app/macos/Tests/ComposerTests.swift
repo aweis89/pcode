@@ -326,6 +326,53 @@ struct ComposerTests {
         #expect(session.pendingApproval?.id == ordinary)
     }
 
+    /// Each button answers for itself, and a question the agent gave up on goes away
+    /// without touching the one shown after it.
+    @Test @MainActor func aBrowserRequestReportsThePick() throws {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+        var replies: [String] = []
+        func ask(_ id: String) {
+            session.askForBrowser(id: id, reason: "look\u{202e}") {
+                replies.append($0["choice"] as? String ?? "none given")
+            }
+        }
+        for (choice, reply) in [
+            (PendingApproval.Choice.accept, "live"), (.alternative, "own"), (.decline, "none"), (.cancel, "none given"),
+        ] {
+            ask("a")
+            let card = try #require(session.pendingApproval)
+            #expect(card.detail == "What for: look\\u{202e}")
+            session.resolveApproval(choice, id: card.id)
+            #expect(replies.last == reply)
+        }
+        ask("b")
+        let card = try #require(session.pendingApproval).id
+        ask("c")  // Never replaces the one shown.
+        #expect(replies.last == "none given" && session.pendingApproval?.id == card)
+        #expect(!session.endBrowserRequest(id: "a"))
+        #expect(session.pendingApproval?.id == card)
+        #expect(session.endBrowserRequest(id: "b"))
+        #expect(session.pendingApproval == nil && replies.count == 6)
+    }
+
+    /// Offered a tall space, the card keeps to its text rather than padding it with nothing.
+    @Test @MainActor func anApprovalCardIsNoTallerThanItsText() {
+        func height(_ message: String) -> CGFloat {
+            let approval = PendingApproval(
+                title: "Allow it?", message: message, detail: "", allowLabel: "Allow", denyLabel: "Deny") { _ in }
+            let host = NSHostingController(rootView: ApprovalCard(approval: approval) { _ in })
+            return host.sizeThatFits(in: NSSize(width: 700, height: 900)).height
+        }
+        let short = height("One line.")
+        #expect(short < 90)
+        // Long text still stops at its cap, and scrolls.
+        let long = height(Array(repeating: "line", count: 60).joined(separator: "\n"))
+        #expect(long > short + 60 && long < short + 130)
+    }
+
     /// The host sends the reason as prose and the command separately, so the card can show
     /// the command verbatim in monospace; older hosts omit `code` and still get a card.
     @Test @MainActor func confirmCarriesTheCommandSeparatelyFromTheReason() throws {

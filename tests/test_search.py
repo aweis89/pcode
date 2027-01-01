@@ -71,7 +71,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         for line in load_extensions(tmp_path).report(tmp_path)
     ]
     assert report == [
-        "browser (bundled): /browser",
+        "browser (bundled): tools, /browser",
         "conductor (bundled): tools",
         f"gui_sandbox (bundled): {'tools' if sys.platform == 'darwin' else 'no contributions'}",
         "manager (bundled): tools, hooks, /manager",

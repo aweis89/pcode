@@ -99,13 +99,13 @@ import Testing
     @Test @MainActor func aMatchInFoldedWorkIsUnfoldedMarkedAndScrolledTo() throws {
         let (scroll, doc) = Self.document()
         scroll.layoutSubtreeIfNeeded()
-        #expect(doc.indexOfItem(id: "1-note-b0") == nil)
+        #expect(doc.indexOfItem(id: "call-1b") == nil)
 
         #expect(doc.revealSearchMatch(Self.match("quokka", run: "run-1", role: .assistant)))
         #expect(try Self.isVisible("1-note-b0", doc, scroll))
         #expect(Self.markedRows(doc).contains("1-note-b0"))
         // The other turn stays folded, and its own "quokka" is another match.
-        #expect(doc.indexOfItem(id: "2-note-b0") == nil)
+        #expect(doc.indexOfItem(id: "call-2b") == nil)
         #expect(!Self.markedRows(doc).contains("p2"))
 
         #expect(doc.revealSearchMatch(Self.match("zebra", run: "run-1", role: .tool)))

@@ -7,6 +7,8 @@ import re
 import time
 from datetime import datetime
 
+from markdown_it import MarkdownIt
+
 from pcode.tool_display import FILE_TOOLS
 
 # What a tool did, before what it did it to.
@@ -56,6 +58,21 @@ def _lines_read(fields: dict) -> tuple[int, int] | None:
     return (first, last) if first > 1 else None
 
 
+# From this size up (in UTF-8 bytes) a message is worth reading whatever follows it.
+_NOTE_LIMIT = 600
+_PARSER = MarkdownIt("commonmark").enable("table")
+
+
+def is_short_prose(text: str) -> bool:
+    """Whether ``text`` is small and plain enough to be a note on the way to an answer.
+
+    The Mac app judges alike (`Narration.isNote`); `tests/data/muted_notes.json` holds both.
+    """
+    return len(text.strip().encode(errors="replace")) < _NOTE_LIMIT and not any(
+        token.type in ("fence", "code_block", "table_open") for token in _PARSER.parse(text)
+    )
+
+
 def _timestamp(value: str | None) -> float | None:
     try:
         return datetime.fromisoformat(value or "").timestamp()
@@ -68,8 +85,8 @@ class Transcript:
 
     An answer is `final` once its turn ends with it, and then has the `seconds` the turn
     took. So is a reply to what the user said meanwhile, and an answer the user wrote right
-    after, which kept its turn going. Any other is progress, which the phone folds away
-    with the tools. A tool's
+    after, which kept its turn going. Any other was said on the way: the phone shows it too,
+    dimmed once it is `muted` (short, and the model went on from it). A tool's
     `label` says what it does in words. A prompt's `omitted` counts the steps of its turn
     that were left out.
 
@@ -121,12 +138,13 @@ class Transcript:
         if phase == "to_user":
             # `message_user`: meant to be read now, and not how the turn ends. It is a call,
             # so text before it was said on the way.
-            self._answer_led_on = True
+            self._went_on()
             row = self._add("answer", text, state=state, final=True, **extra)
             if state == "done" and not can_stamp:
                 self._turn_answers.append(row)
             return row
         # With no turn running (a side question merged in), nothing would settle it.
+        self._went_on()
         final = self._was_told or not self._is_running
         self._was_told = self._answer_led_on = False
         self._answer = self._add(
@@ -135,6 +153,15 @@ class Transcript:
         if state == "done" and final and not can_stamp:
             self._turn_answers.append(self._answer)
         return self._answer
+
+    def _went_on(self, *, asking: bool = False) -> None:
+        """The model did something after its newest answer. What leads up to a question stays."""
+        row, led_on = self._answer, self._answer_led_on
+        self._answer_led_on = True
+        if row is None or row["final"] or led_on or asking:
+            return
+        if is_short_prose(row["text"]):
+            self._update(row, muted=True)
 
     def _update(self, row: dict, **fields) -> None:
         row.update(fields)
@@ -165,8 +192,8 @@ class Transcript:
     def trim(self, limit: int) -> bool:
         """Leave at most `limit` rows; True when whole messages went, not only steps.
 
-        The oldest steps go first, so a turn with hundreds of them does not push out
-        what was said. A forgotten row no longer changes, so a late job never sends a
+        The oldest tools and thoughts go first, so a turn with hundreds of them does not
+        push out what was said. A forgotten row no longer changes, so a late job never sends a
         row the app was not given, which it would take for a new one.
         """
         excess = len(self.rows) - limit
@@ -176,9 +203,7 @@ class Transcript:
         for row in self.rows:
             if row["kind"] == "prompt":
                 prompt = row
-            step = row["kind"] in ("tool", "thinking") or (
-                row["kind"] == "answer" and not row["final"] and row is not self._answer
-            )
+            step = row["kind"] in ("tool", "thinking")
             if excess > 0 and step and row is not self._streaming:
                 excess -= 1
                 # The phone counts omitted steps as actions, not thoughts.
@@ -327,6 +352,7 @@ class Transcript:
         self._is_running = self._was_told = False
         if self._answer is not None:
             extra = {"turn": self._turn_id} if self._turn_id else {}
+            self._answer.pop("muted", None)
             self._update(self._answer, final=True, seconds=seconds, **extra)
             if not self._turn_id and self._answer not in self._turn_answers:
                 self._turn_answers.append(self._answer)
@@ -406,7 +432,7 @@ class Transcript:
             self._starts[call_id] = start
             self._end_text()
             self._was_told = False
-            self._answer_led_on = True
+            self._went_on(asking=fields.get("name") == "ask_user")
             purpose = fields.get("purpose") or ""
             text = purpose or fields.get("detail") or fields.get("command") or ""
             self._tools[call_id] = self._add(

@@ -17,4 +17,4 @@ leaves: y=996 h=1416 c=1416 slack=0 paused turn=t4/t4 footer=404 | m3-b1@-32+46 
 say: y=996 h=1564 c=1564 slack=0 paused unread turn=t3/t4 footer=552 | m3-b1@-32+46 m3-b2@22+46 stream-turn-1-prompt@76+41 a@129+47 b@184+64 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 answer-b4@404+25 | c1453 h1453 c1490 h1490 pill+ c1527 h1527 c1564 h1564
 returns: y=996 h=1564 c=1564 slack=0 pinned resuming link turn=t3/t4 footer=552 | m3-b1@-32+46 m3-b2@22+46 stream-turn-1-prompt@76+41 a@129+47 b@184+64 answer-b0@256+25 answer-b1@293+25 answer-b2@330+25 answer-b3@367+25 answer-b4@404+25 | pill- glide+
 frames 100: y=1144 h=1564 c=1564 slack=0 pinned turn=t4/t4 footer=404 | a@-19+47 b@36+64 answer-b0@108+25 answer-b1@145+25 answer-b2@182+25 answer-b3@219+25 answer-b4@256+25 answer-b5@293+25 answer-b6@330+25 answer-b7@367+25 | y996.5...y1144(71 #5890fc) glide-
-end: y=1470 h=1890 c=1890 slack=0 pinned link turn=t4/t4 footer=104 | answer-b6@4+25 answer-b7@41+25 | c1580 glide+ h1580 c1890 glide- h1890 y1470
+end: y=1492 h=1912 c=1912 slack=0 pinned link turn=t4/t4 footer=104 | answer-b6@-18+25 answer-b7@19+47 | c1602 glide+ h1602 c1912 glide- h1912 y1492

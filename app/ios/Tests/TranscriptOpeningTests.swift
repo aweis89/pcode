@@ -96,6 +96,45 @@ import UIKit
         }
     }
 
+    /// A note longer than the page stops following as an answer would, until work follows it.
+    /// Then the page goes past it, and stops where the answer starts.
+    @Test func followingPassesNotesAndStopsAtTheAnswer() async throws {
+        let asked: [[String: Any]] = (1...3).flatMap { Self.turn($0) } + [["id": "ask 4", "kind": "prompt", "text": "Question"]]
+        try await open(asked, isWorking: true) { mac, window, answer in
+            let height = window.bounds.height
+            func push(_ rows: [[String: Any]], appended: [String: String] = [:]) {
+                mac.push(["type": "rows", "session": "s", "rows": rows, "appended": appended])
+            }
+            func call(_ state: String) -> [String: Any] {
+                ["id": "call", "kind": "tool", "state": state, "text": "make", "label": "Ran: make"]
+            }
+            @MainActor func top(_ number: Int) -> CGFloat? {
+                answer(number).map { $0.convert($0.bounds, to: window).minY }
+            }
+            /// Says more than a page, and returns where it starts once the view has come to rest.
+            @MainActor func say(_ number: Int) async throws -> CGFloat {
+                push([["id": "answer \(number)", "kind": "answer", "state": "running", "final": false,
+                       "text": "Answer \(number) begins."]])
+                for _ in 0..<12 {
+                    push([], appended: ["answer \(number)": "\n\n" + Self.paragraph])
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                try await Task.sleep(for: .seconds(1))
+                return try #require(top(number))
+            }
+            let note = try await say(4)
+            #expect(note > 0 && note < height / 3)
+            let said = (["Answer 4 begins."] + Array(repeating: Self.paragraph, count: 12)).joined(separator: "\n\n")
+            push([["id": "answer 4", "kind": "answer", "state": "done", "final": false, "muted": true, "text": said],
+                  call("running")])
+            try await Task.sleep(for: .seconds(1))
+            #expect(top(4).map { $0 < 0 } != false)
+            push([call("done")])
+            let start = try await say(5)
+            #expect(start > 0 && start < height / 3)
+        }
+    }
+
     private static let streamed = """
         Here is what changed in the way the text arrives, and why it looks steadier than it did \
         before. The words come in from the Mac ten times a second, a few at a time.

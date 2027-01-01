@@ -44,7 +44,7 @@ struct SettingsPreviewTests {
     @Test func ungroupedToolsShowOnePerRow() {
         let rows = Model.rows(groupTools: false, demoteNotes: false, autoExpand: [.edits])
         #expect(rows.count == Model.before.count + 1 + Model.after.count)
-        #expect(rows.contains(.note(Model.note, dimmed: false, nested: false)))
+        #expect(rows.contains(.note(Model.note, dimmed: true, nested: false)))
         let dimmed = Model.rows(groupTools: false, demoteNotes: true, autoExpand: [])
         #expect(dimmed.contains(.note(Model.note, dimmed: true, nested: false)))
     }
@@ -58,7 +58,7 @@ struct SettingsPreviewTests {
 
         let split = Model.rows(groupTools: true, demoteNotes: false, autoExpand: [])
         #expect(split.count == 3)
-        #expect(split[1] == .note(Model.note, dimmed: false, nested: false))
+        #expect(split[1] == .note(Model.note, dimmed: true, nested: false))
     }
 
     /// Auto-expanded calls get their own rows; the rest of their run stays folded.
@@ -95,9 +95,11 @@ struct SettingsPreviewTests {
             foldSections: true,
             foldSummaryFade: true,
             spinnerStyle: .astrolabe)
-        #expect(folded.finishedRows == [.collapsed(summary: Model.finishedTurnSummary)])
-        #expect(folded.runningRows.first == .collapsed(summary: Model.note))
-        #expect(folded.runningRows.count == 2)
+        #expect(folded.finishedRows == [
+            .collapsed(summary: Model.workSummary), .note(Model.note, dimmed: true, nested: false),
+            .collapsed(summary: Model.lastWorkSummary)])
+        #expect(folded.runningRows.first == .collapsed(summary: Model.workSummary))
+        #expect(folded.runningRows.count == 3)
         #expect(folded.usesSummaryCrossFade)
         #expect(folded.spinnerStyle == .astrolabe)
 
@@ -109,7 +111,7 @@ struct SettingsPreviewTests {
             foldSections: false,
             foldSummaryFade: false,
             spinnerStyle: .nebula)
-        #expect(sectionsUnfolded.finishedRows == [.collapsed(summary: Model.finishedTurnSummary)])
+        #expect(sectionsUnfolded.finishedRows == folded.finishedRows)
         #expect(sectionsUnfolded.runningRows == Model.rows(groupTools: true, demoteNotes: false, autoExpand: []))
         #expect(!sectionsUnfolded.usesSummaryCrossFade)
         #expect(sectionsUnfolded.spinnerStyle == .nebula)

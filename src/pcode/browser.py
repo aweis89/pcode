@@ -1116,6 +1116,11 @@ def _toolset_class():
     return PcodeBrowserToolset
 
 
+def declared_toolset(session=None):
+    """The browser tools; without a `session`, only for their names and schemas."""
+    return _toolset_class()(session=session, max_content_tokens=MAX_CONTENT_TOKENS)
+
+
 class BrowserState:
     """Whether the browser tools are offered, and the live session behind them."""
 
@@ -1169,9 +1174,7 @@ class BrowserState:
                 cdp_url=self.cdp_url,
                 auto_install_chromium=True,
             )
-            self.toolset = _toolset_class()(
-                session=self.session, max_content_tokens=MAX_CONTENT_TOKENS
-            )
+            self.toolset = declared_toolset(self.session)
         return self.toolset
 
     async def arm(self) -> None:
