@@ -128,9 +128,15 @@ extension Row {
         } else {
             return nil
         }
-        guard title.count <= 96, title.first != " ", title.last != " ",
-              !title.contains(where: { "*`[<\\".contains($0) }), !title.contains("__") else { return nil }
-        return String(title)
+        guard title.count <= 96, title.first != " ", title.last != " " else { return nil }
+        let caption = String(title)
+        // Only parse ambiguous titles: keep file_names, but don't print literal _emphasis_.
+        if title.contains(where: { "*_`[<\\&~".contains($0) }) {
+            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            guard let parsed = try? AttributedString(markdown: caption, options: options),
+                  parsed.characters.elementsEqual(title) else { return nil }
+        }
+        return caption
     }
 
     /// A tool call in words, also from a pcode that sends none.

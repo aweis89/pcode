@@ -203,7 +203,9 @@ struct ModelsTests {
             thought("**Three**"), row("note", "note"), thought("**Four**"),
         ], thinking: .shown)
         #expect(work.inlineThoughts.map(\.captions) == [["One", "Two"], ["Three"], ["Four"]])
+        #expect(thought("**Checking file_names**").thoughtCaption == "Checking file_names")
         for text in ["Short sentence.", "**Title** and text", "**Checking `file`**", "# [link](url)",
+                     "**Checking _important_ files**", "# Checking _important_ files",
                      "**\(String(repeating: "a", count: 97))**"] {
             #expect(thought(text).thoughtCaption == nil)
         }
