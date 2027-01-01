@@ -338,3 +338,18 @@ def test_a_phone_opens_a_file_an_answer_names(project, host_dir):
             assert base64.b64decode((await receive(socket, "done"))["data"]) == b"one\ntwo\n"
 
     asyncio.run(run())
+
+
+def test_a_file_comes_with_its_colors(project):
+    path = write(project / "a.kt", "val a = 1 // why\n")
+    files = session(project)
+    find(files, "`a.kt`")
+    answer = ask(files, "a.kt")
+    assert answer["source"]["colors"][:3] == [0, 3, 0]
+    # In pieces, with the last.
+    path.write_text("val a = 1 // why\n" + "// more\n" * (PIECE_BYTES // 8))
+    first = ask(files, "a.kt")
+    assert "colors" not in first["source"]
+    last = ask(files, "a.kt", first["source"]["stamp"], PIECE_BYTES)
+    assert last["source"]["colors"][:3] == [0, 3, 0]
+    assert "colors" not in ask(files, "a.kt", first["source"]["stamp"])["source"]

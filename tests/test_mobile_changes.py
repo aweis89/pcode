@@ -16,8 +16,9 @@ from test_session_host import host_dir as host_dir
 from test_worktree import commit, git
 from test_worktree import repo as repo
 
-from pcode import mobile, mobile_changes, session_changes, session_commits
+from pcode import mobile, mobile_changes, mobile_diff, session_changes, session_commits
 from pcode.mobile_changes import CommitChecks, Pulls, SessionChanges
+from pcode.mobile_diff import Part, shown
 from pcode.sessions import SavedSession
 
 
@@ -27,7 +28,7 @@ def files(found: dict) -> dict:
 
 def diff(changes: SessionChanges, path: str) -> list[str]:
     found = next(f["id"] for f in changes.look()["files"] if f["path"] == path)
-    patch, cut = changes.diff(found)
+    patch, cut, _ = changes.diff(found)
     assert not cut
     return patch.split("\n")
 
@@ -97,7 +98,7 @@ def test_a_shared_checkout_shows_the_edits_made_there(repo, sessions, tmp_path, 
     assert (found["added"], found["removed"], found["count"]) == (10, 1, 2)
     assert found["state"] == "uncommitted"
     assert diff(changes, "one.py") == ["@@ -1 +1 @@", "-a", "+b"]
-    assert changes.diff(found["files"][1]["id"]) == ("", True)
+    assert changes.diff(found["files"][1]["id"]) == ("", True, [])
 
     git(repo, "commit", "-qam", "edit")
     # The user's own later work says nothing of the session's.
@@ -112,15 +113,15 @@ def test_a_shared_checkout_shows_the_edits_made_there(repo, sessions, tmp_path, 
 
 def test_a_huge_diff_is_cut_short(monkeypatch):
     lines = "\n".join(f"+{number}" for number in range(3000))
-    patch, cut = mobile_changes._shorten([f"@@ -0,0 +1,3000 @@\n{lines}"], False)
-    assert cut and len(patch.split("\n")) == mobile_changes.MAX_LINES
-    patch, cut = mobile_changes._shorten([f"@@ -0,0 +1 @@\n+{'x' * 9000}"], False)
-    assert not cut and len(patch.split("\n")[1]) == mobile_changes.MAX_LINE
-    assert mobile_changes._shorten(["Binary files a/x and b/x differ"], False)[0] == "Binary file"
+    patch, cut, _ = shown("a.txt", [Part(f"@@ -0,0 +1,3000 @@\n{lines}")], False)
+    assert cut and len(patch.split("\n")) == mobile_diff.MAX_LINES
+    patch, cut, _ = shown("a.txt", [Part(f"@@ -0,0 +1 @@\n+{'x' * 9000}")], False)
+    assert not cut and len(patch.split("\n")[1]) == mobile_diff.MAX_LINE
+    assert shown("x", [Part("Binary files a/x and b/x differ")], False).patch == "Binary file"
     # The next one is read right though this one ends in the middle of a hunk.
     parts = ["@@ -1,9 +1,9 @@\n-a", "--- a/x.py\n+++ b/x.py\n@@ -5 +5 @@\n-b\n+c"]
-    shown = "@@ -1,9 +1,9 @@\n-a\n@@ -5 +5 @@\n-b\n+c"
-    assert mobile_changes._shorten(parts, True) == (shown, True)
+    expected = "@@ -1,9 +1,9 @@\n-a\n@@ -5 +5 @@\n-b\n+c"
+    assert shown("a.txt", [Part(part) for part in parts], True)[:2] == (expected, True)
 
 
 def test_pull_requests_are_the_branchs_and_those_the_session_made(repo, saved, tree, monkeypatch):
@@ -283,7 +284,7 @@ def test_commits_git_threw_away_show_nothing_else(repo, saved, tree):
     record.write_text(json.dumps(data | {"commits": ["1" * 40]}))
     changes = SessionChanges(saved.directory, saved.info)
     (file,) = changes.look()["files"]
-    assert changes.diff(file["id"]) == ("", False)
+    assert changes.diff(file["id"]) == ("", False, [])
 
 
 def test_unfinished_changes_stay_so_while_git_fails(repo, saved, tree, monkeypatch):

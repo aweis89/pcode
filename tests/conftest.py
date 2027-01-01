@@ -456,3 +456,10 @@ def banners(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(ActivityState, "flash", record)
     return shown
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _stop_code_colors():
+    yield
+    if (module := sys.modules.get("pcode.code_colors")) is not None:
+        module._painter.stop()

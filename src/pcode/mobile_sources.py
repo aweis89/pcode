@@ -16,8 +16,8 @@ A row's `sources` are each `text` in it that names one:
 The phone asks for a `source` by that `path`, without a `stamp` or with the one of a copy it
 kept, then for the next piece once it has the one before. An answer's own `source` has "stamp",
 "name" (the path to show), "modified" (seconds), "moved" when its worktree is gone and this is
-the main checkout's, "same" when the copy still does, and "changed" when the file did since the
-piece before.
+the main checkout's, "same" when the copy still does, "changed" when the file did since the piece
+before, and with the last piece "colors" (`code_colors.packed`).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
-from pcode import session_changes
+from pcode import code_colors, session_changes
 from pcode.compare_block import PAGES
 from pcode.gateway import inert_git
 from pcode.mobile_files import (
@@ -421,6 +421,8 @@ class SourceFiles:
                 if offset > 0 and stamp != now:
                     return {"error": "", "source": about | {"changed": True}}
                 data = os.pread(file, PIECE_BYTES, offset)
+                is_last = offset + len(data) == size
+                whole = os.pread(file, size, 0) if is_last and offset else data
                 # Written to as it was read, it could be half of each.
                 if stamp_of(os.fstat(file)) != now:
                     return {"error": "", "source": about | {"changed": True}}
@@ -431,5 +433,8 @@ class SourceFiles:
             return {"error": "Your Mac could not read this file."}
         if b"\0" in data:
             return {"error": "This isn't a text file."}
+        if is_last:
+            text = whole.decode("utf-8", "replace")
+            about["colors"] = code_colors.packed(text, code_colors.spans(source.real.name, text))
         encoded = base64.b64encode(data).decode()
         return {"error": "", "data": encoded, "bytes": size, "source": about}
