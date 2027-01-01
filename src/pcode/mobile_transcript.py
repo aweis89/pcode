@@ -38,7 +38,7 @@ def _timestamp(value: str | None) -> float | None:
 
 
 class Transcript:
-    """A session's conversation as rows: `prompt`, `answer`, `tool` or `note`.
+    """A session's conversation as rows: `prompt`, `answer`, `thinking`, `tool` or `note`.
 
     An answer is `final` once its turn ends with it, and then has the `seconds` the turn
     took. So is a reply to what the user said meanwhile. Any other is progress, which the
@@ -105,8 +105,8 @@ class Transcript:
         row.update(fields)
         self._changed[row["id"]] = row
 
-    def _end_text(self) -> None:
-        if self._streaming is not None:
+    def _end_text(self, *, unless: str = "") -> None:
+        if self._streaming is not None and self._streaming["kind"] != unless:
             self._update(self._streaming, state="done")
             self._streaming = None
 
@@ -135,12 +135,13 @@ class Transcript:
         for row in self.rows:
             if row["kind"] == "prompt":
                 prompt = row
-            step = row["kind"] == "tool" or (
+            step = row["kind"] in ("tool", "thinking") or (
                 row["kind"] == "answer" and not row["final"] and row is not self._answer
             )
-            if excess > 0 and step:
+            if excess > 0 and step and row is not self._streaming:
                 excess -= 1
-                if prompt is not None:
+                # The phone counts omitted steps as actions, not thoughts.
+                if prompt is not None and row["kind"] != "thinking":
                     prompt["omitted"] = prompt.get("omitted", 0) + 1
             else:
                 kept.append(row)
@@ -311,11 +312,31 @@ class Transcript:
             and not fields.get("side")
         ):
             self.set_prompt_turn_id(str(run_id))
-        if kind == "TextDelta":
+        if kind in ("TextDelta", "ThinkingDelta"):
+            text = fields.get("text", "")
+            if not text:
+                return
+            thinking = kind == "ThinkingDelta"
+            self._end_text(unless="thinking" if thinking else "answer")
             if self._streaming is None:
-                self._streaming = self._add_answer("", "running", fields.get("phase", ""))
-            self._update(self._streaming, text=self._streaming["text"] + fields.get("text", ""))
+                if thinking:
+                    self._streaming = self._add("thinking", "", state="running")
+                else:
+                    self._streaming = self._add_answer("", "running", fields.get("phase", ""))
+            self._update(self._streaming, text=self._streaming["text"] + text)
+        elif kind == "Thinking":
+            # Observer history skips deltas and keeps only the completed display text.
+            self._end_text(unless="thinking")
+            row, self._streaming = self._streaming, None
+            text = fields.get("text", "")
+            elapsed = fields.get("elapsed_seconds")
+            extra = {"seconds": elapsed} if elapsed is not None else {}
+            if row is not None:
+                self._update(row, text=text or row["text"], state="done", **extra)
+            elif text.strip():
+                self._add("thinking", text, state="done", **extra)
         elif kind == "Message":
+            self._end_text(unless="answer")
             # The whole text its deltas streamed.
             row, self._streaming = self._streaming, None
             text = fields.get("markdown", "")
