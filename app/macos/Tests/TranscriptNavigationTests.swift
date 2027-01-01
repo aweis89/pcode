@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import Pcode
 
-/// Finding your way round a long transcript: what Find looks through, and the scrollbar marks.
+/// Finding your way round a long transcript: what Find looks through, and the pill of prompts beside it.
 @MainActor struct TranscriptNavigationTests {
     private final class AlwaysKeyWindow: NSWindow {
         override var isKeyWindow: Bool { true }
@@ -96,19 +96,14 @@ import Testing
         var jumps = 0
         doc.onWillJump = { jumps += 1 }
         let marks = scroll.marks
-        marks.appear()
-        #expect(marks.shown.count == 12)
-        #expect(marks.shown.map(\.y) == marks.shown.map(\.y).sorted())
-        let ninth = marks.shown[8]
-        #expect(marks.tick(at: CGPoint(x: 5, y: ninth.y + 2)) == ninth)
-        marks.point(at: CGPoint(x: 5, y: ninth.y))
-        marks.onPick(ninth.mark)
+        #expect(marks.shown.stops.count == 12)
+        marks.onPick(marks.shown.marks[8])
         #expect(jumps == 1)
         let row = try #require(doc.indexOfItem(id: "p8"))
         #expect(scroll.contentView.bounds.intersects(CGRect(
             x: 0, y: doc.layoutEngine.entries[row].yOffset, width: 10, height: 10)))
-        // One you can scroll through needs none.
-        #expect(window(turns(1)).1.transcriptDocumentView.markTicks(height: 500).isEmpty)
+        // The pill follows to it.
+        #expect(marks.shown.current == 8)
     }
 
     // MARK: Quick Keys
@@ -274,26 +269,73 @@ import Testing
         #expect(backdrop.superview == nil)
     }
 
-    // MARK: Scrollbar Markers — Resting Visibility, Narrow Tooltip Clamping & Accessibility
+    // MARK: The pill of prompts
 
-    @Test func scrollbarMarkersHaveRestingVisibilityAndStayHiddenWhenTooFew() {
-        let (_, longScroll) = window(turns(12))
-        let marks = longScroll.marks
-        // Visible at subtle resting opacity immediately after layout, without hovering.
-        #expect(marks.shown.count == 12)
-        #expect(abs(marks.alphaValue - TranscriptMarksView.restingAlpha) < 0.01)
-
-        // Hover intensifies to full opacity.
-        marks.appear()
-        #expect(abs(marks.alphaValue - TranscriptMarksView.activeAlpha) < 0.01)
-
-        // Too few marks / short transcript stays completely hidden.
-        let (_, shortScroll) = window(turns(1))
-        #expect(shortScroll.marks.shown.isEmpty)
-        #expect(shortScroll.marks.alphaValue == 0)
+    @Test func thePillIsSmallAndCenteredAndHiddenWhenThereIsLittleToFind() {
+        let (_, scroll) = window(turns(12))
+        let marks = scroll.marks
+        #expect(!marks.isHidden && !marks.isOpen)
+        #expect(marks.frame == marks.pillFrame)
+        #expect(marks.frame.width < 24 && marks.frame.height < 80)
+        #expect(abs(marks.frame.midY - scroll.contentView.frame.midY) < 40)
+        #expect(marks.frame.maxX < scroll.bounds.maxX)
+        // One you can scroll through needs none.
+        #expect(window(turns(1)).1.marks.isHidden)
     }
 
-    @Test func scrollbarMarkTooltipClampsInsideLeftEdgeInNarrowSplit() throws {
+    @Test func theBoldDashFollowsTheReader() {
+        let (_, scroll) = window(turns(12))
+        let doc = scroll.transcriptDocumentView
+        doc.scrollToBottomAndPin()
+        scroll.marks.refreshCurrent()
+        #expect(scroll.marks.shown.current == 11)
+        #expect(doc.stepPrompt(-1) && doc.stepPrompt(-1) && doc.stepPrompt(-1))
+        scroll.marks.refreshCurrent()
+        #expect((scroll.marks.shown.current ?? 11) < 11)
+    }
+
+    @Test func aLongConversationShowsTheDashesAroundTheReader() {
+        let marks = (0..<40).map { TranscriptMark(kind: .prompt, rowID: "p\($0)", text: "\($0)") }
+            + [TranscriptMark(kind: .picture, rowID: "x", text: "Picture")]
+        var outline = TranscriptOutline(marks: marks)
+        // Pictures are in the card, not the pill.
+        #expect(outline.stops.count == 40)
+        outline.current = 0
+        #expect(outline.window(limit: 7) == 0..<7)
+        outline.current = 20
+        #expect(outline.window(limit: 7) == 17..<24)
+        outline.current = 39
+        #expect(outline.window(limit: 7) == 33..<40)
+    }
+
+    @Test func pointingAtThePillOpensTheListAndLeavingClosesIt() throws {
+        let (win, scroll) = window(turns(12))
+        let marks = scroll.marks
+        let pill = marks.pillFrame
+        marks.point(at: CGPoint(x: 5, y: 5))
+        let card = try #require(marks.cardFrame)
+        #expect(marks.pillFrame == pill)
+        #expect(card.maxX < pill.minX && scroll.bounds.contains(card))
+        // The gap between them belongs to neither's surroundings, so crossing it keeps the card.
+        let gap = scroll.convert(CGPoint(x: (card.maxX + pill.minX) / 2, y: pill.midY), to: nil)
+        #expect(marks.covers(gap))
+        // A row under the pointer is what a click picks.
+        marks.point(at: marks.convert(CGPoint(x: card.midX, y: card.minY + 6 + 45), from: scroll))
+        let hovered = try #require(marks.hoveredIndex)
+        var picked: [TranscriptMark] = []
+        marks.onPick = { picked.append($0) }
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: scroll.convert(CGPoint(x: card.midX, y: card.minY + 6 + 45), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0,
+            clickCount: 1, pressure: 1))
+        marks.mouseDown(with: click)
+        #expect(picked == [marks.shown.marks[hovered]])
+        marks.point(at: nil)
+        #expect(!marks.isOpen && marks.frame == pill)
+        #expect(!marks.covers(gap))
+    }
+
+    @Test func theListFitsInANarrowSplit() throws {
         let longPrompt = String(repeating: "very-long-prompt-title-that-overflows-narrow-split ", count: 4)
         let items: [TranscriptItem] = (0..<12).flatMap { turn in
             [
@@ -303,19 +345,15 @@ import Testing
                     referenceDefinitions: "", copyMarkdown: nil)),
             ]
         }
-        let (_, scroll) = window(items, width: 240, height: 600)
-        let marks = scroll.marks
-        #expect(marks.shown.count == 12)
-
-        let first = marks.shown[0]
-        marks.point(at: CGPoint(x: 5, y: first.y))
-        let tip = try #require(marks.tooltipFrame)
-        #expect(tip.minX >= scroll.bounds.minX + 8 - 0.5)
-        #expect(tip.maxX <= scroll.bounds.maxX)
-        #expect(tip.width < scroll.bounds.width)
+        let (_, scroll) = window(items, width: 240, height: 400)
+        scroll.marks.point(at: CGPoint(x: 5, y: 5))
+        let card = try #require(scroll.marks.cardFrame)
+        #expect(card.minX >= scroll.bounds.minX + 8 - 0.5)
+        #expect(card.maxX < scroll.marks.pillFrame.minX)
+        #expect(card.height < 400)
     }
 
-    @Test func scrollbarMarkersExposeAccessibilityChildrenAndKeyboardNavigation() throws {
+    @Test func theListWorksFromTheKeyboardAndVoiceOver() throws {
         var items = turns(10)
         items.append(TranscriptItem(id: "err0", payload: .note(text: "Build failed with exit 1", tone: .error)))
         let (win, scroll) = window(items)
@@ -325,13 +363,12 @@ import Testing
         #expect(marks.isAccessibilityElement())
         #expect(marks.accessibilityRole() == .group)
         let children = try #require(marks.accessibilityChildren() as? [TranscriptMarkAccessibilityElement])
-        #expect(children.count == marks.shown.count)
+        #expect(children.count == marks.shown.marks.count)
         #expect(children.first?.accessibilityLabel()?.hasPrefix("Prompt: ") == true)
-        let failureChild = try #require(children.first { $0.tick.mark.kind == .failure })
+        let failureChild = try #require(children.first { $0.mark.kind == .failure })
         #expect(failureChild.accessibilityLabel() == "Failure: Build failed with exit 1")
         #expect(failureChild.isAccessibilitySelectorAllowed(#selector(NSAccessibilityElement.accessibilityPerformPress)))
 
-        // Pressing an accessibility child jumps straight to that row.
         var picked: [TranscriptMark] = []
         let originalPick = marks.onPick
         marks.onPick = { mark in
@@ -339,18 +376,18 @@ import Testing
             originalPick(mark)
         }
         #expect(failureChild.accessibilityPerformPress())
-        #expect(picked.last == failureChild.tick.mark)
+        #expect(picked.last == failureChild.mark)
         let errIdx = try #require(doc.indexOfItem(id: "err0"))
         #expect(scroll.contentView.bounds.intersects(CGRect(
             x: 0, y: doc.layoutEngine.entries[errIdx].yOffset, width: 10, height: 10)))
 
-        // Keyboard focus + Down/Up/Return steps and activates marks.
         #expect(marks.focusMark(at: 0))
-        #expect(marks.focusedIndex == 0)
-        #expect(marks.tooltipFrame != nil)
+        #expect(marks.focusedIndex == 0 && marks.isOpen)
         marks.keyDown(with: try keyEvent("\u{F701}", code: 125, in: win))
         #expect(marks.focusedIndex == 1)
         marks.keyDown(with: try keyEvent("\r", code: 36, in: win))
-        #expect(picked.last == marks.shown[1].mark)
+        #expect(picked.last == marks.shown.marks[1])
+        marks.keyDown(with: try keyEvent("\u{1b}", code: 53, in: win))
+        #expect(marks.focusedIndex == nil && !marks.isOpen)
     }
 }

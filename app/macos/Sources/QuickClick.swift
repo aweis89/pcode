@@ -277,13 +277,13 @@ extension TranscriptDocumentView {
         return true
     }
 
-    private func endOriginY(_ viewport: TranscriptViewport) -> CGFloat {
+    func endOriginY(_ viewport: TranscriptViewport) -> CGFloat {
         viewport.bottomOriginY(documentHeight: max(frame.height, layoutEngine.totalHeight))
     }
 
     private static let promptMargin: CGFloat = 12
 
-    private func rowTop(_ id: String) -> CGFloat? {
+    func rowTop(_ id: String) -> CGFloat? {
         indexOfItem(id: id).flatMap { layoutEngine.entries.indices.contains($0) ? layoutEngine.entries[$0].yOffset : nil }
     }
 
