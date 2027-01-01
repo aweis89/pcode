@@ -738,6 +738,15 @@ enum FloatingPlacement {
         return Result(frame: CGRect(origin: CGPoint(x: x, y: y), size: size), edge: edge)
     }
 
+    /// How tall a card can be on `edge` without leaving `bounds` or covering its anchor.
+    static func room(on edge: Edge, anchor: CGRect, gap: CGFloat = FloatingCard.gap, bounds: CGRect) -> CGFloat {
+        switch edge {
+        case .above: max(0, bounds.maxY - anchor.maxY - gap)
+        case .below: max(0, anchor.minY - gap - bounds.minY)
+        case .trailing: bounds.height
+        }
+    }
+
     /// The unit point of a card of `size` at `frame` nearest `anchor`, which the
     /// enter animation grows from.
     static func growthAnchor(frame: CGRect, anchor: CGRect, edge: Edge) -> UnitPoint {
@@ -872,6 +881,19 @@ final class FloatingAnchorView: NSView {
     }
 }
 
+private struct FloatingCardRoomKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// The height a floating card has between its control and the edge of its window, for
+    /// content that takes as much as it needs. 0 outside a floating card.
+    var floatingCardRoom: CGFloat {
+        get { self[FloatingCardRoomKey.self] }
+        set { self[FloatingCardRoomKey.self] = newValue }
+    }
+}
+
 /// What the panel's SwiftUI root shows.
 final class FloatingCardModel: ObservableObject {
     @Published var content: AnyView?
@@ -881,6 +903,8 @@ final class FloatingCardModel: ObservableObject {
     @Published var palette: AppPalette?
     @Published var edge: FloatingPlacement.Edge = .above
     @Published var growthAnchor: UnitPoint = .bottomLeading
+    /// `EnvironmentValues.floatingCardRoom`.
+    @Published var room: CGFloat = 0
     /// Bumped on every `show()`, so a fast close-and-reopen starts with fresh `@State`.
     @Published var presentationID = 0
     var onSize: ((CGSize) -> Void)?
@@ -902,6 +926,7 @@ private struct FloatingCardRoot: View {
                     .id(model.presentationID)
                     .pcodeCardSurface(style)
                     .pcodePalette(model.palette ?? typography.palette)
+                    .environment(\.floatingCardRoom, model.room)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { model.onSize?($0) }
             }
         }
@@ -1094,6 +1119,7 @@ final class FloatingCardController: ObservableObject {
         }
         model.presentationID += 1
         model.shown = false
+        model.room = room(from: placementRect(anchor, in: parent), in: parent)
         refreshStyle()
         panel.ignoresMouseEvents = false
         // A fresh root, so the hosting view takes the new content now and can be measured.
@@ -1225,6 +1251,14 @@ final class FloatingCardController: ObservableObject {
         return rect
     }
 
+    private func room(from anchorRect: CGRect, in window: NSWindow) -> CGFloat {
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+        return FloatingPlacement.room(
+            on: placedEdge ?? options.edge, anchor: anchorRect,
+            bounds: window.frame.intersection(screen)
+                .insetBy(dx: FloatingCard.screenMargin, dy: FloatingCard.screenMargin))
+    }
+
     private func reposition(deferModelUpdates: Bool = false) {
         guard let panel, let anchor, let window = anchor.window,
               cardSize.width > 0, cardSize.height > 0 else { return }
@@ -1239,15 +1273,17 @@ final class FloatingCardController: ObservableObject {
                 .init(width: $0, minX: window.frame.minX + FloatingCard.screenMargin)
             })
         placedEdge = placed.edge
+        let newRoom = room(from: anchorRect, in: window)
         let newGrowthAnchor = FloatingPlacement.growthAnchor(
             frame: placed.frame, anchor: anchorRect, edge: placed.edge)
         let applyModel = { [weak self] in
             guard let self else { return }
             if self.model.edge != placed.edge { self.model.edge = placed.edge }
             if self.model.growthAnchor != newGrowthAnchor { self.model.growthAnchor = newGrowthAnchor }
+            if self.model.room != newRoom { self.model.room = newRoom }
         }
         if deferModelUpdates {
-            if model.edge != placed.edge || model.growthAnchor != newGrowthAnchor {
+            if model.edge != placed.edge || model.growthAnchor != newGrowthAnchor || model.room != newRoom {
                 DispatchQueue.main.async(execute: applyModel)
             }
         } else {

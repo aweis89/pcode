@@ -156,6 +156,19 @@ struct ChangedFilePeekTests {
         #expect(width(5000) == WorkDetailsLayout.maxWidth)
     }
 
+    @Test func theCardGrowsWithItsFilesToTheWindowsEdge() {
+        #expect(WorkDetailsLayout.height(content: 300, room: 800) == 300)
+        #expect(WorkDetailsLayout.height(content: 700, room: 800) == 700)
+        #expect(WorkDetailsLayout.height(content: 2000, room: 800) == 800)
+        // A short window doesn't make it shorter than it has always been.
+        #expect(WorkDetailsLayout.height(content: 2000, room: 200) == WorkDetailsLayout.leastMaxHeight)
+
+        let window = CGRect(x: 0, y: 100, width: 1000, height: 800)
+        let status = CGRect(x: 300, y: 870, width: 200, height: 20)
+        #expect(FloatingPlacement.room(on: .below, anchor: status, gap: 5, bounds: window) == 765)
+        #expect(FloatingPlacement.room(on: .above, anchor: status, gap: 5, bounds: window) == 5)
+    }
+
     @Test func showsBesideTheListWithoutTakingTheKeyboardAndGoesWithIt() throws {
         let screen = try #require(NSScreen.main).visibleFrame
         let app = NSWindow(

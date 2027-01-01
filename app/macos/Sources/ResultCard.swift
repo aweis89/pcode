@@ -549,6 +549,10 @@ struct ResultCard: View {
                 .help(changedFilesExpanded ? "Hide changed files" : "Show changed files")
 
                 Spacer(minLength: 8)
+                if actions.fileDiff != nil, let first = changes.files.first {
+                    actionButton("Slides", systemImage: Self.slidesSymbol) { showSlides(changes.files, at: first) }
+                        .help("Go through the diffs one file at a time")
+                }
                 if let openChanges = actions.openChanges {
                     actionButton("Files", systemImage: "sidebar.right") { openChanges(nil) }
                         .help("Show this session's changes in Inspector Files")
@@ -568,28 +572,35 @@ struct ResultCard: View {
             if changedFilesExpanded, !changes.files.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(changes.files) { file in
-                        let showsButtons = actions.openChanges != nil && filePeek.activeID == file.id
+                        let canOpen = actions.openChanges != nil || actions.fileDiff != nil
+                        let showsButtons = canOpen && filePeek.activeID == file.id
                         ZStack(alignment: .trailing) {
                             Button {
+                                guard let openChanges = actions.openChanges else {
+                                    return showSlides(changes.files, at: file)
+                                }
                                 filePeek.close()
-                                actions.openChanges?(file.path)
+                                openChanges(file.path)
                             } label: {
                                 ResultFileRow(file: file, showsCounts: !showsButtons)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(actions.openChanges == nil)
+                            .disabled(!canOpen)
                             .accessibilityActions {
+                                if actions.fileDiff != nil {
+                                    Button("Show in slides") { showSlides(changes.files, at: file) }
+                                }
                                 if actions.openChanges != nil, file.kind != .deleted, let openFile = actions.openFileLink {
                                     Button("Open file in Inspector") { openFile(file.absolutePath ?? file.path, nil, nil) }
                                 }
                             }
-                            if showsButtons { fileButtons(file).padding(.trailing, 2) }
+                            if showsButtons { fileButtons(file, in: changes.files).padding(.trailing, 2) }
                         }
                         .background(
                             RoundedRectangle(cornerRadius: FloatingCard.rowRadius, style: .continuous)
                                 .fill(Color.primary.opacity(filePeek.markedID == file.id ? 0.08 : 0)))
-                        // Outside the button, which is disabled without an Inspector to open.
+                        // Outside the button, which is disabled with nowhere to open the file.
                         .contentShape(Rectangle())
                         .onHover { inside in
                             guard let fileDiff = actions.fileDiff else { return }
@@ -598,12 +609,13 @@ struct ResultCard: View {
                     }
                 }
                 .padding(.horizontal, -ResultFileRow.horizontalPadding)
-                .background { ChangedFilePeekAnchor(peek: filePeek) }
                 .onDisappear { filePeek.close() }
                 .onChange(of: changes.files) { _, files in filePeek.filesChanged(files) }
                 .task(id: actions.fileDiffSource) { await actions.loadFileDiffs?() }
             }
         }
+        // Folded too, for the slides to find the window.
+        .background { ChangedFilePeekAnchor(peek: filePeek) }
         // Folded too, so the button that folds them stays where it was clicked.
         .onChange(of: changes.files, initial: true) { _, files in
             let widest = files.map(ResultFileRow.width(of:)).max() ?? 0
@@ -612,11 +624,37 @@ struct ResultCard: View {
         .preference(key: ChangedFilesWidthKey.self, value: filesWidth)
     }
 
-    /// Where a file can be seen in the side panel, as on the transcript's edit rows.
-    private func fileButtons(_ file: SessionResults.ChangedFile) -> some View {
+    private static let slidesSymbol = "rectangle.stack"
+
+    /// The files' diffs one at a time over the window, in place of this card.
+    private func showSlides(_ files: [SessionResults.ChangedFile], at file: SessionResults.ChangedFile) {
+        guard let diff = actions.fileDiff, let index = files.firstIndex(where: { $0.id == file.id }),
+              let window = filePeek.anchor?.window,
+              let root = (window.parent ?? window).contentView?.superview else { return }
+        filePeek.close()
+        let viewer = ChangedFilesViewer(
+            files: files, index: index, theme: theme,
+            source: .init(
+                diff: diff, load: actions.loadFileDiffs,
+                openInInspector: actions.openChanges.map { open in { open($0.path) } }))
+        WorkspacePreview.show(viewer, in: root)
+        FloatingCardController.dismissActive(in: root.window)
+    }
+
+    /// Where a file can be seen large or in the side panel, as on the transcript's edit rows.
+    private func fileButtons(
+        _ file: SessionResults.ChangedFile, in files: [SessionResults.ChangedFile]
+    ) -> some View {
         HStack(spacing: 2) {
-            fileButton("Open diff in Inspector", systemImage: "sidebar.right", file: file) {
-                actions.openChanges?(file.path)
+            if actions.fileDiff != nil {
+                fileButton("Show in slides", systemImage: Self.slidesSymbol, file: file) {
+                    showSlides(files, at: file)
+                }
+            }
+            if let openChanges = actions.openChanges {
+                fileButton("Open diff in Inspector", systemImage: "sidebar.right", file: file) {
+                    openChanges(file.path)
+                }
             }
             if file.kind != .deleted, let openFile = actions.openFileLink {
                 fileButton("Open file in Inspector", systemImage: "doc.text", file: file) {

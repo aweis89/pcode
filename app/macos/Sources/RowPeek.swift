@@ -227,11 +227,13 @@ final class RowPeekView: NSView {
     }
 
     /// Lay out an edit's diff as the Inspector shows it (line numbers, syntax colors, changed
-    /// words marked), in a card as wide as its longest line where there is room; returns the
-    /// card's size.
+    /// words marked), in a card as wide as its longest line where there is room, or always
+    /// `maxWidth` wide with `fillsWidth`; returns the card's size.
     func configure(
         diff: FileDiff,
         keepsScroll: Bool = false,
+        fillsWidth: Bool = false,
+        fontScale: CGFloat = RowPeekView.diffFontScale,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
         typography: TypographySnapshot,
@@ -242,15 +244,18 @@ final class RowPeekView: NSView {
             isDark: theme.isDark,
             surfaceBackground: theme.background,
             foreground: theme.foreground,
-            codeFont: typography.codeNSFont(scale: Self.diffFontScale),
+            codeFont: typography.codeNSFont(scale: fontScale),
             maxLineNumber: DiffTheme.maxLineNumber(in: [diff]))
         // Measured, not estimated from the character count, which is far off for tabs and
         // anything beyond ASCII. The 2 is the card's border, the 1 rounding.
-        let codeWidth = diff.hunks.lazy.flatMap(\.lines).map { line in
-            NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
-        }.max() ?? 0
-        let needed = ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
-        let width = max(1, min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, needed)))
+        func neededWidth() -> CGFloat {
+            let codeWidth = diff.hunks.lazy.flatMap(\.lines).map { line in
+                NSAttributedString(string: line.text, attributes: [.font: diffTheme.codeFont]).size().width
+            }.max() ?? 0
+            return ceil(diffTheme.unifiedGutterWidth + codeWidth + DiffLayoutSnapshot.wrapRightPadding) + 2 + 1
+        }
+        let width = max(1, fillsWidth
+            ? maxWidth : min(maxWidth, Self.maxDiffWidth, max(Self.minWidth, neededWidth())))
         let content = DiffLayoutSnapshot.build(
             diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
             focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,

@@ -92,6 +92,12 @@ final class MediaViewer: NSView {
     /// Where the clip was when the trim began, which rewinds it; nil when not trimming.
     private var trimmingFrom: CMTime?
     private var keyMonitor: Any?
+    /// How far two fingers have moved what is showing from its place.
+    private(set) var swipeOffset: CGFloat = 0
+    private lazy var swiper = SlideSwiper(
+        view: self, canStep: { [weak self] in self?.canSwipe($0) ?? false },
+        onDrag: { [weak self] in self?.swipe(to: $0) },
+        onFinish: { [weak self] in self?.finishSwipe(by: $0) })
 
     private var file: URL { files[index] }
     var player: MediaPlayer? { (stage as? AVPlayerView)?.player as? MediaPlayer }
@@ -554,6 +560,45 @@ final class MediaViewer: NSView {
         load(animated: true)
     }
 
+    /// Whether two fingers going sideways at `event` step, rather than move what is under them.
+    private func canSwipe(_ event: NSEvent) -> Bool {
+        guard clips == nil, area == nil, trimmer == nil, !event.modifierFlags.contains(.command) else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        if let filmstrip, !filmstrip.isHidden, filmstrip.frame.contains(point) { return false }
+        if let comparison {
+            return !comparison.spec.isPair && comparison.arrangement == .slideshow
+                && !comparison.zooms.contains(where: \.canPanSideways)
+        }
+        guard files.count > 1 else { return false }
+        return switch stage {
+        case let zoom as ZoomView: !zoom.canPanSideways
+        case let document as PDFView: document.scaleFactor <= document.scaleFactorForSizeToFit * 1.01
+        // As with the arrow keys, a page has them to itself once clicked.
+        case let page as WebPageView: !page.isFocused
+        default: true
+        }
+    }
+
+    private func swipe(to distance: CGFloat) {
+        stopAutoPlay()
+        // A comparison's pictures change in place, so what differs shows.
+        guard comparison == nil else { return }
+        swipeOffset = distance
+        needsLayout = true
+    }
+
+    private func finishSwipe(by slides: Int) {
+        let from = swipeOffset
+        swipeOffset = 0
+        needsLayout = true
+        if slides != 0 { navigate(slides) }
+        guard comparison == nil else { return }
+        layoutSubtreeIfNeeded()
+        for view in [stage, bar] {
+            view.map { SlideMotion.settle($0, from: slides == 0 ? from : CGFloat(slides) * SlideMotion.entrance) }
+        }
+    }
+
     private func revealCurrent() {
         guard let onReveal, rowIDs.indices.contains(index), let rowID = rowIDs[index] else { return }
         onDismiss()
@@ -640,7 +685,7 @@ final class MediaViewer: NSView {
         placeCaptions(over: &area)
         previous.frame = CGRect(x: 12, y: area.midY - 14, width: 24, height: 28)
         next.frame = CGRect(x: bounds.width - 36, y: area.midY - 14, width: 24, height: 28)
-        let stageFrame = stageFrame(in: area)
+        let stageFrame = stageFrame(in: area).offsetBy(dx: swipeOffset, dy: 0)
         stage?.frame = stageFrame
         // Zoomed as much as its frame grew, a page keeps every line as it was.
         if let page = stage as? WebPageView, page.pageZoom != shownScale { page.pageZoom = shownScale }
@@ -810,6 +855,7 @@ final class MediaViewer: NSView {
             stopAutoPlay()
             deliverMarked()
         }
+        swiper.windowChanged()
         keyMonitor.map(NSEvent.removeMonitor)
         keyMonitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === window, handles(event) else { return event }
