@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import datetime
@@ -14,6 +15,7 @@ _VERBS = {
 }  # fmt: skip
 # What `pcode.prompt_images.Attached.report` notes.
 _ATTACHED = re.compile(r"Attached \d+ images?: ")
+_FILE_TOOLS = {"read_file", "write_file", "edit_file"}
 _PLAN = {"write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses"}
 
 
@@ -28,6 +30,25 @@ def tool_label(name: str, detail: str, purpose: str = "") -> str:
         return f"{_VERBS[name]} {detail}"
     words = name.replace("_", " ").strip().capitalize() or "Used a tool"
     return f"{words}: {detail}" if detail else words
+
+
+def _target(fields: dict) -> tuple[str, int | None, int | None] | None:
+    """The file a call is about, and the first and last line it asked for."""
+    if fields.get("name") not in _FILE_TOOLS:
+        return None
+    try:
+        arguments = json.loads(fields.get("arguments") or "{}")
+    except ValueError:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        arguments = {}
+    path = arguments.get("path") or fields.get("detail")
+    if not isinstance(path, str) or not path:
+        return None
+    start, count = arguments.get("offset"), arguments.get("limit")
+    if fields["name"] != "read_file" or type(start) is not int or start < 1:
+        return path, None, None
+    return path, start, start + count - 1 if type(count) is int and count > 0 else None
 
 
 def _timestamp(value: str | None) -> float | None:
@@ -53,6 +74,9 @@ class Transcript:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        # By row: the file a step is about, and when the row was last touched.
+        self.targets: dict[str, tuple[str, int | None, int | None]] = {}
+        self.times: dict[str, float] = {}
         self._changed: dict[str, dict] = {}
         self._tools: dict[str, dict] = {}
         # When and in which run each call began: a later turn can use its id again.
@@ -82,7 +106,7 @@ class Transcript:
         row = {"id": f"r{self._next}", "kind": kind, "text": text, **fields}
         self._next += 1
         self.rows.append(row)
-        self._changed[row["id"]] = row
+        self._touch(row)
         return row
 
     def _add_answer(self, text: str, state: str, phase: str = "") -> dict:
@@ -108,7 +132,12 @@ class Transcript:
 
     def _update(self, row: dict, **fields) -> None:
         row.update(fields)
+        self._touch(row)
+
+    def _touch(self, row: dict) -> None:
         self._changed[row["id"]] = row
+        if self._now is not None:
+            self.times[row["id"]] = self._now
 
     def _end_text(self, *, unless: str = "") -> None:
         if self._streaming is not None and self._streaming["kind"] != unless:
@@ -118,6 +147,7 @@ class Transcript:
     def load(self, records: list[dict]) -> None:
         """Start over from journal `records`. Row ids keep counting, so none is reused."""
         self.rows, self._changed, self._tools, self._starts = [], {}, {}, {}
+        self.targets, self.times = {}, {}
         self._streaming = self._turn = self._turn_prompt = self._answer = None
         self._turn_id = ""
         self._seen_turn_ids = set()
@@ -380,6 +410,8 @@ class Transcript:
                 label=tool_label(fields.get("name", ""), text, purpose),
                 state="running",
             )
+            if (target := _target(fields)) is not None:
+                self.targets[self._tools[call_id]["id"]] = target
         elif kind in ("ToolSummary", "JobFinished"):
             if (row := self._tools.get(fields.get("call_id", ""))) is not None:
                 self._update(row, state="failed" if fields.get("failed") else "done")

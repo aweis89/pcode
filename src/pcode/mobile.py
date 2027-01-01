@@ -90,6 +90,8 @@ From the app:
     {"type": "diff", "session": id, "tag": str, "file": id}       # one of its `changes`
     {"type": "file", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
                                                         # a piece of one of its `media`
+    {"type": "source", "session": id, "tag": str, "path": str, "offset": int, "stamp": str}
+                                                        # or of one of its `sources`
     {"type": "usage", "tag": str, "refresh": bool, "profile": str}
                                                         # as last read, or read again first;
                                                         # "profile" is optional (default profile)
@@ -114,6 +116,16 @@ or a `prompt` with pasted pictures has `media`, one entry for each:
 The app asks for the next piece once it has the one before. `stamp` changes with the
 file, and asking with an old one gets an `error` and the file's `media` entry as it is
 now. A pcode without `media` never answers `file`, so only ask for what a row lists.
+
+A row whose words name files of the project has `sources`, each `text` in it that does:
+
+    {"text": str, "path": str, "line": int, "end": int, "at": seconds}   # "line" and "end"
+                                                        # when it says; `at` is when
+
+The phone asks for a `source` by that `path` once it is tapped, without a `stamp` or with
+the one of a copy it has. The answer's `source` has "stamp", "name" (the path to show),
+"modified" (seconds), "moved" when its worktree is gone and this is the main checkout's,
+"same" when the copy still does, and "changed" when it did since the piece before.
 
 A session is named by its own ID or its host's. One that is not running is shown from
 its journal, and a message (or another model) starts it again.
@@ -165,6 +177,7 @@ from pcode.mobile_options import (
 )
 from pcode.mobile_phones import Phones
 from pcode.mobile_sessions import Found, SessionIndex, follow_question
+from pcode.mobile_sources import SourceFiles, named_in
 from pcode.mobile_spaces import SpaceIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
@@ -586,6 +599,8 @@ class _Connection:
         self._uploads = Uploads()
         # Files shown by the open session, which are all the phone may ask for.
         self._files = AnswerFiles("")
+        # And those its words name, which the phone asks for when they are tapped.
+        self._sources = SourceFiles("", index.find)
         self._looking = asyncio.Semaphore(4)
         self._looks: set[asyncio.Task] = set()
         # Whether the app adds to a row by itself, and the rows still being written as it has them.
@@ -650,6 +665,8 @@ class _Connection:
                     self._spawn(self._send_diff(message))
                 elif message.get("type") == "file":
                     self._spawn(self._send_file(message, self._files.answer))
+                elif message.get("type") == "source":
+                    self._spawn(self._send_file(message, self._sources.answer))
                 elif message.get("type") == "poster":
                     self._spawn(self._send_file(message, self._files.poster))
                 elif message.get("type") == "options":
@@ -928,6 +945,7 @@ class _Connection:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._following = self._following_changes = self._following_question = self._changes = None
         self._files = AnswerFiles("")
+        self._sources = SourceFiles("", self._index.find)
         # Slow files of the session left must not hold up those of the next.
         for look in self._looks:
             look.cancel()
@@ -1217,12 +1235,14 @@ class _Connection:
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
         self._files = AnswerFiles(identity)
+        self._sources = SourceFiles(identity, self._index.find)
         # Also from answers too old to be sent.
         shown = self._files.take(transcript.rows)
         truncated = transcript.trim(ROW_LIMIT)
         transcript.take_changed()
         left = {row["id"] for row in transcript.rows}
         shown = [(row, names) for row, names in shown if row["id"] in left]
+        await self._name_sources(transcript, transcript.rows)
         await self._look(identity, transcript, shown, transcript.rows)
         rows = transcript.rows
         self._written = {}  # Another conversation can have rows of the same names.
@@ -1236,10 +1256,32 @@ class _Connection:
     async def _send_changed(self, identity: str, transcript: Transcript) -> None:
         if rows := transcript.take_changed():
             files = self._files
-            await self._look(identity, transcript, files.take(rows), rows)
+            shown = files.take(rows)
+            await self._name_sources(transcript, rows)
+            await self._look(identity, transcript, shown, rows)
             # Else the conversation was replaced meanwhile, and these are of the old one.
             if files is self._files:
                 await self._send_rows(identity, rows)
+
+    async def _name_sources(self, transcript: Transcript, rows: list[dict]) -> None:
+        """Say in each of `rows` which files its words name. Without, they are only words."""
+        named = [
+            (row["id"], found, transcript.times.get(row["id"]))
+            for row in rows
+            if "sources" not in row and (found := named_in(row, transcript.targets.get(row["id"])))
+        ]
+        if not named:
+            return
+        try:
+            finding = asyncio.to_thread(self._sources.find, named)
+            sources = await asyncio.wait_for(finding, READ_SECONDS)
+        except Exception:
+            # An odd name or a slow disk must not cost the phone the conversation.
+            logger.exception("Could not look for the files a conversation names")
+            return
+        for row in rows:
+            if row["id"] in sources:
+                row["sources"] = sources[row["id"]]
 
     async def _send_rows(self, identity: str, rows: list[dict]) -> None:
         appended = self._take_appended(rows) if self._appends else {}

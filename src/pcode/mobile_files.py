@@ -125,7 +125,7 @@ class FileRefused(Exception):
         self.is_final = is_final
 
 
-def _location(name: str) -> Path:
+def location(name: str) -> Path:
     """Where the file is that an answer calls `name`."""
     name = name.removeprefix("file://")
     if name.startswith("~/"):
@@ -141,7 +141,7 @@ _asking = threading.Lock()
 _REFUSED_SECONDS = 5.0
 
 
-def _check_privacy(real: Path) -> None:
+def check_privacy(real: Path) -> None:
     """Refuse a file in a folder macOS keeps this service from, where reading would hang."""
     folder = mac_privacy.guarded(real)
     if folder is None:
@@ -162,7 +162,7 @@ def _check_privacy(real: Path) -> None:
 def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
     """The file an answer calls `name`: open, its real path, and what the system says of it."""
     try:
-        path = _location(name)
+        path = location(name)
         if not path.is_absolute():
             raise FileRefused("pcode can't tell where this file is.", is_final=True)
         real = path.resolve(strict=True)
@@ -177,7 +177,20 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
     # The real one: a link called a.png can lead to anything.
     if real.suffix.lower() not in KINDS:
         raise FileRefused("This kind of file can't be shown here.", is_final=True)
-    _check_privacy(real)
+    with opened_file(real) as (file, info):
+        if info.st_size == 0:
+            raise FileRefused("This file is empty.")
+        if info.st_size > MAX_FILE_BYTES:
+            limit = MAX_FILE_BYTES // 1_000_000
+            raise FileRefused(f"This file is over {limit} MB. Open it on your Mac.", is_final=True)
+        yield file, real, info
+
+
+@contextlib.contextmanager
+def opened_file(real: Path) -> Iterator[tuple[int, os.stat_result]]:
+    """The regular file at `real`, whose links are followed already, unless opening it would
+    hang or download it."""
+    check_privacy(real)
     try:
         # Before opening it, which alone would make iCloud fetch it.
         if getattr(os.lstat(real), "st_flags", 0) & _DATALESS:
@@ -190,17 +203,12 @@ def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
         info = os.fstat(file)
         if not stat.S_ISREG(info.st_mode):
             raise FileRefused("This kind of file can't be shown here.", is_final=True)
-        if info.st_size == 0:
-            raise FileRefused("This file is empty.")
-        if info.st_size > MAX_FILE_BYTES:
-            limit = MAX_FILE_BYTES // 1_000_000
-            raise FileRefused(f"This file is over {limit} MB. Open it on your Mac.", is_final=True)
-        yield file, real, info
+        yield file, info
     finally:
         os.close(file)
 
 
-def _stamp(info: os.stat_result) -> str:
+def stamp_of(info: os.stat_result) -> str:
     """Changes when the file does."""
     return f"{info.st_mtime_ns}-{info.st_size}"
 
@@ -209,7 +217,7 @@ def describe(name: str) -> dict:
     """What the phone needs to know of a file before it has it: one entry of `media`."""
     try:
         with _opened(name) as (file, real, info):
-            entry = {"path": name, "bytes": info.st_size, "stamp": _stamp(info)}
+            entry = {"path": name, "bytes": info.st_size, "stamp": stamp_of(info)}
             head = os.pread(file, _HEAD_BYTES, 0)
             if real.suffix.lower() in PAGES:
                 if title := page_title(head):
@@ -287,12 +295,12 @@ class AnswerFiles:
         try:
             with _opened(name) as (file, _, info):
                 size = info.st_size
-                if _stamp(info) == stamp:
+                if stamp_of(info) == stamp:
                     if type(offset) is not int or not 0 <= offset < size:
                         return {"error": "This part of the file doesn't exist."}
                     data = os.pread(file, PIECE_BYTES, offset)
                     # Written to as it was read, it could be half of each.
-                    if _stamp(os.fstat(file)) == stamp:
+                    if stamp_of(os.fstat(file)) == stamp:
                         return {"error": "", "data": base64.b64encode(data).decode(), "bytes": size}
         except FileRefused as refused:
             return {"error": str(refused)}
@@ -310,7 +318,7 @@ class AnswerFiles:
             with _opened(name) as (_, real, info):
                 if real.suffix.lower() not in CLIPS:
                     return {"error": "Only a video has a preview."}
-                if _stamp(info) != str(message.get("stamp", "")):
+                if stamp_of(info) != str(message.get("stamp", "")):
                     return {"error": "This file has changed on your Mac."}
                 data = _poster(real)
         except FileRefused as refused:
