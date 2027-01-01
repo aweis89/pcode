@@ -447,3 +447,47 @@ def test_auto_model_cache_path_validation_and_refresh_guard(tmp_path, monkeypatc
     # Refreshing another profile in-process is refused so credentials can't poison its cache.
     with pytest.raises(ValueError, match="another profile"):
         auto_model.plan_usage(refresh=True, profile_id=WORK_ID)
+
+
+def test_plan_usage_forwards_manage_url_and_hint_and_clears_stale_hint(tmp_path, monkeypatch):
+    _setup_profiles(tmp_path, monkeypatch)
+    path = auto_model.cache_path_for(DEFAULT_PROFILE_ID)
+
+    # Fallback without windows still surfaces ChatGPT with its settings link and hint.
+    auto_model.record_usage(
+        "openai-codex",
+        {
+            "windows": [],
+            "manage_url": "https://chatgpt.com/#settings/Usage",
+            "manage_hint": "Or run codex login for live meters",
+        },
+        path=path,
+    )
+    plans = auto_model.plan_usage(refresh=False, profile_id=DEFAULT_PROFILE_ID)
+    assert len(plans) == 1
+    assert plans[0]["provider"] == "openai-codex"
+    assert plans[0]["name"] == "ChatGPT"
+    assert plans[0]["windows"] == []
+    assert plans[0]["manage_url"] == "https://chatgpt.com/#settings/Usage"
+    assert plans[0]["manage_hint"] == "Or run codex login for live meters"
+
+    # Once live meters arrive, the stale hint is cleared.
+    auto_model.record_usage(
+        "openai-codex",
+        {
+            "windows": [{"key": "weekly", "label": "wk", "used_percent": 33, "reset_at": 9000.0}],
+            "manage_url": "https://chatgpt.com/#settings/Usage",
+        },
+        path=path,
+    )
+    plans = auto_model.plan_usage(refresh=False, profile_id=DEFAULT_PROFILE_ID)
+    assert plans[0]["windows"][0]["used_percent"] == 33
+    assert "manage_hint" not in plans[0]
+
+    # Signing out hides the plan even if manage_url was previously cached.
+    auto_model._write_usage(
+        "openai-codex",
+        {"error": "No ChatGPT login; run /login openai-codex."},
+        path,
+    )
+    assert auto_model.plan_usage(refresh=False, profile_id=DEFAULT_PROFILE_ID) == []

@@ -171,6 +171,8 @@ def record_usage(provider: str, summary: dict, path: Path | None = None) -> None
         "error": "",
         "windows": summary.get("windows") or [],
         "groups": summary.get("groups") or [],
+        "manage_url": str(summary.get("manage_url") or ""),
+        "manage_hint": str(summary.get("manage_hint") or ""),
     }
     _write_usage(provider, entry, path or _cache_path())
 
@@ -458,18 +460,23 @@ def plan_usage(
         entry = usage.get(provider, {})
         windows, groups = entry.get("windows") or [], entry.get("groups") or []
         error = str(entry.get("error") or "")
-        if _is_signed_out(error) or not (windows or groups or error):
+        manage_url = str(entry.get("manage_url") or "")
+        manage_hint = str(entry.get("manage_hint") or "")
+        if _is_signed_out(error) or not (windows or groups or error or manage_url):
             continue
-        plans.append(
-            {
-                "provider": provider,
-                "name": _NAMES[provider],
-                "at": _number(entry.get("at")),
-                "error": error,
-                "windows": windows,
-                "groups": groups,
-            }
-        )
+        plan: dict = {
+            "provider": provider,
+            "name": _NAMES[provider],
+            "at": _number(entry.get("at")),
+            "error": error,
+            "windows": windows,
+            "groups": groups,
+        }
+        if manage_url:
+            plan["manage_url"] = manage_url
+        if manage_hint:
+            plan["manage_hint"] = manage_hint
+        plans.append(plan)
     return plans
 
 
