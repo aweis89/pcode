@@ -203,7 +203,10 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   over as numbers, and the phone picks the colors. Pygments has a process of its own, since a
   pattern that takes forever would hold up every phone, and is stopped after a few seconds.
 - **Prism colors code blocks on the phone** (`CodeColors.swift`, `app/shared/Code`), as the Mac app
-  does, because an answer's text is still coming in.
+  does, because an answer's text is still coming in. Both get `app/resources/prism-bundle.js`, which
+  `app/scripts/bundle_prism.py` writes: 56 common languages load with it, and 231 more each on its
+  first use, in about a millisecond. All at once took ten times as long to load. Ten of Prism's are
+  left out, as they change a common language for good.
 - **A `UITextView` shows source files** (`SourceReader.swift`). It only draws as wide as itself, so it
   is as wide as the longest line and moves sideways inside a scroll view, with the line numbers
   beside that. Its own Find can't do that, so `SearchedSource` finds, marks and goes to matches. It uses

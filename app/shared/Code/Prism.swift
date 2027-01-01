@@ -78,6 +78,22 @@ struct SyntaxToken: Equatable, Hashable, Sendable {
 }
 
 enum PrismLanguage {
+    /// What a file with a name of its own is in, and nil for those that go by their ending.
+    static func ofFile(named name: String) -> String? {
+        switch name.lowercased() {
+        case "makefile", "gnumakefile", "justfile": "makefile"
+        case "dockerfile", "containerfile": "docker"
+        case "cmakelists.txt": "cmake"
+        case "gemfile", "rakefile", "podfile", "fastfile": "ruby"
+        case "jenkinsfile": "groovy"
+        case "go.mod": "go-module"
+        case ".bashrc", ".zshrc", ".zprofile", ".bash_profile", ".profile", ".envrc": "bash"
+        case ".gitignore", ".dockerignore": "ignore"
+        case ".editorconfig": "editorconfig"
+        default: nil
+        }
+    }
+
     /// Normalize common Markdown fence language tags into Prism grammar names.
     static func named(_ raw: String?) -> String {
         guard let raw else { return "plain" }
@@ -112,6 +128,30 @@ enum PrismLanguage {
         case "kt", "kts": return "kotlin"
         case "dockerfile": return "docker"
         case "patch": return "diff"
+        case "tf", "tfvars", "terraform", "opentofu": return "hcl"
+        case "cfg", "conf", "cnf", "env", "dotenv": return "ini"
+        case "make", "mk": return "makefile"
+        case "proto": return "protobuf"
+        case "vue", "svelte", "astro": return "html"
+        case "mdx": return "markdown"
+        case "bzl", "bazel", "starlark": return "python"
+        case "jinja", "j2": return "django"
+        case "pl", "pm": return "perl"
+        case "jl": return "julia"
+        case "clj", "cljs", "edn": return "clojure"
+        case "erl": return "erlang"
+        case "fs", "fsx": return "fsharp"
+        case "ml", "mli": return "ocaml"
+        case "bat", "cmd": return "batch"
+        case "asm": return "nasm"
+        case "sv", "svh": return "verilog"
+        case "vhd": return "vhdl"
+        case "pas": return "pascal"
+        case "f90", "f95": return "fortran"
+        case "rst": return "rest"
+        case "gd": return "gdscript"
+        case "opencl", "cl", "metal": return "c"
+        case "cu", "cuda": return "cpp"
         default: return cleaned
         }
     }

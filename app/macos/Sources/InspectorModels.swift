@@ -458,6 +458,7 @@ struct FileDiff: Identifiable, Equatable, Hashable, Sendable {
     }
 
     static func inferLanguage(for path: String) -> String? {
+        if let known = PrismLanguage.ofFile(named: (path as NSString).lastPathComponent) { return known }
         let ext = (path as NSString).pathExtension.lowercased()
         guard !ext.isEmpty else { return nil }
         switch ext {
