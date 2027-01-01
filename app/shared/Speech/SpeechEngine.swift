@@ -230,8 +230,8 @@ final class SpeechEngine: SpeechTranscribing {
     }
 
     #if os(iOS)
-    /// Suppresses background noise, and lets the user pick Voice Isolation. It changes the
-    /// input format, so it comes before anything reads that. Dictation still works without it.
+    /// Suppresses background noise. It changes the input format, so it comes before anything
+    /// reads that. Dictation still works without it.
     private func enableVoiceProcessing() {
         guard !audioEngine.inputNode.isVoiceProcessingEnabled else { return }
         try? audioEngine.inputNode.setVoiceProcessingEnabled(true)
