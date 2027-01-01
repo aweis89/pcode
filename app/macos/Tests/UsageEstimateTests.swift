@@ -248,7 +248,7 @@ struct UsageEstimateTests {
     @Test @MainActor func aPlanThatStopsReportingLimitsShowsWhereToLookInstead() throws {
         let scratch = ScratchLedger()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        scratch.add(ts: t0.timeIntervalSince1970 - 60, provider: "openai-codex", cost: 10)
+        scratch.add(ts: t0.timeIntervalSince1970 - 60, cost: 10, provider: "openai-codex")
         let answer = #"{"provider":"openai-codex","windows":[],"manage_url":"https://chatgpt.com/#settings/Usage"}"#
         let limits = ProviderUsage(
             provider: "openai-codex",

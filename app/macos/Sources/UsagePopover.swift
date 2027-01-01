@@ -587,7 +587,7 @@ struct UsagePopoverView: View {
             } else if plan.windows.isEmpty, let url = plan.manageURL {
                 Link("Manage usage", destination: url)
                     .font(.system(size: 10 * scale))
-                    .tint(accentColor)
+                    .foregroundStyle(accentColor)
                     .help("ChatGPT shows your plan's usage and limits in its settings")
             } else if plan.windows.isEmpty {
                 caption("No limits reported")
