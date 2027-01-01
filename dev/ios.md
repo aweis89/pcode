@@ -40,7 +40,7 @@ it also opens and closes the Work inspector.
 
 ## On an iPhone or iPad
 
-If more than one device is connected, set `PCODE_IOS_DEVICE` to its name or UDID.
+By default `make ios-device` updates every reachable paired iPhone and iPad. Set `PCODE_IOS_DEVICE` to a name or UDID to update just one.
 
 Once: sign in to Xcode with an Apple account (a free one will do), connect the
 phone by cable and tap Trust, turn on Settings > Privacy & Security > Developer
