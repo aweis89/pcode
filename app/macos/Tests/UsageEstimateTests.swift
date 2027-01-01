@@ -268,6 +268,13 @@ struct UsageEstimateTests {
         #expect(shown.manageURL?.host() == "chatgpt.com")
         #expect(shown.manageHint == "Or run codex login for live meters")
         #expect(store.errorByProvider["openai-codex"] == nil)
+
+        // Legacy cached payloads without manage_hint still decode, and manageHint round-trips.
+        let legacyJSON = #"{"provider":"openai-codex","windows":[],"manage_url":"https://chatgpt.com/#settings/Usage"}"#
+        let legacy = try JSONDecoder().decode(ProviderUsage.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.manageURL?.host() == "chatgpt.com" && legacy.manageHint == nil)
+        let roundTripped = try JSONDecoder().decode(ProviderUsage.self, from: try JSONEncoder().encode(shown))
+        #expect(roundTripped.manageHint == "Or run codex login for live meters")
     }
 
     @Test @MainActor func baselinesSurviveReloadAndClearOnAccountSwitch() throws {

@@ -113,6 +113,9 @@ def _fake_codex_app_server(tmp_path: Path, body: str) -> str:
 
 
 def test_chatgpt_usage_reads_live_meters_from_matching_codex_cli(monkeypatch, tmp_path):
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
     monkeypatch.setattr("pcode.codex_login.stored_email", lambda: "dev@example.com")
     fake = _fake_codex_app_server(
@@ -124,10 +127,12 @@ for raw in sys.stdin:
     mid, method = msg.get("id"), msg.get("method")
     if method == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "method": "notice", "params": {}}), flush=True)
-        print(json.dumps({"id": mid, "result": {"codexHome": "/tmp"}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "method": "server/ping"}), flush=True)
+        print(json.dumps({"id": True, "result": {"ignored": True}}), flush=True)
+        print(json.dumps({"id": mid, "result": {"codexHome": "/tmp"}, "error": None}), flush=True)
     elif method == "account/read":
         acct = {"type": "chatgpt", "email": "DEV@example.com", "planType": "prolite"}
-        print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+        print(json.dumps({"id": mid, "result": {"account": acct}, "error": None}), flush=True)
     elif method == "account/rateLimits/read":
         res = {
             "rateLimits": {
@@ -156,7 +161,9 @@ for raw in sys.stdin:
                 },
             },
         }
-        print(json.dumps({"id": mid, "result": res}), flush=True)
+        sys.stdout.write(json.dumps({"id": mid, "result": res}))
+        sys.stdout.flush()
+        break
 """,
     )
     monkeypatch.setattr(usage.shutil, "which", lambda name: fake if name == "codex" else None)
@@ -181,6 +188,9 @@ for raw in sys.stdin:
 
 
 def test_chatgpt_usage_refreshes_expired_codex_cli_token_and_falls_back(monkeypatch, tmp_path):
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
     monkeypatch.setattr("pcode.codex_login.stored_email", lambda: "dev@example.com")
 
@@ -266,6 +276,87 @@ for raw in sys.stdin:
     assert "codex login" in summary["manage_hint"]
     lines = usage.codex_usage()
     assert "chatgpt.com" in lines[0] and "codex login" in lines[1]
+
+    # 5. Non-auth error during refresh retry -> unreadable hint, not re-login hint.
+    transient = _fake_codex_app_server(
+        tmp_path,
+        """
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+    elif method == "account/read":
+        if (msg.get("params") or {}).get("refreshToken"):
+            err = {"code": -32603, "message": "HTTP 503"}
+            print(json.dumps({"id": mid, "error": err}), flush=True)
+        else:
+            acct = {"type": "chatgpt", "email": "dev@example.com"}
+            print(json.dumps({"id": mid, "result": {"account": acct}}), flush=True)
+    elif method == "account/rateLimits/read":
+        err = {"code": -32603, "message": "ChatGPT authentication required"}
+        print(json.dumps({"id": mid, "error": err}), flush=True)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: transient if name == "codex" else None)
+    summary = usage.codex_usage_summary()
+    assert summary["windows"] == []
+    assert "Could not read" in summary["manage_hint"]
+
+
+def test_chatgpt_usage_profile_missing_codex_home_and_window_dedup(monkeypatch, tmp_path):
+    monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
+    monkeypatch.setattr("pcode.codex_login.stored_email", lambda: "dev@example.com")
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    # Missing profile CODEX_HOME without ~/.codex short-circuits without spawning codex.
+    profile_id = "11111111-1111-1111-1111-111111111111"
+    profile_codex = tmp_path / "config" / "profiles" / profile_id / "codex"
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("CODEX_HOME", str(profile_codex))
+    called = []
+    monkeypatch.setattr(
+        usage.shutil, "which", lambda name: "/fake/codex" if name == "codex" else None
+    )
+    monkeypatch.setattr(usage.subprocess, "Popen", lambda *a, **k: called.append(a))
+    summary = usage.codex_usage_summary()
+    assert not called
+    assert summary["windows"] == [] and "codex login" in summary["manage_hint"]
+
+    # When ~/.codex exists, missing profile CODEX_HOME drops CODEX_HOME so codex reads ~/.codex.
+    (fake_home / ".codex").mkdir()
+    env, has_home = usage._codex_child_env()
+    assert has_home and env is not None and "CODEX_HOME" not in env
+
+    # Deduplicating fallback window keys when primary is 10080 mins and secondary omits duration.
+    dedup = usage.codex_summary(
+        {
+            "rateLimits": {
+                "planType": "pro",
+                "primary": {"usedPercent": 33, "windowDurationMins": 10080},
+                "secondary": {"usedPercent": 15, "windowDurationMins": None},
+            }
+        }
+    )
+    assert [w["key"] for w in dedup["windows"]] == ["5h", "weekly"]
+
+    # Plan-only payload with no windows/credits/spend returns empty lines so /usage links settings.
+    assert usage.codex_lines({"rateLimits": {"planType": "pro"}}) == []
+    assert (
+        usage.codex_lines(
+            {
+                "rateLimits": {
+                    "planType": "pro",
+                    "credits": {"hasCredits": True, "balance": ""},
+                    "individualLimit": {"used": "", "limit": ""},
+                }
+            }
+        )
+        == []
+    )
 
 
 def _script(path: Path, body: str) -> str:

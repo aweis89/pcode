@@ -597,7 +597,6 @@ struct UsagePopoverView: View {
                             .font(.system(size: 9.5 * scale))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .help(hint)
                     }
                 }
             } else if plan.windows.isEmpty {
