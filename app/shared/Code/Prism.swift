@@ -87,6 +87,7 @@ enum PrismLanguage {
         case "gemfile", "rakefile", "podfile", "fastfile": "ruby"
         case "jenkinsfile": "groovy"
         case "go.mod": "go-module"
+        case "nginx.conf": "nginx"
         case ".bashrc", ".zshrc", ".zprofile", ".bash_profile", ".profile", ".envrc": "bash"
         case ".gitignore", ".dockerignore": "ignore"
         case ".editorconfig": "editorconfig"
@@ -150,8 +151,10 @@ enum PrismLanguage {
         case "f90", "f95": return "fortran"
         case "rst": return "rest"
         case "gd": return "gdscript"
-        case "opencl", "cl", "metal": return "c"
-        case "cu", "cuda": return "cpp"
+        case "opencl", "cl", "metal", "cilk", "cilkc", "cilk-c": return "c"
+        case "cu", "cuda", "cilkcpp", "cilk-cpp": return "cpp"
+        // To Prism, PeopleCode.
+        case "pcode": return "plain"
         default: return cleaned
         }
     }
@@ -167,7 +170,7 @@ actor PrismJSRuntime {
     private func ensureLoaded() -> JSContext? {
         if loaded { return context }
         loaded = true
-        guard let scriptURL = Self.locatePrismBundle(),
+        guard let scriptURL = Bundle.main.url(forResource: "prism-bundle", withExtension: "js"),
               let script = try? String(contentsOf: scriptURL, encoding: .utf8),
               let ctx = JSContext()
         else {
@@ -181,27 +184,6 @@ actor PrismJSRuntime {
         }
         context = ctx
         return ctx
-    }
-
-    private static func locatePrismBundle() -> URL? {
-        // 1. Branded Pcode.app bundle (`Contents/Resources/prism-bundle.js`).
-        if let url = Bundle.main.url(forResource: "prism-bundle", withExtension: "js") {
-            return url
-        }
-        // 2. Fallback to Textual's resource bundle during unbranded `xcodebuild test`.
-        if let resURL = Bundle.main.resourceURL {
-            let textualBundle = resURL
-                .appendingPathComponent("textual_Textual.bundle/Contents/Resources/prism-bundle.js")
-            if FileManager.default.fileExists(atPath: textualBundle.path) {
-                return textualBundle
-            }
-        }
-        for bundle in Bundle.allBundles {
-            if let url = bundle.url(forResource: "prism-bundle", withExtension: "js") {
-                return url
-            }
-        }
-        return nil
     }
 
     func tokenize(code: String, language: String) -> [SyntaxToken] {

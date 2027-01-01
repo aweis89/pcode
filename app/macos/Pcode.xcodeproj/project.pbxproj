@@ -18,6 +18,7 @@
 		AC0DE000000000000000000D /* task_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000E /* task_cases.json */; };
 		AC0DE000000000000000000F /* schedule_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000010 /* schedule_cases.json */; };
 		AC0DE0000000000000000011 /* work_items.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000012 /* work_items.json */; };
+		ACD1C70000000000000000E2 /* prism-bundle.js in Resources */ = {isa = PBXBuildFile; fileRef = ACD1C70000000000000000E1 /* prism-bundle.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,6 +45,7 @@
 		AC0DE0000000000000000010 /* schedule_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = schedule_cases.json; path = ../../tests/data/schedule_cases.json; sourceTree = "<group>"; };
 		AC0DE0000000000000000012 /* work_items.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = work_items.json; path = ../../tests/data/work_items.json; sourceTree = "<group>"; };
 		AC0DE0000000000000000018 /* Pcode-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Pcode-Info.plist"; sourceTree = "<group>"; };
+		ACD1C70000000000000000E1 /* prism-bundle.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "prism-bundle.js"; path = "../resources/prism-bundle.js"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -103,6 +105,7 @@
 				AC0DE0000000000000000105 /* Shared Usage */,
 				ACD1C70000000000000000F3 /* Shared CI */,
 				ACD1C70000000000000000F4 /* Shared Code */,
+				ACD1C70000000000000000E1 /* prism-bundle.js */,
 				ACD1C70000000000000000F2 /* Shared Streaming */,
 				ACD1C70000000000000000F1 /* Shared Speech */,
 				AC0DE000000000000000001C /* Tests */,
@@ -256,6 +259,7 @@
 			files = (
 				AC0DE0000000000000000007 /* ghostty in Resources */,
 				AC0DE0000000000000000009 /* terminfo in Resources */,
+				ACD1C70000000000000000E2 /* prism-bundle.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

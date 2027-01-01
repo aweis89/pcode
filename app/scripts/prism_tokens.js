@@ -65,8 +65,12 @@ function flattenPrismTokens(tokens) {
   return result;
 }
 
+// Some patterns take seconds on a line like a long base64 string, and nothing can interrupt them.
+var longLine = /.{5000}/;
+
 function tokenizeCode(code, language) {
   try {
+    if (longLine.test(code)) return [{ content: code, type: 'plain' }];
     if (Object.prototype.hasOwnProperty.call(languageAliases, language)) language = languageAliases[language];
     loadLanguage(language);
     var grammar = Object.prototype.hasOwnProperty.call(Prism.languages, language) && Prism.languages[language];

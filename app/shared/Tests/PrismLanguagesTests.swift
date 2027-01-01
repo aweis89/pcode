@@ -30,14 +30,14 @@ struct PrismLanguagesTests {
     }
 
     @Test func oneThatLoadsLaterLeavesTheOthersAlone() async {
-        let prism = PrismJSRuntime(), code = "class New Session { let a = /b.c/i } // d"
+        let prism = PrismJSRuntime(), code = "cilk_spawn class New Session { let a = /b.c/i } // d"
         func all() async -> [[SyntaxToken]] {
             var found: [[SyntaxToken]] = []
             for language in ["javascript", "c", "java", "html", "css"] { found.append(await prism.tokenize(code: code, language: language)) }
             return found
         }
         let before = await all()
-        for language in ["actionscript", "haxe", "cshtml", "arduino", "objectivec", "t4-cs", "haml"] { _ = await kinds(code, language, in: prism) }
+        for language in ["actionscript", "haxe", "cshtml", "arduino", "objectivec", "t4-cs", "haml", "cilkc", "cilkcpp"] { _ = await kinds(code, language, in: prism) }
         #expect(await all() == before)
     }
 
@@ -45,6 +45,14 @@ struct PrismLanguagesTests {
         for name in ["", "output", "extend", "constructor", "toString", "__proto__"] {
             #expect(await kinds("def a = 1", name).values.allSatisfy { $0 == .plain }, "\(name)")
         }
+    }
+
+    @Test func aVeryLongLineStaysPlain() async {
+        let code = "a = \"" + String(repeating: "QUJD", count: 15_000) + "\""
+        let clock = ContinuousClock(), start = clock.now
+        #expect(await kinds(code, "tf") == [code: .plain])
+        // It took this pattern seconds.
+        #expect(start.duration(to: clock.now) < .seconds(2))
     }
 
     @Test func filesGoByNameOrEnding() {
