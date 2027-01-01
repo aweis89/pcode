@@ -239,8 +239,8 @@ private struct CodeBlock: View {
         let lines = code.components(separatedBy: "\n")
         let isFolded = !isOpen && lines.count > Self.foldedLines + 4
         let shown = isFolded ? lines.prefix(Self.foldedLines).joined(separator: "\n") : code
-        let source = SourceLanguage(fence: language)
-        let colors = source.flatMap { CodeColors.known(of: shown, in: $0) } ?? colors
+        let source = PrismLanguage.named(language)
+        let colors = CodeColors.known(of: shown, in: source) ?? colors
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -276,8 +276,7 @@ private struct CodeBlock: View {
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
         .task(id: Shown(text: shown, isGrowing: isGrowing)) {
             // Also when more has come since: these hold for what they were found in.
-            if let source,
-               let found = await CodeColorer.shared.colors(of: shown, in: source, isGrowing: isGrowing) { self.colors = found }
+            if let found = await CodeColorer.shared.colors(of: shown, in: source, isGrowing: isGrowing) { self.colors = found }
         }
     }
 }

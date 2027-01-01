@@ -119,7 +119,7 @@ struct SourceSheet: View {
         if case .failed = content { content = .loading }
         switch await gateway.source(reference.path, in: session) {
         case .success(let file):
-            let source = await ParsedSource.make(file.text, fileName: file.info.name, size: min(size, 22))
+            let source = await ParsedSource.make(file.text, colors: file.colors, size: min(size, 22))
             guard !Task.isCancelled else { return }
             content = .ready(file, source)
         case .failure(let problem):

@@ -1,5 +1,4 @@
 import Foundation
-import Runestone
 import SwiftUI
 import Testing
 import UIKit
@@ -91,128 +90,61 @@ import UIKit
         #expect(PromptQuote.parts(of: sent)?.count == 2)
     }
 
-    /// The queries come from bundles in the app, which a rename would lose without an error.
-    @Test(arguments: SourceLanguage.allCases) func everyLanguageLoads(_ language: SourceLanguage) {
-        let samples: [SourceLanguage: String] = [
-            .json: "{\"a\": 1}", .yaml: "a: 1", .toml: "a = 1", .css: "a { color: red; }", .html: "<a href=\"b\">c</a>",
-            .markdown: "# Title\n\n`code`", .go: "package main", .rust: "fn main() {}", .swift: "let a = 1",
-            .c: "int a = 1;", .cpp: "class A { int a = 1; };", .cSharp: "class A { int a = 1; }",
-            .java: "class A { int a = 1; }", .lua: "local a = 1", .php: "<?php\nfunction a() { return 1; }",
-            .ruby: "def a\n  'b'\nend", .scss: "$a: red;\n.b { color: $a; }", .sql: "SELECT a FROM b WHERE c = 'd';",
-            .python: "def a(): return 1", .bash: "if true; then echo \"a\"; fi",
-        ]
-        let text = samples[language] ?? "const a = 1;"
-        let theme = SourceTheme(size: 13)
-        let highlighter = StringSyntaxHighlighter(theme: theme, language: language.load())
-        let colored = highlighter.syntaxHighlight(text)
-        var colors: Set<UIColor> = []
-        colored.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: colored.length)) { value, _, _ in
-            if let color = value as? UIColor { colors.insert(color) }
-        }
-        #expect(colors.count > 1, "\(language) is not colored")
+    private func words(_ text: String, _ spans: [CodeColors.Span]) -> [String: CodeKind] {
+        spans.reduce(into: [:]) { $0[(text as NSString).substring(with: $1.range)] = $1.kind }
     }
 
-    @Test func namesSayTheLanguage() {
-        for (name, language) in [
-            "a.rb": SourceLanguage.ruby, "Gemfile": .ruby, "a.h": .cpp, "a.cs": .cSharp, "a.SQL": .sql, "a.py": .python,
-            ".zshrc": .bash, "Info.plist": .html,
-        ] { #expect(SourceLanguage(fileName: name) == language) }
-        for (fence, language) in ["c++": SourceLanguage.cpp, "C#": .cSharp, "postgresql": .sql, "ruby": .ruby, "ts": .typeScript] {
-            #expect(SourceLanguage(fence: fence) == language)
+    @Test func theMacsColorsAreUnpacked() {
+        let text = "😀 = 'a' # b"
+        let spans = CodeColors.unpacked([5, 3, 1, 1, 3, 2], length: text.utf16.count)
+        #expect(words(text, spans) == ["'a'": .string, "# b": .comment])
+        // One of a kind this app doesn't know is skipped, and what makes no sense ends it.
+        #expect(CodeColors.unpacked([0, 2, 99, 1, 2, 0], length: 9) == [.init(range: NSRange(location: 3, length: 2), kind: .keyword)])
+        for bad in [[0, 20, 0], [-1, 2, 0], [20, 1, 0], [0, 0, 0], [0, Int.max, 0], [Int.max, 1, 0], [1, 2]] {
+            #expect(CodeColors.unpacked(bad, length: 9).isEmpty)
         }
-        #expect(SourceLanguage(fence: "") == nil && SourceLanguage(fence: "text") == nil)
     }
 
-    private func color(of word: String, in text: String, _ spans: [CodeColors.Span]) -> UIColor? {
-        let place = (text as NSString).range(of: word)
-        return spans.first { NSIntersectionRange($0.range, place) == place }?.color
+    @Test func aDiffHasTheColorsTheMacSends() throws {
+        let json = #"{"type":"done","tag":"t","error":"","patch":"@@ -1 +1 @@\n+let a = 1","cut":false,"colors":[[],[1,3,0]]}"#
+        guard case .done(_, _, _, _, let diff?, _, _, _, _, _, _, _, _, _) = try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
+        else { throw CocoaError(.coderInvalidValue) }
+        let lines = DiffLine.lines(diff.patch)
+        #expect(lines[0].colored(diff.colors[0]) == nil)
+        let text = try #require(lines[1].colored(diff.colors[1]))
+        #expect(String(text.characters) == "+let a = 1")
+        let colors = text.runs.compactMap { run in
+            run.swiftUI.foregroundColor.map { (String(text[run.range].characters), $0) }
+        }
+        #expect(colors.count == 1 && colors.first?.0 == "let" && colors.first?.1 == Color(uiColor: CodeKind.keyword.color))
     }
 
     @Test func aBlockOfCodeHasColorsThatStayAsItGrows() async throws {
-        let theme = SourceTheme(size: 12)
         let text = "let 字 = \"😀 b\" // c"
-        let colors = try #require(await CodeColorer.shared.colors(of: text, in: .swift))
-        #expect(color(of: "let", in: text, colors.spans) == theme.textColor(for: "keyword"))
-        #expect(color(of: "😀 b", in: text, colors.spans) == theme.textColor(for: "string"))
-        #expect(color(of: "// c", in: text, colors.spans) == theme.textColor(for: "comment"))
-        #expect(CodeColors.known(of: text, in: .swift) == colors && CodeColors.known(of: text, in: .go) == nil)
+        let colors = try #require(await CodeColorer.shared.colors(of: text, in: "swift"))
+        let found = words(text, colors.spans)
+        #expect(found["let"] == .keyword && found["\"😀 b\""] == .string && found["// c"] == .comment)
+        #expect(CodeColors.known(of: text, in: "swift") == colors && CodeColors.known(of: text, in: "go") == nil)
         #expect(colors.spans(for: text + "\nmore") == colors.spans)
         #expect(colors.spans(for: "something else").isEmpty)
         // Folded, or without the start of the line that closes it.
         let less = String(text.prefix(12))
-        #expect(color(of: "let", in: less, colors.spans(for: less)) == theme.textColor(for: "keyword"))
+        #expect(words(less, colors.spans(for: less))["let"] == .keyword)
         #expect(colors.spans(for: less).allSatisfy { $0.range.upperBound <= less.utf16.count })
-        #expect(await CodeColorer.shared.colors(of: "", in: .swift)?.spans == [])
-        let php = try #require(await CodeColorer.shared.colors(of: "return 'a';", in: .php))
-        #expect(color(of: "return", in: php.text, php.spans) == theme.textColor(for: "keyword"))
+        #expect(await CodeColorer.shared.colors(of: "", in: "swift")?.spans.isEmpty == true)
     }
 
-    @Test func eachSideOfADiffHasItsOwnColors() async throws {
-        let theme = SourceTheme(size: 12)
-        let lines = DiffLine.lines("""
-            @@ -1,4 +1,4 @@
-             def a():
-            -    b = \"""
-            +    b = 1
-                 return b
-            @@ -20,1 +20,2 @@
-            +    \"""One
-            +    two\"""
-            """)
-        let colored = try #require(await CodeColorer.shared.colored(lines, in: .python))
-        func color(of word: String, in line: Int) throws -> Color? {
-            let text = try #require(colored[line])
-            return text[try #require(text.range(of: word))].runs.first?.swiftUI.foregroundColor
-        }
-        func themed(_ name: String) -> Color? { theme.textColor(for: name).map { Color(uiColor: $0) } }
-        for (id, text) in colored { #expect(String(text.characters) == lines[id].text) }
-        #expect(try color(of: "def", in: 1) == themed("keyword"))
-        #expect(try color(of: "1", in: 3) == themed("number"))
-        // The quote the old line opens is closed in the new one.
-        #expect(try color(of: "return", in: 4) == themed("keyword"))
-        #expect(try color(of: "two", in: 7) == themed("string"))
-        #expect(colored[0] == nil && colored[5] == nil)
-        #expect(await CodeColorer.shared.colored([], in: .python)?.isEmpty == true)
+    @Test(arguments: [
+        ("kt", "fun a() = 1"), ("Scala", "def a = 1"), ("dockerfile", "FROM a"), ("c#", "class A { }"), ("golang", "func a() {}"),
+        ("postgresql", "SELECT a FROM b"), ("console", "if true; then ls; fi"), ("jsonc", "{\"a\": 1}"), ("php", "return 'a';"),
+        ("lua", "local a = 1"), ("scss", "a { color: red; }"), ("ex", "def a do 1 end"), ("py", "def a(): return 1"), ("tsx", "const a = <b/>"),
+    ]) func blocksInManyLanguagesHaveColors(_ name: String, _ text: String) async {
+        #expect(await CodeColorer.shared.colors(of: text, in: PrismLanguage.named(name))?.spans.isEmpty == false, "\(name)")
     }
 
-    @Test func linesInBothSidesGetTheColorsTheyHaveNow() async throws {
-        let lines = DiffLine.lines("@@ -1,3 +1,2 @@\n-/*\n foo = bar\n-*/\n baz = 1\n+let a = 2")
-        let colored = try #require(await CodeColorer.shared.colored(lines, in: .swift))
-        #expect(colored[2] == nil, "It was in a comment, and is code now")
-        #expect(colored[1] != nil && colored[5] != nil)
-    }
-
-    @Test func aStringLeftOpenInLuaDoesNotReachTheNextText() async throws {
-        let string = SourceTheme(size: 12).textColor(for: "string")
-        for (index, open) in ["local s = 'abc", "local s = [==[ abc", "--[[ abc"].enumerated() {
-            _ = await CodeColorer.shared.colors(of: open, in: .lua)
-            let text = "local t\(index) = 'x'"
-            let colors = try #require(await CodeColorer.shared.colors(of: text, in: .lua))
-            #expect(color(of: "x", in: text, colors.spans) == string, "after \(open)")
-        }
-        // Many at once, as a file that opens while an answer is written.
-        let files = (0..<8).map { n in (1...40).map { "local a\($0) = 'x\(n)'" }.joined(separator: "\n") }
-        let found = await withTaskGroup(of: Bool.self) { group in
-            for file in files {
-                group.addTask { await ParsedSource.make(file, fileName: "a.lua", size: 12).lineCount == 40 }
-                group.addTask {
-                    let spans = await CodeColorer.shared.colors(of: file, in: .lua)?.spans ?? []
-                    return spans.count { $0.color == string } >= 40
-                }
-            }
-            var isRight = true
-            for await each in group { isRight = isRight && each }
-            return isRight
-        }
-        #expect(found)
-    }
-
-    /// Runestone asks for each paragraph's, and reading the queries takes milliseconds.
-    @Test func languagesInsideMarkdownAreReadOnce() throws {
-        let embedded = EmbeddedLanguages()
-        for name in ["markdown_inline", "swift"] {
-            let first = try #require(embedded.treeSitterLanguage(named: name))
-            #expect(embedded.treeSitterLanguage(named: name) === first)
+    @Test func outputStaysPlain() async {
+        for name in ["", "text", "unheard"] {
+            #expect(await CodeColorer.shared.colors(of: "def a(): 1", in: PrismLanguage.named(name))?.spans.isEmpty == true)
         }
     }
 
@@ -225,31 +157,70 @@ import UIKit
         #expect(view.selectedRange == NSRange(location: 1, length: 2))
     }
 
-    @Test func aDeepLineIsCenteredWrappedOrNot() async throws {
+    @Test func linesAndWidthOfAFile() throws {
+        let source = ParsedSource("ab\n\tc\r\n字字字字字\n", colors: [0, 2, 0], size: 13)
+        #expect(source.lineCount == 4)
+        #expect([0, 2, 3, 6, 7, 13].map(source.line(at:)) == [1, 1, 2, 2, 3, 4])
+        #expect(source.range(of: 2...2) == NSRange(location: 3, length: 4))
+        #expect(source.range(of: 4...4) == NSRange(location: 13, length: 0) && source.range(of: 5...5) == nil)
+        let advance = ("0" as NSString).size(withAttributes: [.font: source.font]).width
+        #expect(abs(source.width - 11 * advance) <= 1)
+        #expect(source.text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == CodeKind.keyword.color)
+        #expect(ParsedSource("", colors: [], size: 13).lineCount == 1)
+    }
+
+    private func reader(_ source: ParsedSource, wraps: Bool = false, at lines: ClosedRange<Int>? = nil) throws
+        -> (view: SourceTextView, model: SourceReaderModel, window: UIWindow) {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let model = SourceReaderModel()
+        let view = SourceTextView(model: model)
+        view.frame = window.bounds
+        window.addSubview(view)
+        window.isHidden = false
+        view.setWraps(wraps)
+        view.show(source, at: lines)
+        view.layoutIfNeeded()
+        return (view, model, window)
+    }
+
+    @Test(arguments: [false, true]) func aDeepLineIsCentered(wraps: Bool) async throws {
         let text = (1...5000).map { "let value\($0) = \"" + String(repeating: "word ", count: $0 % 40) + "\"" }.joined(separator: "\n")
-        for wraps in [false, true] {
-            let source = await ParsedSource.make(text, fileName: "a.swift", size: 13)
-            #expect(source.lineCount == 5000)
-            let window = UIWindow(windowScene: scene)
-            let model = SourceReaderModel()
-            let view = SourceTextView(model: model)
-            view.frame = window.bounds
-            window.addSubview(view)
-            window.isHidden = false
-            view.setWraps(wraps)
-            view.show(source, at: 4000...4002)
-            view.layoutIfNeeded()
-            let reader = try #require(view.subviews.compactMap { $0 as? TextView }.first)
-            let location = try #require(reader.location(at: TextLocation(lineNumber: 3999, column: 0)))
-            let caret = reader.caretRect(for: try #require(reader.position(from: reader.beginningOfDocument, offset: location)))
-            let middle = caret.midY - reader.contentOffset.y
-            #expect(abs(middle - reader.bounds.height / 2) < 60, "\(wraps) \(middle) of \(reader.bounds) in \(view.bounds)")
-            #expect(view.text(of: 4000...4000) == text.components(separatedBy: "\n")[3999] + "\n")
-            reader.selectedRange = NSRange(location: location, length: 9)
-            reader.subviews.forEach { $0.layoutIfNeeded() }
-            #expect(model.selection == .init(text: "let value", lines: 4000...4000))
-            window.isHidden = true
+        let source = await ParsedSource.make(text, colors: [], size: 13)
+        let (view, model, window) = try reader(source, wraps: wraps, at: 4000...4002)
+        defer { window.isHidden = true }
+        let location = try #require(source.range(of: 4000...4000)).location
+        let caret = view.text.caretRect(for: try #require(view.text.position(from: view.text.beginningOfDocument, offset: location)))
+        let inset = view.text.contentInset
+        let middle = inset.top + (view.text.bounds.height - inset.top - inset.bottom) / 2
+        #expect(abs(caret.midY - view.text.contentOffset.y - middle) < 20, "\(wraps)")
+        // The end stays at the bottom.
+        let (end, _, other) = try reader(source, wraps: wraps, at: 5000...5000)
+        defer { other.isHidden = true }
+        let bottom = end.text.contentOffset.y + end.text.bounds.height - end.text.contentInset.bottom
+        #expect(abs(end.text.caretRect(for: end.text.endOfDocument).maxY + 8 - bottom) < 20, "\(wraps)")
+        #expect(view.text(of: 4000...4000) == text.components(separatedBy: "\n")[3999] + "\n")
+        #expect((view.text.bounds.width > view.sideways.bounds.width) == !wraps)
+        view.text.selectedRange = NSRange(location: location, length: 9)
+        #expect(model.selection == .init(text: "let value", lines: 4000...4000))
+        view.text.selectedRange = NSRange(location: location, length: 0)
+        #expect(model.selection == nil)
+    }
+
+    @Test func findMovesSidewaysToAMatch() throws {
+        let line = String(repeating: "x ", count: 90) + "needle"
+        let (view, _, window) = try reader(ParsedSource("needle\n" + line, colors: [], size: 13))
+        defer { window.isHidden = true }
+        let session = try #require(view.searchSession as? UITextSearchingFindSession)
+        func show(_ location: Int) throws {
+            let start = try #require(view.text.position(from: view.text.beginningOfDocument, offset: location))
+            let end = try #require(view.text.position(from: start, offset: 6))
+            view.showSideways(try #require(view.text.textRange(from: start, to: end)), animated: false)
         }
+        #expect(!session.supportsReplacement)
+        try show(7 + 180)
+        #expect(view.sideways.contentOffset.x > 500)
+        try show(0)
+        #expect(view.sideways.contentOffset.x == 0)
     }
 }

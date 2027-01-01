@@ -72,11 +72,14 @@ struct SourceInfo: Decodable, Equatable {
     var same: Bool?
     /// It is another file than the piece before was of.
     var changed: Bool?
+    /// With the last piece (`CodeColors.unpacked`).
+    var colors: [Int]?
 }
 
 struct SourceFile: Equatable {
     let info: SourceInfo
     let text: String
+    var colors: [Int] = []
 
     /// Why the lines `reference` names may not be the ones that were meant.
     func caveat(for reference: SourceReference) -> String? {

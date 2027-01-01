@@ -1,5 +1,5 @@
-import Runestone
 import SwiftUI
+import UIKit
 
 /// Tells the toolbar around a `SourceReader` what is selected in it, and passes on its taps.
 @MainActor @Observable
@@ -15,6 +15,74 @@ final class SourceReaderModel {
 
     func find() { view?.find() }
     func text(of lines: ClosedRange<Int>) -> String? { view?.text(of: lines) }
+}
+
+/// A file's text as it shows, and where its lines are. Made off the main thread, and not
+/// changed after that.
+final class ParsedSource: @unchecked Sendable {
+    let text: NSAttributedString
+    /// Where each line starts, in UTF-16 units.
+    let starts: [Int]
+    /// The width of the longest line.
+    let width: CGFloat
+    let font: UIFont
+
+    /// Longer lines wrap anyway. The text is drawn as wide as they are, which takes memory.
+    private static let widest = 300
+
+    init(_ text: String, colors: [Int], size: CGFloat) {
+        font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = 4 * advance
+        let styled = NSMutableAttributedString(
+            string: text, attributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
+        styled.beginEditing()
+        for span in CodeColors.unpacked(colors, length: styled.length) {
+            styled.addAttribute(.foregroundColor, value: span.kind.color, range: span.range)
+        }
+        styled.endEditing()
+        var starts = [0], columns = 0, longest = 0, at = 0
+        for unit in text.utf16 {
+            at += 1
+            switch unit {
+            case 0x0A:
+                starts.append(at)
+                (longest, columns) = (max(longest, columns), 0)
+            case 0x09: columns += 4 - columns % 4
+            // Chinese, emoji and the like take two.
+            default: columns += unit < 0x1100 ? 1 : 2
+            }
+        }
+        self.text = styled
+        self.starts = starts
+        width = ceil(advance * CGFloat(min(max(longest, columns), Self.widest) + 1))
+    }
+
+    var lineCount: Int { starts.count }
+
+    /// The line that has the character at `location`, counted from 1.
+    func line(at location: Int) -> Int {
+        var low = 0, high = starts.count
+        while low < high {
+            let middle = (low + high) / 2
+            if starts[middle] <= location { low = middle + 1 } else { high = middle }
+        }
+        return max(1, low)
+    }
+
+    /// With the end of the last one.
+    func range(of lines: ClosedRange<Int>) -> NSRange? {
+        guard lines.lowerBound >= 1, lines.lowerBound <= starts.count else { return nil }
+        let start = starts[lines.lowerBound - 1]
+        let end = lines.upperBound < starts.count ? starts[lines.upperBound] : text.length
+        return NSRange(location: start, length: end - start)
+    }
+
+    static func make(_ text: String, colors: [Int], size: CGFloat) async -> ParsedSource {
+        await Task.detached(priority: .userInitiated) { ParsedSource(text, colors: colors, size: size) }.value
+    }
 }
 
 /// A source file to read: colored, with line numbers, and open at the lines that were meant.
@@ -36,132 +104,287 @@ struct SourceReader: UIViewRepresentable {
     }
 }
 
-final class SourceTextView: UIView, @MainActor TextViewDelegate {
-    private let text = TextView()
+/// UITextView only draws what is as wide as itself. So it gets as wide as the longest line, and
+/// moves sideways in a view of its own, with the line numbers beside that.
+final class SourceTextView: UIView, UITextViewDelegate {
+    private static let inset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 12)
+
+    let text: UITextView
+    let sideways = UIScrollView()
+    private let numbers = LineNumbers()
+    private lazy var searched = SearchedSource(view: self)
+    private lazy var finding = UIFindInteraction(sessionDelegate: searched)
     private let model: SourceReaderModel
-    private var shown: TextViewState?
+    private(set) var source: ParsedSource?
+    private var wraps = false
+    /// Text to show once there is a size to lay it out in.
+    private var incoming: NSAttributedString?
     /// Lines to go to once there is a size to center them in.
     private var target: ClosedRange<Int>?
 
     init(model: SourceReaderModel) {
         self.model = model
+        // The older layout says where each line is, for the numbers. It lays out everything, as its
+        // guesses are far off for what it hasn't: 70 ms for 6,700 lines.
+        let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer()
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        text = UITextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
         backgroundColor = .systemBackground
-        text.backgroundColor = .systemBackground
+        text.backgroundColor = .clear
         text.isEditable = false
-        text.showLineNumbers = true
-        text.isFindInteractionEnabled = true
         text.alwaysBounceVertical = true
-        text.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 12)
-        text.gutterLeadingPadding = 8
-        text.gutterTrailingPadding = 6
-        text.selectionBarColor = .tintColor
-        text.selectionHighlightColor = .tintColor.withAlphaComponent(0.25)
+        text.textContainerInset = Self.inset
+        text.textContainer.lineFragmentPadding = 0
+        text.contentInsetAdjustmentBehavior = .never
         text.accessibilityIdentifier = "source"
-        text.editorDelegate = self
-        text.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(text)
+        text.delegate = self
+        text.addInteraction(finding)
+        sideways.contentInsetAdjustmentBehavior = .never
+        sideways.isDirectionalLockEnabled = true
+        sideways.delegate = self
+        sideways.addSubview(text)
+        numbers.view = self
+        for view in [sideways, numbers] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
         // Find would otherwise leave matches behind the keyboard.
         keyboardLayoutGuide.usesBottomSafeArea = false
         NSLayoutConstraint.activate([
-            text.topAnchor.constraint(equalTo: topAnchor),
-            text.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            text.trailingAnchor.constraint(equalTo: trailingAnchor),
-            text.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            numbers.topAnchor.constraint(equalTo: topAnchor),
+            numbers.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            numbers.bottomAnchor.constraint(equalTo: sideways.bottomAnchor),
+            sideways.topAnchor.constraint(equalTo: topAnchor),
+            sideways.leadingAnchor.constraint(equalTo: numbers.trailingAnchor),
+            sideways.trailingAnchor.constraint(equalTo: trailingAnchor),
+            sideways.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
         ])
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _: UITraitCollection) in
-            view.text.redisplayVisibleLines()
-        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     func setWraps(_ wraps: Bool) {
-        guard text.isLineWrappingEnabled != wraps else { return }
-        let top = shown == nil ? nil : topLine
-        text.isLineWrappingEnabled = wraps
-        text.contentOffset.x = -text.adjustedContentInset.left
+        guard self.wraps != wraps else { return }
+        let top = source == nil ? nil : topLine
+        self.wraps = wraps
+        sideways.contentOffset.x = 0
+        layoutText()
         // Lines are as tall as they wrap, so the same place is somewhere else now.
         if let top { scroll(to: top, atTop: true) }
     }
 
     func show(_ source: ParsedSource, at lines: ClosedRange<Int>?) {
-        guard shown !== source.state else { return }
-        shown = source.state
-        text.setState(source.state)
-        if let lines, let range = range(of: lines) {
-            text.highlightedRanges = [
-                HighlightedRange(range: range, color: UIColor.systemBlue.withAlphaComponent(0.18))
-            ]
+        guard self.source !== source else { return }
+        self.source = source
+        numbers.show(source)
+        let styled = NSMutableAttributedString(attributedString: source.text)
+        if let lines, let range = source.range(of: lines) {
+            styled.addAttribute(.backgroundColor, value: UIColor.systemBlue.withAlphaComponent(0.18), range: range)
             target = lines
         }
-        // Colors come a moment after the text, which would flash.
-        text.alpha = 0
+        incoming = styled
         setNeedsLayout()
-        UIView.animate(withDuration: 0.12, delay: 0.06) { self.text.alpha = 1 }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let target, text.bounds.height > 0, window != nil else { return }
+        layoutText()
+        // Laid out at another width first, it would keep guessing by that.
+        if let incoming, text.bounds.width > 0 {
+            text.textStorage.setAttributedString(incoming)
+            self.incoming = nil
+            text.layoutIfNeeded()
+        }
+        guard let target, sideways.bounds.height > 0, window != nil else { return }
         self.target = nil
         // The first lines show, however many there are.
-        let isLong = CGFloat(target.count) * (text.theme.font.lineHeight) > text.bounds.height * 0.6
+        let isLong = CGFloat(target.count) * (source?.font.lineHeight ?? 0) > text.bounds.height * 0.6
         scroll(to: target.lowerBound, atTop: isLong)
     }
 
-    func find() { text.findInteraction?.presentFindNavigator(showingReplace: false) }
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
 
-    func text(of lines: ClosedRange<Int>) -> String? { range(of: lines).flatMap(text.text(in:)) }
+    private func layoutText() {
+        let room = sideways.bounds.size
+        guard room.width > 0, let source else { return }
+        let width = wraps ? room.width : max(room.width, source.width + Self.inset.left + Self.inset.right)
+        let frame = CGRect(x: 0, y: 0, width: width, height: room.height)
+        if text.frame != frame { text.frame = frame }
+        sideways.contentSize = CGSize(width: width, height: room.height)
+        // Under the title, but not under the keyboard.
+        let isCovered = sideways.frame.maxY < bounds.maxY - 1
+        let insets = UIEdgeInsets(top: safeAreaInsets.top, left: 0, bottom: isCovered ? 0 : safeAreaInsets.bottom, right: 0)
+        if text.contentInset != insets {
+            let wasAtTop = text.contentOffset.y <= -text.contentInset.top
+            text.contentInset = insets
+            if wasAtTop { text.contentOffset.y = -insets.top }
+        }
+        placeIndicator()
+        numbers.setNeedsDisplay()
+    }
 
-    private func location(of line: Int) -> Int? { text.location(at: TextLocation(lineNumber: line - 1, column: 0)) }
+    /// Where it shows, not at the far end of the longest line.
+    private func placeIndicator() {
+        let right = text.bounds.width - sideways.bounds.width - sideways.contentOffset.x
+        text.verticalScrollIndicatorInsets = UIEdgeInsets(
+            top: text.contentInset.top, left: 0, bottom: text.contentInset.bottom, right: max(0, right))
+    }
 
-    private func range(of lines: ClosedRange<Int>) -> NSRange? {
-        guard let start = location(of: lines.lowerBound) else { return nil }
-        let end = location(of: lines.upperBound + 1) ?? (text.text as NSString).length
-        return NSRange(location: start, length: max(0, end - start))
+    func scrollViewDidScroll(_ view: UIScrollView) {
+        if view === text { numbers.setNeedsDisplay() } else { placeIndicator() }
+    }
+
+    /// What Find starts with.
+    var searchSession: UIFindSession? { searched.findInteraction(finding, sessionFor: text) }
+
+    func find() { finding.presentFindNavigator(showingReplace: false) }
+
+    func text(of lines: ClosedRange<Int>) -> String? {
+        source?.range(of: lines).map { (text.text as NSString).substring(with: $0) }
     }
 
     private var topLine: Int? {
-        let top = CGPoint(x: text.gutterWidth + 1, y: text.contentOffset.y + text.adjustedContentInset.top + 12)
-        return text.closestPosition(to: top).flatMap {
-            text.textLocation(at: text.offset(from: text.beginningOfDocument, to: $0))
-        }.map { $0.lineNumber + 1 }
-    }
-
-    /// `goToLine` and `scrollRangeToVisible` lay out every line above first, which takes a third
-    /// of a second for line 5,000, and stop with the line at the bottom edge.
-    private func scroll(to line: Int, atTop: Bool) {
-        guard let location = location(of: line) else { return }
-        // Lines are as tall as they wrap, which is only known once they are laid out.
-        for _ in 0..<8 {
-            let before = text.contentOffset.y
-            guard let position = text.position(from: text.beginningOfDocument, offset: location) else { return }
-            let caret = text.caretRect(for: position)
-            let inset = text.adjustedContentInset
-            let room = text.bounds.height - inset.top - inset.bottom
-            let wanted = atTop ? caret.minY - 12 : caret.midY - room / 2
-            let last = max(0, text.contentSize.height - room)
-            text.contentOffset.y = min(max(0, wanted), last) - inset.top
-            text.layoutIfNeeded()
-            // Its lines are in a view inside it, which that doesn't always reach.
-            for view in text.subviews {
-                view.setNeedsLayout()
-                view.layoutIfNeeded()
-            }
-            if abs(text.contentOffset.y - before) < 1 { break }
+        let y = text.contentOffset.y + text.contentInset.top + 12
+        return text.closestPosition(to: CGPoint(x: Self.inset.left + 1, y: y)).flatMap {
+            source?.line(at: text.offset(from: text.beginningOfDocument, to: $0))
         }
     }
 
-    func textViewDidChangeSelection(_ textView: TextView) {
-        let range = textView.selectedRange
-        guard range.length > 0, let picked = textView.text(in: range),
-              let first = textView.textLocation(at: range.location)?.lineNumber,
-              // A selection to the end of a line can reach the start of the next.
-              let last = textView.textLocation(at: range.upperBound - 1)?.lineNumber else {
+    private func scroll(to line: Int, atTop: Bool) {
+        guard let location = source?.range(of: line...line)?.location,
+              let position = text.position(from: text.beginningOfDocument, offset: location) else { return }
+        let layout = text.layoutManager, inset = text.contentInset, margin = text.textContainerInset
+        layout.ensureLayout(for: text.textContainer)
+        let room = text.bounds.height - inset.top - inset.bottom
+        let caret = text.caretRect(for: position)
+        let wanted = atTop ? caret.minY - 12 : caret.midY - room / 2
+        // `contentSize` can be nothing yet.
+        let height = layout.usedRect(for: text.textContainer).height + margin.top + margin.bottom
+        let goal = min(max(0, wanted), max(0, height - room)) - inset.top
+        // The view's first layout puts it back at the top.
+        for _ in 0..<2 where text.contentOffset.y != goal {
+            text.contentOffset.y = goal
+            text.layoutIfNeeded()
+        }
+    }
+
+    /// Move sideways if `range` isn't all in view.
+    func showSideways(_ range: UITextRange, animated: Bool = !UIAccessibility.isReduceMotionEnabled) {
+        let place = text.firstRect(for: range)
+        guard !place.isNull, place.minX.isFinite, place.width.isFinite else { return }
+        let seen = sideways.contentOffset.x...(sideways.contentOffset.x + sideways.bounds.width - 16)
+        guard !(seen.contains(place.minX) && seen.contains(place.maxX)) else { return }
+        // With some of what is before it.
+        let wanted = place.maxX <= sideways.bounds.width - 16 ? 0 : place.minX - 48
+        let last = max(0, sideways.contentSize.width - sideways.bounds.width)
+        sideways.setContentOffset(CGPoint(x: min(max(0, wanted), last), y: 0), animated: animated)
+    }
+
+    func textViewDidChangeSelection(_ view: UITextView) {
+        let range = view.selectedRange
+        guard range.length > 0, let source else {
             model.selection = nil
             return
         }
-        model.selection = .init(text: picked, lines: first + 1...max(first, last) + 1)
+        // A selection to the end of a line can reach the start of the next.
+        model.selection = .init(
+            text: (view.text as NSString).substring(with: range),
+            lines: source.line(at: range.location)...source.line(at: range.upperBound - 1))
+    }
+}
+
+/// The numbers of the lines that show.
+private final class LineNumbers: UIView {
+    weak var view: SourceTextView?
+    private var source: ParsedSource?
+    private var font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private var width: CGFloat = 0
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = .systemBackground
+        contentMode = .redraw
+        isUserInteractionEnabled = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: width, height: UIView.noIntrinsicMetric) }
+
+    func show(_ source: ParsedSource) {
+        self.source = source
+        font = .monospacedSystemFont(ofSize: source.font.pointSize - 2, weight: .regular)
+        let digits = max(2, String(source.lineCount).count)
+        width = ceil((String(repeating: "0", count: digits) as NSString).size(withAttributes: [.font: font]).width) + 14
+        invalidateIntrinsicContentSize()
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let text = view?.text, let source, text.textStorage.length > 0 else { return }
+        let layout = text.layoutManager, length = text.textStorage.length
+        let top = text.contentOffset.y - text.textContainerInset.top
+        let shown = layout.glyphRange(
+            forBoundingRect: CGRect(x: 0, y: top, width: text.bounds.width, height: bounds.height), in: text.textContainer)
+        let characters = layout.characterRange(forGlyphRange: shown, actualGlyphRange: nil)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.secondaryLabel]
+        // On one baseline with the code.
+        let drop = source.font.ascender - font.ascender
+        for line in source.line(at: characters.location)...source.line(at: max(characters.location, characters.upperBound - 1)) {
+            let start = source.starts[line - 1]
+            // After a last line break there is a line, but no glyph.
+            let place = start < length
+                ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: nil)
+                : layout.extraLineFragmentRect
+            let number = String(line) as NSString
+            let x = bounds.width - 6 - number.size(withAttributes: attributes).width
+            number.draw(at: CGPoint(x: x, y: place.minY - top + drop), withAttributes: attributes)
+        }
+    }
+}
+
+/// What Find searches: the text, which can't move sideways to a match by itself.
+@MainActor
+private final class SearchedSource: NSObject, @MainActor UITextSearching, UIFindInteractionDelegate {
+    typealias DocumentIdentifier = AnyHashable?
+
+    private weak var view: SourceTextView?
+    private var text: UITextView? { view?.text }
+
+    init(view: SourceTextView) { self.view = view }
+
+    func findInteraction(_ interaction: UIFindInteraction, sessionFor view: UIView) -> UIFindSession? {
+        UITextSearchingFindSession(searchableObject: self)
+    }
+
+    var supportsTextReplacement: Bool { false }
+    var selectedTextRange: UITextRange? { text?.selectedTextRange }
+
+    func compare(_ found: UITextRange, toRange: UITextRange, document: AnyHashable??) -> ComparisonResult {
+        text?.compare(found, toRange: toRange, document: document) ?? .orderedSame
+    }
+
+    func performTextSearch(
+        queryString: String, options: UITextSearchOptions, resultAggregator: UITextSearchAggregator<AnyHashable?>
+    ) {
+        text?.performTextSearch(queryString: queryString, options: options, resultAggregator: resultAggregator)
+    }
+
+    func decorate(foundTextRange: UITextRange, document: AnyHashable??, usingStyle style: UITextSearchFoundTextStyle) {
+        text?.decorate(foundTextRange: foundTextRange, document: document, usingStyle: style)
+    }
+
+    func clearAllDecoratedFoundText() { text?.clearAllDecoratedFoundText() }
+
+    func scrollRangeToVisible(_ range: UITextRange, inDocument document: AnyHashable??) {
+        text?.scrollRangeToVisible(range, inDocument: document)
+        view?.showSideways(range)
     }
 }

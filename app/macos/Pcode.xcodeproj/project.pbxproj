@@ -65,6 +65,7 @@
 		AC0DE0000000000000000104 /* Shared Names */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Names"; path = ../shared/Names; sourceTree = "<group>"; };
 		AC0DE0000000000000000105 /* Shared Usage */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Usage"; path = ../shared/Usage; sourceTree = "<group>"; };
 		ACD1C70000000000000000F3 /* Shared CI */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared CI"; path = ../shared/CI; sourceTree = "<group>"; };
+		ACD1C70000000000000000F4 /* Shared Code */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Code"; path = ../shared/Code; sourceTree = "<group>"; };
 		ACD1C70000000000000000F2 /* Shared Streaming */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Streaming"; path = ../shared/Streaming; sourceTree = "<group>"; };
 		ACD1C70000000000000000F1 /* Shared Speech */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Speech"; path = ../shared/Speech; sourceTree = "<group>"; };
 		AC0DE0000000000000000103 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
@@ -101,6 +102,7 @@
 				AC0DE0000000000000000104 /* Shared Names */,
 				AC0DE0000000000000000105 /* Shared Usage */,
 				ACD1C70000000000000000F3 /* Shared CI */,
+				ACD1C70000000000000000F4 /* Shared Code */,
 				ACD1C70000000000000000F2 /* Shared Streaming */,
 				ACD1C70000000000000000F1 /* Shared Speech */,
 				AC0DE000000000000000001C /* Tests */,
@@ -176,6 +178,7 @@
 				AC0DE0000000000000000104 /* Shared Names */,
 				AC0DE0000000000000000105 /* Shared Usage */,
 				ACD1C70000000000000000F3 /* Shared CI */,
+				ACD1C70000000000000000F4 /* Shared Code */,
 				ACD1C70000000000000000F2 /* Shared Streaming */,
 				ACD1C70000000000000000F1 /* Shared Speech */,
 			);
