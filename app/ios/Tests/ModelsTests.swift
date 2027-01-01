@@ -1053,6 +1053,7 @@ struct ModelsTests {
         #expect(StartSettings(contextLimit: 700_000, sandbox: false).payload(small)
             == StartSettings(contextLimit: 200_000, sandbox: false))
         #expect(StartSettings().payload(nil) == StartSettings())
+        #expect(StartSettings().payload(StartOptions(sandbox: false, context: nil)) == StartSettings())
         let unknown = try decode(#"{"type": "done", "tag": "t", "error": "", "options": {"sandbox": false, "context": null}}"#)
         #expect(unknown == .done(
             tag: "t", error: "", session: nil, options: StartOptions(sandbox: false, context: nil)))

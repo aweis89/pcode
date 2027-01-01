@@ -18,12 +18,13 @@ struct StartSettings: Equatable {
     var contextLimit: Int?
     var sandbox: Bool?
 
-    /// What to ask the Mac for. The sandbox goes along unchanged too: a session must not run
-    /// without the one that was on screen. Without `options` only what was changed is known.
+    /// What to ask the Mac for. A sandbox that is on by default goes along too: a session must not
+    /// run without the one that was on screen. One that is off doesn't, so the Mac's own word
+    /// counts if it has been turned on since.
     func payload(_ options: StartOptions?) -> StartSettings {
         StartSettings(
             contextLimit: contextLimit.map { options?.context?.clamped($0) ?? $0 },
-            sandbox: sandbox ?? options?.sandbox)
+            sandbox: sandbox ?? (options?.sandbox == true ? true : nil))
     }
 }
 

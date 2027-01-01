@@ -61,7 +61,7 @@ def _window(workspace: Path, model: str) -> int | None:
             return None
     if is_auto(model):
         # Which one it picks isn't known yet. A limit over that one's window is its window.
-        windows = [context_window(name) for name in model_order(active_providers(None))]
+        windows = [context_window(name) for name in model_order(active_providers(None), workspace)]
         return max((window for window in windows if window), default=None)
     return context_window(model) if model else None
 
@@ -96,7 +96,7 @@ async def limit_context(entry: HostEntry, tokens: int) -> str:
         state = (await request_host(entry, "peek"))["context_limit"]
     except (HostError, RemoteError, OSError) as error:
         return f"Could not set the context limit: {error}"
-    # None when the window turned out to be unknown: nothing to limit, and no reason to fail.
+    # None while the model's window isn't known. The session has the limit all the same.
     if state is not None and state["limit"] != min(tokens, state["maximum"]):
         return "Could not set the context limit."
     return ""

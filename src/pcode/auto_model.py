@@ -254,22 +254,22 @@ def is_offered(providers: Iterable[str]) -> bool:
     return len(subscriptions(providers)) > 1
 
 
-def custom_order() -> list[str]:
+def custom_order(workspace: Path | None = None) -> list[str]:
     from pcode.preferences import load_preferences
 
-    names = load_preferences().get("auto_model_order", "").split(",")
+    names = load_preferences(workspace=workspace).get("auto_model_order", "").split(",")
     return list(dict.fromkeys(name.strip() for name in names if name.strip()))
 
 
-def model_order(providers: Iterable[str]) -> list[str]:
+def model_order(providers: Iterable[str], workspace: Path | None = None) -> list[str]:
     """Every model Auto considers, best first, `-latest` names resolved."""
     from pcode.models import resolve_latest
     from pcode.preferences import load_preferences
 
-    if custom := custom_order():
+    if custom := custom_order(workspace):
         return list(dict.fromkeys(resolve_latest(name) for name in custom))
     order = []
-    own = str(load_preferences().get("model") or "").strip()
+    own = str(load_preferences(workspace=workspace).get("model") or "").strip()
     own_provider = own.partition(":")[0].partition("@")[0]
     if ":" in own and own_provider in USAGE_PROVIDERS:
         order.append(own)

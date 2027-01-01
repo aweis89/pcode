@@ -12,7 +12,7 @@ from test_session_host import Script, start_host, stop_host
 from test_session_host import host_dir as host_dir
 
 from pcode import mobile
-from pcode.mobile_options import host_flags, start_options, start_problem
+from pcode.mobile_options import host_flags, limit_context, start_options, start_problem
 from pcode.preferences import update_preferences
 from pcode.remote import request_host
 
@@ -57,6 +57,23 @@ def test_only_sound_values_reach_the_host():
     assert [host_flags({"sandbox": value}) for value in (None, True, False)] == [
         (), ("--sandbox",), ("--no-sandbox",),
     ]  # fmt: skip
+
+
+def test_a_limit_set_before_the_window_is_known_is_kept(tmp_path, host_dir, monkeypatch):
+    monkeypatch.delenv("PCODE_CONTEXT_WINDOW")
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            assert await limit_context(host.entry, 120_000) == ""
+            assert (await request_host(host.entry, "peek"))["context_limit"] is None
+            monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "300000")
+            state = (await request_host(host.entry, "peek"))["context_limit"]
+            assert (state["limit"], state["own"]) == (120_000, True)
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
 
 
 def test_a_session_starts_with_what_was_set_on_the_phone(tmp_path, host_dir, monkeypatch):

@@ -136,8 +136,12 @@ class ContextLimit:
         )
 
     def set(self, tokens: int | None) -> None:
-        """Compact this session at `tokens`, leaving the default alone; None follows it."""
-        if self.state() is None:
+        """Compact this session at `tokens`, leaving the default alone; None follows it.
+
+        Kept also while the model's window isn't known, which a host just started may
+        still be asking for.
+        """
+        if not hasattr(self.runtime, "set_context_limit") or self.controller.startup_pending:
             return
         self.runtime.set_context_limit(None if tokens is None else parse_token_count(str(tokens)))
         self._record()
