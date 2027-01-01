@@ -62,7 +62,7 @@ struct LaunchRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if launch.problem == nil {
-                RunningDot()
+                RunningDot().accessibilityHidden(true)
             } else {
                 Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
             }

@@ -344,7 +344,7 @@ struct RunningDot: View {
                 dot
             } else {
                 dot.phaseAnimator([false, true]) { content, dimmed in
-                    content.opacity(dimmed ? 0.55 : 1)
+                    content.opacity(dimmed ? 0.75 : 1)
                 } animation: { _ in
                     .easeInOut(duration: 1.2)
                 }
