@@ -565,6 +565,8 @@ struct FittedScroll<Content: View>: View {
             .hidden()
             .accessibilityHidden(true)
             .frame(maxHeight: maxHeight, alignment: .top)
+            // Or the frame takes any spare height it is offered, up to its cap.
+            .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .top) {
                 ScrollView { laidOut }
                     .scrollBounceBehavior(.basedOnSize)
