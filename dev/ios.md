@@ -195,7 +195,11 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **Runestone draws source files,** read only. It is pinned to 0.5.2 with `TreeSitterLanguages`
   0.1.10: later grammars need Runestone's `main`. Its `goToLine` and `scrollRangeToVisible` lay out
   every line above (a third of a second for line 5,000 on an iPhone Air), so `SourceReader` sets the
-  offset itself. Each grammar adds to the app, Swift's the most at 2.5 MB; other files show plain.
+  offset itself. Each grammar adds to the app, SQL's the most at 5 MB and C#'s 4; other files show plain.
+- **Diffs and code blocks get their colors on the phone** (`CodeColors.swift`), after the text shows.
+  A diff's old and new lines are read apart, hunk by hunk. A hunk that begins inside a long string or
+  comment can get wrong colors: the Mac has the whole files, but a diff joins commits, uncommitted
+  work and recorded edits, each with files of its own.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
   `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
   together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`
