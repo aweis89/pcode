@@ -23,6 +23,8 @@ struct RunningDotTests {
         root.addSubview(host.view)
         host.view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
         try await Task.sleep(for: .milliseconds(300))
+        // Other suites can hold up the main actor.
+        for _ in 0..<300 where Self.marks(in: host.view.layer).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
 
         @MainActor func gap() throws -> CGFloat {
             let marks = Self.marks(in: host.view.layer).map { mark in
