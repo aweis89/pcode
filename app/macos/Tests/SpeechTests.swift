@@ -503,11 +503,15 @@ struct SpeechTests {
         buffer.frameLength = 32
         for channel in 0..<2 { for i in 0..<32 { buffer.floatChannelData![channel][i] = Float(i + channel * 100) } }
         guard #available(macOS 26.0, *) else { return }
-        let copy = try #require(SpeechEngine.copy(buffer))
+        let copy = try #require(SpeechEngine.copy(buffer, as: format))
+        let mono = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let voice = try #require(SpeechEngine.copy(buffer, as: mono))
         buffer.floatChannelData![1][31] = 0  // the engine reuses its buffer
         #expect(copy.frameLength == 32)
         #expect(copy.floatChannelData![0][5] == 5)
         #expect(copy.floatChannelData![1][31] == 131)
+        #expect(voice.format.channelCount == 1)
+        #expect(voice.floatChannelData![0][31] == 31)
     }
 
     // MARK: Learning from corrections

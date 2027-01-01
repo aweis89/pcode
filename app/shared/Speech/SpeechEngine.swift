@@ -55,7 +55,7 @@ final class SpeechEngine: SpeechTranscribing {
         let buffer: AVAudioPCMBuffer
     }
 
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     /// Audio straight from the microphone, waiting for the model.
@@ -71,6 +71,13 @@ final class SpeechEngine: SpeechTranscribing {
     private var finishing = false
     private var cancelled = false
     private var routeObserver: NSObjectProtocol?
+    #if os(iOS)
+    /// The input node's formats and the microphone in use when the tap was installed.
+    private var tapFormats = [AVAudioFormat]()
+    private var microphone: String?
+    private var restarts = 0
+    private var restarting = false
+    #endif
     private let events: SpeechEvents
 
     nonisolated static var isAvailable: Bool { SpeechTranscriber.isAvailable }
@@ -153,29 +160,120 @@ final class SpeechEngine: SpeechTranscribing {
         try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker])
         try session.setActive(true)
         sessionActive = true
+        microphone = session.currentRoute.inputs.first?.uid
+        restarts = 0
+        enableVoiceProcessing()
         #endif
+        let (audio, continuation) = AsyncStream.makeStream(of: Sample.self)
+        heard = continuation
+        observeConfiguration()
+        let natural: AVAudioFormat
+        do {
+            natural = try startEngine(into: continuation)
+        } catch {
+            #if os(iOS)
+            guard audioEngine.inputNode.isVoiceProcessingEnabled else { throw error }
+            replaceEngine()
+            natural = try startEngine(into: continuation)
+            #else
+            throw error
+            #endif
+        }
+        events.listening(true)
+        return (audio, natural)
+    }
+
+    /// Taps the microphone into `queue`, and returns the format the queue gets.
+    private func startEngine(into queue: AsyncStream<Sample>.Continuation) throws -> AVAudioFormat {
         let node = audioEngine.inputNode
         let natural = node.outputFormat(forBus: 0)
         guard natural.sampleRate > 0, natural.channelCount > 0 else { throw Failure.noMicrophone }
-        let (audio, continuation) = AsyncStream.makeStream(of: Sample.self)
-        heard = continuation
+        var kept = natural
+        #if os(iOS)
+        if node.isVoiceProcessingEnabled {
+            // The voice is in the first channel; any others are the processor's own.
+            let speaker = audioEngine.outputNode.outputFormat(forBus: 0)
+            guard speaker.sampleRate > 0, speaker.channelCount > 0,
+                let mono = AVAudioFormat(standardFormatWithSampleRate: natural.sampleRate, channels: 1)
+            else { throw Failure.noAudioFormat }
+            kept = mono
+            // Voice processing runs input and output as a pair, so the output needs a source,
+            // even a silent one.
+            audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
+        }
+        tapFormats = [node.inputFormat(forBus: 0), natural]
+        #endif
         node.installTap(
             onBus: 0, bufferSize: 1024, format: natural,
-            block: Self.tap(onLevel: events.level, into: continuation))
+            block: Self.tap(onLevel: events.level, keeping: kept, into: queue))
         tapInstalled = true
+        audioEngine.prepare()
+        try audioEngine.start()
+        return kept
+    }
+
+    private func observeConfiguration() {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
         routeObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.cancelled else { return }
+                #if os(iOS)
+                // The engine waits for this to return, so it can't be replaced from in here.
+                Task { await self.recover() }
+                #else
                 self.events.interrupted()
+                #endif
             }
         }
-        audioEngine.prepare()
-        try audioEngine.start()
-        events.listening(true)
-        return (audio, natural)
     }
+
+    #if os(iOS)
+    /// Suppresses background noise. It changes the input format, so it comes before anything
+    /// reads that. Dictation still works without it.
+    private func enableVoiceProcessing() {
+        guard !audioEngine.inputNode.isVoiceProcessingEnabled else { return }
+        try? audioEngine.inputNode.setVoiceProcessingEnabled(true)
+    }
+
+    /// A new engine without voice processing. An engine can hold on to formats that no longer
+    /// match the hardware, and tapping with one of those crashes.
+    private func replaceEngine() {
+        removeTap()
+        audioEngine.stop()
+        audioEngine = AVAudioEngine()
+        observeConfiguration()
+    }
+
+    /// Voice processing can settle on another format just after the engine starts, which stops
+    /// the engine or leaves the tap silent. Starts it again, in the end without voice
+    /// processing. A different microphone interrupts dictation instead.
+    private func recover() async {
+        guard !restarting else { return }
+        restarting = true
+        defer { restarting = false }
+        while true {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !cancelled, let heard else { return }
+            guard AVAudioSession.sharedInstance().currentRoute.inputs.first?.uid == microphone, restarts < 4
+            else { break }
+            let node = audioEngine.inputNode
+            let formats = [node.inputFormat(forBus: 0), node.outputFormat(forBus: 0)]
+            if tapInstalled, audioEngine.isRunning, formats == tapFormats { return }
+            restarts += 1
+            if restarts < 3, formats[0].sampleRate == formats[1].sampleRate {
+                removeTap()
+                audioEngine.stop()
+            } else {
+                replaceEngine()
+                if restarts < 4 { enableVoiceProcessing() }
+            }
+            if (try? startEngine(into: heard)) != nil { return }
+        }
+        events.interrupted()
+    }
+    #endif
 
     /// Stops listening and returns the finalized text, first letting the model load and catch
     /// up with what was said. Callers bound the wait with a deadline and keep what was on
@@ -206,13 +304,16 @@ final class SpeechEngine: SpeechTranscribing {
         await analyzer?.cancelAndFinishNow()
     }
 
+    private func removeTap() {
+        guard tapInstalled else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+    }
+
     private func stopAudio() {
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
         routeObserver = nil
-        if tapInstalled {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
-        }
+        removeTap()
         audioEngine.stop()
         #if os(iOS)
         if sessionActive {
@@ -226,22 +327,32 @@ final class SpeechEngine: SpeechTranscribing {
 
     /// The tap block, made outside the main actor: it runs on the audio thread.
     nonisolated private static func tap(
-        onLevel: @escaping @Sendable (Float) -> Void, into queue: AsyncStream<Sample>.Continuation
+        onLevel: @escaping @Sendable (Float) -> Void, keeping format: AVAudioFormat,
+        into queue: AsyncStream<Sample>.Continuation
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             onLevel(level(of: buffer))
             // The engine may reuse its buffer once this returns.
-            if let kept = copy(buffer) { queue.yield(Sample(buffer: kept)) }
+            if let kept = copy(buffer, as: format) { queue.yield(Sample(buffer: kept)) }
         }
     }
 
-    /// Converts `audio` in order until it ends, then ends `input`.
+    /// Converts `audio` in order until it ends, then ends `input`. The microphone's format can
+    /// change on the way, when the engine restarts.
     nonisolated private static func pump(
         _ audio: AsyncStream<Sample>, converter: sending AVAudioConverter?, format: AVAudioFormat,
         into input: AsyncStream<AnalyzerInput>.Continuation, onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?
     ) -> Task<Void, Never> {
         Task.detached(priority: .userInitiated) {
+            var converter = converter
             for await sample in audio {
+                let natural = sample.buffer.format
+                if natural == format {
+                    converter = nil
+                } else if converter?.inputFormat != natural {
+                    guard let made = AVAudioConverter(from: natural, to: format) else { continue }
+                    converter = made
+                }
                 if let converted = convert(sample.buffer, with: converter, to: format) {
                     onAudio?(converted)
                     input.yield(AnalyzerInput(buffer: converted))
@@ -251,8 +362,10 @@ final class SpeechEngine: SpeechTranscribing {
         }
     }
 
-    nonisolated static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+    /// `format` may have fewer channels than the buffer, which keeps the first ones. Otherwise
+    /// the two must match.
+    nonisolated static func copy(_ buffer: AVAudioPCMBuffer, as format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength) else { return nil }
         copy.frameLength = buffer.frameLength
         let from = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
         let to = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
