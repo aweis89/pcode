@@ -326,13 +326,24 @@ struct ModelsTests {
         var rows = [row("ask", "prompt")]
         #expect(work(rows)?.title == "Thinking")
         #expect(TranscriptItem.items(rows, isWorking: true, isWaiting: true).map(\.id) == ["ask"])
+        // Thinking alone stays on Thinking; once any action runs, it stays on Working without
+        // flashing command names or jumping back to Thinking between calls.
+        #expect(work(rows + [row("t", "thinking", state: "running")])?.title == "Thinking")
+        #expect(work(rows + [row("a", "tool", state: "running")])?.title == "Working")
+        #expect(work(rows + [row("a", "tool", state: "done")])?.title == "Working")
+        var trimmedPrompt = row("ask", "prompt")
+        trimmedPrompt.omitted = 2
+        #expect(work([trimmedPrompt])?.title == "Working")
         rows += [row("a", "tool", state: "done"), row("so far", "answer", final: false)]
         // Until a step follows it, it may be the answer.
         #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask", "so far"])
         #expect(work(rows)?.title == "Answering" && work(rows)?.progress == nil)
+        // Answering wins even if an earlier background tool is still marked running.
+        #expect(work([row("ask", "prompt"), row("bg", "tool", state: "running"),
+                      row("reply", "answer", state: "running", final: false)])?.title == "Answering")
         rows.append(row("b", "tool", state: "running"))
         #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask"])
-        #expect(work(rows)?.title == "b" && work(rows)?.progress == "so far")
+        #expect(work(rows)?.title == "Working" && work(rows)?.progress == "so far")
     }
 
     @Test func aReplyDuringATurnAndALaterTurnKeepTheirPlaces() {

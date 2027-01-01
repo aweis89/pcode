@@ -15,6 +15,7 @@ struct WorkLine: View {
                         .lineLimit(1)
                     if !work.summary.isEmpty {
                         Text("· \(work.summary)").foregroundStyle(.secondary).lineLimit(1)
+                            .monospacedDigit()
                             .layoutPriority(1)
                     }
                     if !work.steps.isEmpty {

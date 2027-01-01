@@ -63,11 +63,12 @@ struct Work: Identifiable, Equatable {
 
     private var tools: [Row] { steps.filter { $0.kind == "tool" } }
 
-    /// What it is doing now, or did.
+    /// What it is doing now, or did. Never names individual running commands in the scrollback,
+    /// so bursts of fast calls stay calm while the Steps sheet lists each one.
     var title: String {
         if isRunning {
-            if let tool = tools.last(where: { $0.state == "running" }) { return tool.name }
-            return isAnswering ? "Answering" : "Thinking"
+            if isAnswering { return "Answering" }
+            return tools.isEmpty && omitted == 0 ? "Thinking" : "Working"
         }
         if let seconds, seconds >= 1 { return "Worked \(Self.duration(seconds))" }
         return "Worked"
