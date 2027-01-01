@@ -75,7 +75,8 @@ struct SentQuote: View {
     init(_ quote: PromptQuote) {
         // Name files as the message itself does, not by path.
         let passage = SentMessage(quote.text)
-        text = passage.text.isEmpty ? passage.files.map(\.name).joined(separator: ", ") : passage.text
+        let unnamed = passage.files.map(\.name).filter { !passage.text.contains($0) }
+        text = ([passage.text] + unnamed).filter { !$0.isEmpty }.joined(separator: "\n")
         label = quote.origin.label(turnPrompt: SentMessage(quote.turnPrompt).text)
     }
 
@@ -97,7 +98,7 @@ struct SentQuote: View {
             if isLong {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
                     .font(.caption.weight(.medium))
-                    .accessibilityLabel(isOpen ? "Collapse quote" : "Show full quote")
+                    .accessibilityLabel(isOpen ? "Show less of the quote" : "Show more of the quote")
             }
         }
         .padding(.leading, 11)
