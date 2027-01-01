@@ -110,6 +110,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
     private static let inset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 12)
 
     let text: UITextView
+    let layout = MarkingLayout()
     let sideways = UIScrollView()
     private let numbers = LineNumbers()
     private lazy var searched = SearchedSource(view: self)
@@ -128,7 +129,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
         self.model = model
         // The older layout says where each line is, for the numbers. It lays out everything, as its
         // guesses are far off for what it hasn't: 70 ms for 6,700 lines.
-        let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer()
+        let storage = NSTextStorage(), container = NSTextContainer()
         storage.addLayoutManager(layout)
         layout.addTextContainer(container)
         text = UITextView(frame: .zero, textContainer: container)
@@ -182,6 +183,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
         guard self.source !== source else { return }
         self.source = source
         numbers.show(source)
+        layout.marks = [:]
         let styled = NSMutableAttributedString(attributedString: source.text)
         if let lines, let range = source.range(of: lines) {
             styled.addAttribute(.backgroundColor, value: UIColor.systemBlue.withAlphaComponent(0.18), range: range)
@@ -242,9 +244,6 @@ final class SourceTextView: UIView, UITextViewDelegate {
         if view === text { numbers.setNeedsDisplay() } else { placeIndicator() }
     }
 
-    /// What Find starts with.
-    var searchSession: UIFindSession? { searched.findInteraction(finding, sessionFor: text) }
-
     // MARK: VoiceOver
 
     /// The lines that show, one by one. Asked of itself, a text view goes through all of a file.
@@ -283,7 +282,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
     /// The lines in view, and where each is in the text view.
     func shownLines() -> [(line: Int, place: CGRect)] {
         guard let source, text.textStorage.length > 0, text.bounds.height > 0 else { return [] }
-        let layout = text.layoutManager, container = text.textContainer, length = text.textStorage.length
+        let container = text.textContainer, length = text.textStorage.length
         let margin = text.textContainerInset
         let seen = CGRect(
             x: 0, y: text.contentOffset.y - margin.top, width: text.bounds.width, height: text.bounds.height)
@@ -320,7 +319,7 @@ final class SourceTextView: UIView, UITextViewDelegate {
     private func scroll(to line: Int, atTop: Bool) {
         guard let location = source?.range(of: line...line)?.location,
               let position = text.position(from: text.beginningOfDocument, offset: location) else { return }
-        let layout = text.layoutManager, inset = text.contentInset, margin = text.textContainerInset
+        let inset = text.contentInset, margin = text.textContainerInset
         layout.ensureLayout(for: text.textContainer)
         let room = text.bounds.height - inset.top - inset.bottom
         let caret = text.caretRect(for: position)
@@ -335,16 +334,22 @@ final class SourceTextView: UIView, UITextViewDelegate {
         }
     }
 
-    /// Move sideways if `range` isn't all in view.
-    func showSideways(_ range: UITextRange, animated: Bool = !UIAccessibility.isReduceMotionEnabled) {
-        let place = text.firstRect(for: range)
-        guard !place.isNull, place.minX.isFinite, place.width.isFinite else { return }
+    /// Bring `range` into view, whichever way it is out of it.
+    func show(_ range: NSRange, animated: Bool = !UIAccessibility.isReduceMotionEnabled) {
+        guard let source, range.length > 0 else { return }
+        let margin = text.textContainerInset
+        let place = layout.boundingRect(
+            forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: text.textContainer
+        ).offsetBy(dx: margin.left, dy: margin.top)
+        let top = text.contentOffset.y + text.contentInset.top
+        let bottom = text.contentOffset.y + text.bounds.height - text.contentInset.bottom
+        if place.minY < top || place.maxY > bottom { scroll(to: source.line(at: range.location), atTop: false) }
         let seen = sideways.contentOffset.x...(sideways.contentOffset.x + sideways.bounds.width - 16)
         guard !(seen.contains(place.minX) && seen.contains(place.maxX)) else { return }
         // With some of what is before it.
-        let wanted = place.maxX <= sideways.bounds.width - 16 ? 0 : place.minX - 48
+        let wantedX = place.maxX <= sideways.bounds.width - 16 ? 0 : place.minX - 48
         let last = max(0, sideways.contentSize.width - sideways.bounds.width)
-        sideways.setContentOffset(CGPoint(x: min(max(0, wanted), last), y: 0), animated: animated)
+        sideways.setContentOffset(CGPoint(x: min(max(0, wantedX), last), y: 0), animated: animated)
     }
 
     func textViewDidChangeSelection(_ view: UITextView) {
@@ -357,6 +362,31 @@ final class SourceTextView: UIView, UITextViewDelegate {
         model.selection = .init(
             text: (view.text as NSString).substring(with: range),
             lines: source.line(at: range.location)...source.line(at: range.upperBound - 1))
+    }
+}
+
+/// Marks parts of the text without changing it, which would lay it out again for each.
+final class MarkingLayout: NSLayoutManager {
+    var marks: [NSRange: UIColor] = [:]
+
+    func mark(_ range: NSRange, _ color: UIColor?) {
+        marks[range] = color
+        invalidateDisplay(forCharacterRange: range)
+    }
+
+    override func drawBackground(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphs, at: origin)
+        guard !marks.isEmpty, let container = textContainers.first else { return }
+        let shown = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        for (range, color) in marks where NSIntersectionRange(range, shown).length > 0 {
+            color.setFill()
+            enumerateEnclosingRects(
+                forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil),
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
+            ) { place, _ in
+                UIBezierPath(roundedRect: place.offsetBy(dx: origin.x, dy: origin.y), cornerRadius: 3).fill()
+            }
+        }
     }
 }
 
@@ -402,11 +432,14 @@ private final class LineNumbers: UIView {
     }
 }
 
-/// What Find searches: the text, which can't move sideways to a match by itself.
+/// What Find searches, marks and goes to. A text view does that only for its own Find, which
+/// can't move sideways to a match.
 @MainActor
-private final class SearchedSource: NSObject, @MainActor UITextSearching, UIFindInteractionDelegate {
+final class SearchedSource: NSObject, @MainActor UITextSearching, UIFindInteractionDelegate {
     typealias DocumentIdentifier = AnyHashable?
 
+    /// Each is marked, and nobody goes through more.
+    private static let mostMatches = 2_000
     private weak var view: SourceTextView?
     private var text: UITextView? { view?.text }
 
@@ -420,23 +453,62 @@ private final class SearchedSource: NSObject, @MainActor UITextSearching, UIFind
     var selectedTextRange: UITextRange? { text?.selectedTextRange }
 
     func compare(_ found: UITextRange, toRange: UITextRange, document: AnyHashable??) -> ComparisonResult {
-        text?.compare(found, toRange: toRange, document: document) ?? .orderedSame
+        text?.compare(found.start, to: toRange.start) ?? .orderedSame
     }
 
     func performTextSearch(
         queryString: String, options: UITextSearchOptions, resultAggregator: UITextSearchAggregator<AnyHashable?>
     ) {
-        text?.performTextSearch(queryString: queryString, options: options, resultAggregator: resultAggregator)
+        defer { resultAggregator.finishedSearching() }
+        guard let text, !queryString.isEmpty else { return }
+        for found in Self.matches(of: queryString, in: text.text, options: options) {
+            guard let start = text.position(from: text.beginningOfDocument, offset: found.location),
+                  let end = text.position(from: start, offset: found.length),
+                  let range = text.textRange(from: start, to: end) else { return }
+            resultAggregator.foundRange(range, searchString: queryString, document: nil)
+        }
+    }
+
+    static func matches(of query: String, in text: String, options: UITextSearchOptions) -> [NSRange] {
+        let text = text as NSString
+        var found: [NSRange] = [], at = 0
+        func isWord(_ place: Int) -> Bool {
+            guard place >= 0, place < text.length, let scalar = Unicode.Scalar(text.character(at: place)) else { return false }
+            return CharacterSet.alphanumerics.contains(scalar) || scalar == "_"
+        }
+        while found.count < mostMatches {
+            let next = text.range(
+                of: query, options: options.stringCompareOptions, range: NSRange(location: at, length: text.length - at))
+            guard next.length > 0 else { break }
+            at = next.upperBound
+            if options.wordMatchMethod != .contains, isWord(next.location - 1) { continue }
+            if options.wordMatchMethod == .fullWord, isWord(next.upperBound) { continue }
+            found.append(next)
+        }
+        return found
     }
 
     func decorate(foundTextRange: UITextRange, document: AnyHashable??, usingStyle style: UITextSearchFoundTextStyle) {
-        text?.decorate(foundTextRange: foundTextRange, document: document, usingStyle: style)
+        let color: UIColor? = switch style {
+        case .found: .systemYellow.withAlphaComponent(0.3)
+        case .highlighted: .systemOrange.withAlphaComponent(0.65)
+        default: nil
+        }
+        if let range = range(foundTextRange) { view?.layout.mark(range, color) }
     }
 
-    func clearAllDecoratedFoundText() { text?.clearAllDecoratedFoundText() }
+    func clearAllDecoratedFoundText() {
+        guard let layout = view?.layout else { return }
+        for range in layout.marks.keys { layout.mark(range, nil) }
+    }
 
     func scrollRangeToVisible(_ range: UITextRange, inDocument document: AnyHashable??) {
-        text?.scrollRangeToVisible(range, inDocument: document)
-        view?.showSideways(range)
+        if let range = self.range(range) { view?.show(range) }
+    }
+
+    private func range(_ range: UITextRange) -> NSRange? {
+        guard let text else { return nil }
+        let start = text.offset(from: text.beginningOfDocument, to: range.start)
+        return NSRange(location: start, length: text.offset(from: range.start, to: range.end))
     }
 }

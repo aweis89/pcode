@@ -192,15 +192,21 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   Files that usually hold secrets, `.git` and a session in the home folder are left out. A name
   without its folders counts when one file that Git does not ignore fits it. In a worktree that is gone, the main
   checkout's copy opens and says so.
-- **Runestone draws source files,** read only. It is pinned to 0.5.2 with `TreeSitterLanguages`
-  0.1.10: later grammars need Runestone's `main`. Its `goToLine` and `scrollRangeToVisible` lay out
-  every line above (a third of a second for line 5,000 on an iPhone Air), so `SourceReader` sets the
-  offset itself. Each grammar adds to the app, SQL's the most at 5 MB and C#'s 4; other files show plain.
-- **Diffs and code blocks get their colors on the phone** (`CodeColors.swift`), after the text shows.
-  A diff's old and new lines are read apart, hunk by hunk. A hunk that begins inside a long string or
-  comment can get wrong colors: the Mac has the whole files, but a diff joins commits, uncommitted
-  work and recorded edits, each with files of its own. Lua's scanner keeps its place in globals, so
-  whatever parses a language goes through `SourceLanguage.whileParsing`, one at a time for Lua.
+- **The Mac colors files and diffs** (`code_colors.py`, `mobile_diff.py`), with Pygments. It has the
+  whole files: read without the rest, one in eight of this repo's Python diffs got clearly wrong
+  colors, mostly inside docstrings. A removed line gets its colors from the old version and any
+  other from the new one. Edits Git has no versions of are read hunk by hunk. What each part is goes
+  over as numbers, and the phone picks the colors. Pygments has a process of its own, since a
+  pattern that takes forever would hold up every phone, and is stopped after a few seconds.
+- **Prism colors code blocks on the phone** (`CodeColors.swift`, `app/shared/Code`), as the Mac app
+  does, because an answer's text is still coming in.
+- **A `UITextView` shows source files** (`SourceReader.swift`). It only draws as wide as itself, so it
+  is as wide as the longest line and moves sideways inside a scroll view, with the line numbers
+  beside that. Its own Find can't do that, so `SearchedSource` finds, marks and goes to matches. It uses
+  the older layout (TextKit 1), all of it at once: 70 ms for 6,700 lines, where guessing put line
+  4,000 far off. VoiceOver gets the lines that show, as a text view goes through the whole file.
+  Runestone did this at first. Without its grammars, which made the app 42 MB and not 18, it
+  wasn't worth a fork to give it our colors.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
   `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
   together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`

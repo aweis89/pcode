@@ -656,6 +656,8 @@ final class SessionUITests: XCTestCase {
         app.typeText("measured")
         Thread.sleep(forTimeInterval: 2)
         attach("find")
+        let count = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES '.*[1-9][0-9]* (of|results|matches).*'"))
+        XCTAssertTrue(count.firstMatch.exists, "Find has no matches")
         close.tap()
         XCTAssertTrue(source.waitForNonExistence(timeout: 5))
 

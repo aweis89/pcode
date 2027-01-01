@@ -207,21 +207,34 @@ import UIKit
         #expect(model.selection == nil)
     }
 
-    @Test func findMovesSidewaysToAMatch() throws {
-        let line = String(repeating: "x ", count: 90) + "needle"
-        let (view, _, window) = try reader(ParsedSource("needle\n" + line, colors: [], size: 13))
+    @Test func findGoesToAMatchAndMarksIt() throws {
+        let far = String(repeating: "x ", count: 90) + "needle\n"
+        let text = "needle\n" + String(repeating: "line\n", count: 400) + far + String(repeating: "line\n", count: 400)
+        let (view, _, window) = try reader(ParsedSource(text, colors: [], size: 13))
         defer { window.isHidden = true }
-        let session = try #require(view.searchSession as? UITextSearchingFindSession)
-        func show(_ location: Int) throws {
-            let start = try #require(view.text.position(from: view.text.beginningOfDocument, offset: location))
-            let end = try #require(view.text.position(from: start, offset: 6))
-            view.showSideways(try #require(view.text.textRange(from: start, to: end)), animated: false)
-        }
-        #expect(!session.supportsReplacement)
-        try show(7 + 180)
+        let places = SearchedSource.matches(of: "needle", in: text, options: UITextSearchOptions())
+        #expect(places.count == 2)
+        view.show(places[1], animated: false)
         #expect(view.sideways.contentOffset.x > 500)
-        try show(0)
-        #expect(view.sideways.contentOffset.x == 0)
+        #expect(view.shownLines().contains { $0.line == 402 })
+        // What is in view already doesn't move.
+        let before = view.text.contentOffset
+        view.show(places[1], animated: false)
+        #expect(view.text.contentOffset == before)
+        view.show(places[0], animated: false)
+        #expect(view.sideways.contentOffset.x == 0 && view.shownLines().first?.line == 1)
+
+        let searched = SearchedSource(view: view)
+        let start = view.text.beginningOfDocument
+        let end = try #require(view.text.position(from: start, offset: 6))
+        let range = try #require(view.text.textRange(from: start, to: end))
+        searched.decorate(foundTextRange: range, document: nil, usingStyle: .found)
+        #expect(Array(view.layout.marks.keys) == [places[0]])
+        searched.decorate(foundTextRange: range, document: nil, usingStyle: .normal)
+        #expect(view.layout.marks.isEmpty)
+        searched.decorate(foundTextRange: range, document: nil, usingStyle: .highlighted)
+        searched.clearAllDecoratedFoundText()
+        #expect(view.layout.marks.isEmpty)
     }
 
     @Test func voiceOverReadsTheLinesThatShow() throws {
@@ -238,5 +251,12 @@ import UIKit
         let (end, _, other) = try reader(ParsedSource("a\n", colors: [], size: 13))
         defer { other.isHidden = true }
         #expect((end.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["1, a", "2, blank"])
+    }
+
+    @Test func findSearchesTheText() throws {
+        let text = "measured 😀 Measured remeasured measured_by", options = UITextSearchOptions()
+        func places(_ query: String) -> [Int] { SearchedSource.matches(of: query, in: text, options: options).map(\.location) }
+        #expect(places("measured") == [0, 23, 32])
+        #expect(places("nothing").isEmpty)
     }
 }
