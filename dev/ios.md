@@ -12,6 +12,11 @@ app/ios (SwiftUI) ── WebSocket, encrypted, a key per phone ── pcode mobi
 
 Requires iOS 26 or later. Test [dictation](../docs/app/composer.md#dictation) on a physical phone for microphone routing, interruptions and on-device models.
 
+Opening the microphone takes about 0.3 s on an iPhone Air (audio session 45 ms, voice processing
+105 ms, engine start 145 ms), and the first buffer arrives 0.1 s later. Keeping the engine between
+dictations, or building it ahead of time, was measured and saves nothing: the same work moves into
+`prepare` or `setCategory`.
+
 ```sh
 xcodebuild -downloadPlatform iOS     # once: the simulator, about 9 GB
 pcode mobile                         # leave running

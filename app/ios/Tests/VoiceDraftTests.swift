@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import Testing
 @testable import PcodeMobile
@@ -116,5 +117,19 @@ struct VoiceDraftTests {
         await voice.finish(cleanup: false) { _ in Issue.record("Sent without speech") }
         #expect(!voice.active)
         #expect(voice.problem != nil)
+    }
+
+    /// The engine reuses its buffer, and only the first channel has the voice.
+    @Test func microphoneAudioIsACopyOfTheVoice() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let mono = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
+        buffer.frameLength = 32
+        for channel in 0..<2 { for i in 0..<32 { buffer.floatChannelData![channel][i] = Float(i + channel * 100) } }
+        let voice = try #require(Microphone.copy(buffer, as: mono))
+        buffer.floatChannelData![0][31] = 0
+        #expect(voice.frameLength == 32)
+        #expect(voice.format.channelCount == 1)
+        #expect(voice.floatChannelData![0][31] == 31)
     }
 }

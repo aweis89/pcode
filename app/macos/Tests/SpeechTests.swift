@@ -497,21 +497,32 @@ struct SpeechTests {
         later.close()
     }
 
-    @Test func queuedAudioIsACopy() throws {
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
-        buffer.frameLength = 32
-        for channel in 0..<2 { for i in 0..<32 { buffer.floatChannelData![channel][i] = Float(i + channel * 100) } }
+    @Test func microphoneAudioIsAMonoCopy() throws {
         guard #available(macOS 26.0, *) else { return }
-        let copy = try #require(SpeechEngine.copy(buffer, as: format))
-        let mono = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let voice = try #require(SpeechEngine.copy(buffer, as: mono))
-        buffer.floatChannelData![1][31] = 0  // the engine reuses its buffer
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        var samples = (0..<64).map { Float($0) }  // two interleaved channels
+        let copy = try samples.withUnsafeMutableBytes { bytes in
+            var list = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+            return try #require(Microphone.mono(&list, format: format))
+        }
+        samples[62] = -1  // Core Audio reuses its buffer
         #expect(copy.frameLength == 32)
-        #expect(copy.floatChannelData![0][5] == 5)
-        #expect(copy.floatChannelData![1][31] == 131)
-        #expect(voice.format.channelCount == 1)
-        #expect(voice.floatChannelData![0][31] == 31)
+        #expect(copy.floatChannelData![0][5] == 10)
+        #expect(copy.floatChannelData![0][31] == 62)
+    }
+
+    /// A Bluetooth headset sends exact zeros until it is really listening.
+    @Test func onlyExactSilenceIsNoSound() throws {
+        guard #available(macOS 26.0, *) else { return }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32))
+        buffer.frameLength = 32
+        for i in 0..<32 { buffer.floatChannelData![0][i] = 0 }
+        #expect(!SpeechEngine.hasSound(buffer))
+        buffer.floatChannelData![0][31] = 1e-6
+        #expect(SpeechEngine.hasSound(buffer))
     }
 
     // MARK: Learning from corrections
