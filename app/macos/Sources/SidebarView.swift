@@ -419,8 +419,13 @@ private struct SidebarSessionList: View, Equatable {
             let foldedReadKey = list.groupMode == .status && readCollapsed
                 ? list.readMove.peekFoldedRow(of: readEntries, open: selectedKey)?.row.key
                 : nil
+            let facts = workspace.rowFacts
+            let needingUser = pinnedCollapsed
+                ? Set(sections.first { $0.kind == .pinned }?.entries.map(\.row).filter(facts.needsUser).map(\.key) ?? [])
+                : []
             let visibility = SidebarKeyboardNavigation.FlatVisibility(
                 pinnedCollapsed: pinnedCollapsed,
+                needingUser: needingUser,
                 unreadCollapsed: unreadCollapsed,
                 runningCollapsed: runningCollapsed,
                 readCollapsed: readCollapsed,

@@ -3936,6 +3936,7 @@ final class Workspace: ObservableObject {
             return
         }
         if showingDirectoryPicker { showingDirectoryPicker = false }
+        sidebarList.willStep(to: key)
         activate(row)
     }
 

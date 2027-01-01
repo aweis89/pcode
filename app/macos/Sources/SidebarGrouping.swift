@@ -6,7 +6,8 @@ import SwiftUI
 /// Raw values predate the Sidebar View menu (`folders` was "Project Folders", `flat` was
 /// "Flat List") and stay so saved preferences keep working.
 enum SidebarGroupMode: String, CaseIterable, Equatable {
-    /// Pinned, what needs the user, drafts and unread, above Running and a folded Read section.
+    /// Pinned (whatever their status), what needs the user, drafts and unread, above Running and a
+    /// folded Read section.
     case status = "flat"
     /// What is left to do, above a folded Done section (`SessionDone`).
     case todo = "todo"
@@ -383,7 +384,7 @@ enum SidebarGrouping {
         let sessionID: String?
         let forkedFrom: String?
         let isDraft: Bool
-        let isStarred: Bool
+        var isStarred: Bool
         let activity: SessionPane.Activity
         /// Commands still running; they keep an idle row in `Running`.
         let runningCommands: Int
@@ -779,47 +780,31 @@ enum SidebarGrouping {
         var liveCount: Int { ids.count + countAdjustment }
     }
 
-    /// What the user can act on comes first. Running sits below it, so runs starting and ending
-    /// don't move those rows. Active status takes precedence over pins. Pinned and Read each sort by recency.
+    /// Pins stay together at the top whatever their status, sorted by it: what needs the user,
+    /// unread, running, then the rest by recency. Below them, what the user can act on comes
+    /// first and Running after it, so runs starting and ending don't move those rows.
     static func flatSections<ID: Hashable>(
         _ candidates: [Candidate<ID>],
         sticky: SidebarStickyRow? = nil
     ) -> [FlatSection<ID>] {
         guard !candidates.isEmpty else { return [] }
 
-        var attentionEntries: [(priority: Attention, id: ID)] = []
-        var runningEntries: [(offset: Int, date: Date?, id: ID)] = []
+        var activeEntries: [(priority: Attention, isStarred: Bool, id: ID)] = []
         var idleEntries: [(offset: Int, isDraft: Bool, isStarred: Bool, date: Date?, id: ID)] = []
 
         for (offset, candidate) in candidates.enumerated() {
             if candidate.isDraft {
                 idleEntries.append((offset, true, false, candidate.recencyDate, candidate.id))
-                continue
-            }
-            if let priority = placement(for: candidate, offset: offset, sticky: sticky, inProject: false),
-               priority.reason != .unread || !candidate.isStarred {
-                if priority.reason == .running {
-                    runningEntries.append((offset, priority.date, candidate.id))
-                } else {
-                    attentionEntries.append((priority, candidate.id))
-                }
-                continue
-            }
-            let date = candidate.recencyDate ?? candidate.finishedAt
-            idleEntries.append((offset, false, candidate.isStarred, date, candidate.id))
-        }
-
-        attentionEntries.sort { $0.priority < $1.priority }
-        runningEntries.sort { lhs, rhs in
-            switch (lhs.date, rhs.date) {
-            case let (l?, r?) where l != r: return l < r
-            case (.some, nil): return true
-            case (nil, .some): return false
-            default: return lhs.offset < rhs.offset
+            } else if let priority = placement(for: candidate, offset: offset, sticky: sticky, inProject: false) {
+                activeEntries.append((priority, candidate.isStarred, candidate.id))
+            } else {
+                let date = candidate.recencyDate ?? candidate.finishedAt
+                idleEntries.append((offset, false, candidate.isStarred, date, candidate.id))
             }
         }
 
         // Sort once before splitting out pins.
+        activeEntries.sort { $0.priority < $1.priority }
         idleEntries.sort { lhs, rhs in
             if lhs.isDraft != rhs.isDraft { return lhs.isDraft }
             switch (lhs.date, rhs.date) {
@@ -830,30 +815,18 @@ enum SidebarGrouping {
             }
         }
 
-        var result: [FlatSection<ID>] = []
-        let needsYou = attentionEntries.prefix { $0.priority.reason != .unread }
-        let unread = attentionEntries.dropFirst(needsYou.count)
-        let pinned = idleEntries.filter(\.isStarred).map(\.id)
-        let drafts = idleEntries.filter(\.isDraft).map(\.id)
-        if !pinned.isEmpty {
-            result.append(FlatSection(kind: .pinned, ids: pinned))
+        func active(_ included: (SidebarStickyRow.Reason) -> Bool) -> [ID] {
+            activeEntries.filter { !$0.isStarred && included($0.priority.reason) }.map(\.id)
         }
-        if !needsYou.isEmpty {
-            result.append(FlatSection(kind: .needsYou, ids: needsYou.map(\.id)))
-        }
-        let read = idleEntries.filter { !$0.isStarred && !$0.isDraft }.map(\.id)
-        if !drafts.isEmpty {
-            result.append(FlatSection(kind: .drafts, ids: drafts))
-        }
-        if !unread.isEmpty {
-            result.append(FlatSection(kind: .unread, ids: unread.map(\.id)))
-        }
-        if !runningEntries.isEmpty {
-            result.append(FlatSection(kind: .running, ids: runningEntries.map(\.id)))
-        }
-        if !read.isEmpty {
-            result.append(FlatSection(kind: .read, ids: read))
-        }
+        let sections: [(kind: SidebarFlatSectionKind, ids: [ID])] = [
+            (.pinned, activeEntries.filter(\.isStarred).map(\.id) + idleEntries.filter(\.isStarred).map(\.id)),
+            (.needsYou, active { $0 != .unread && $0 != .running }),
+            (.drafts, idleEntries.filter(\.isDraft).map(\.id)),
+            (.unread, active { $0 == .unread }),
+            (.running, active { $0 == .running }),
+            (.read, idleEntries.filter { !$0.isStarred && !$0.isDraft }.map(\.id)),
+        ]
+        var result = sections.filter { !$0.ids.isEmpty }.map { FlatSection(kind: $0.kind, ids: $0.ids) }
         // Only the selected row can be displayed outside its live section. Reclassify
         // just that row for header counts, never for pagination or navigation.
         if let sticky, let row = candidates.first(where: { $0.key == sticky.key }),
@@ -866,12 +839,12 @@ enum SidebarGrouping {
     }
 
     /// The To Do view: Pinned, To Do (whatever needs the user first, then drafts and the
-    /// rest by recency), Running, and Done, last done first. Reading a reply doesn't move
-    /// its row, so unread isn't a queue here. To Do is always there, even when empty.
+    /// rest by recency), Running, and Done, last done first. Reading a reply only moves a
+    /// pinned row, so unread isn't a queue here. To Do is always there, even when empty.
     static func todoSections<ID: Hashable>(_ candidates: [Candidate<ID>]) -> [FlatSection<ID>] {
         let open = candidates.filter { $0.doneDate == nil }.map { candidate in
             var candidate = candidate
-            candidate.isUnread = false
+            if !candidate.isStarred { candidate.isUnread = false }
             return candidate
         }
         let queues = flatSections(open)

@@ -228,6 +228,7 @@ private struct NotificationCard: View {
                     QuestionForm(
                         draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
                         typingChanged: { typing = $0 })
+                        .padding(.horizontal, -QuestionMetrics.inset)
                         .onReceive(watcher.draft(for: event).$answers) { answers in
                             drafting = answers.contains { !$0.isEmpty }
                         }

@@ -49,12 +49,17 @@ enum Sidebar {
         }
     }
 
-    /// The rows of a section. Folded, only the open session stays, so it is always somewhere.
+    /// The rows of a section. Folded, only the open session stays, so it is always somewhere,
+    /// and in Pinned what needs the user, which never folds.
     /// Folded Read keeps one row either way: the open session, else the last one read.
     static func rows(
-        in section: SessionSection, folded: Bool, open: String?, lastRead: String?
+        in section: SessionSection, folded: Bool, open: String?, lastRead: String?,
+        needsUser: (Session) -> Bool = { _ in false }
     ) -> [Session] {
         guard folded else { return section.sessions }
+        if section.group == .pinned {
+            return section.sessions.filter { needsUser($0) || open.map($0.isNamed) == true }
+        }
         if let open, let row = section.sessions.first(where: { $0.isNamed(open) }) { return [row] }
         guard section.group == .read else { return [] }
         if let row = section.sessions.first(where: { $0.id == lastRead }) { return [row] }
