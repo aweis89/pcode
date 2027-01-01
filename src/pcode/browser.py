@@ -1200,7 +1200,7 @@ class BrowserState:
                 self.session.page = None
                 self.session.pages = []
             # Back from being unused: no news, and nothing to put on screen again.
-            return "" if self.live.reopened else "Started the live browser."
+            return "" if self.live.reopened else "Started Pcode's browser."
         if self.cdp_url is None or self.attached:
             return ""
         if self._launch_lock is None:
@@ -1301,7 +1301,7 @@ class BrowserState:
             return "off"
         if self.live is not None:
             page = self.session.page if self.launched else None
-            return "on, live in Pcode.app" + (f", at {page.url}" if page is not None else "")
+            return "on, Pcode's own" + (f", at {page.url}" if page is not None else "")
         if self.cdp_url is None:
             how = "Playwright's Chromium (no Chrome found)"
         elif self.attached:
