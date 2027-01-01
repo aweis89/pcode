@@ -9,8 +9,9 @@ import os
 import tempfile
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from filelock import FileLock
 
@@ -23,6 +24,11 @@ _NO_LOGIN = "No usable ChatGPT login. Run /login openai-codex to sign in."
 _NO_PLAN = (
     "Signed in, but ChatGPT plan usage is disabled. Run /login openai-codex again to "
     "enable it, or choose an openai: model with your own API key."
+)
+
+_UNCONFIRMED = (
+    "Remote revocation was not confirmed. Disconnect Pcode in ChatGPT Settings if you no "
+    "longer use it."
 )
 
 
@@ -53,6 +59,16 @@ class Credentials:
             raise ValueError("Invalid ChatGPT credential")
 
 
+class Registration(NamedTuple):
+    """Pcode's client at OpenAI for one account and workspace, kept across sign-outs."""
+
+    client_id: str
+    subject: str
+    email: str = ""
+    # Whether it last let pcode use the plan. If not, signing in again asks for that.
+    plan: bool = True
+
+
 def credentials_path() -> Path:
     override = os.environ.get("PCODE_CODEX_CREDENTIALS_FILE", "").strip()
     return Path(override).expanduser() if override else config_dir() / "chatgpt-credentials.json"
@@ -79,6 +95,45 @@ def read_credentials(path: Path) -> Credentials:
         return Credentials(**_read(path))
     except Exception:
         raise LoginError(_NO_LOGIN) from None
+
+
+def _stored(path: Path) -> Credentials | None:
+    """The saved login, or None without a usable one, which a new sign-in replaces."""
+    try:
+        return read_credentials(path)
+    except LoginError:
+        return None
+
+
+def _registration_path(path: Path) -> Path:
+    return path.with_suffix(".registration.json")
+
+
+def _registered(login: Credentials) -> Registration:
+    from pcode.chatgpt_oauth import PLAN
+
+    return Registration(login.client_id, login.subject, login.email, PLAN in login.scopes)
+
+
+def _registration(path: Path) -> Registration | None:
+    if stored := _stored(path):
+        return _registered(stored)
+    try:
+        saved = _read(_registration_path(path))
+        known = Registration(
+            saved["client_id"],
+            saved["subject"],
+            saved.get("email", ""),
+            saved.get("plan") is not False,
+        )
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return None
+    return known if all(isinstance(value, str) for value in known[:3]) else None
+
+
+def _save_registration(path: Path, login: Credentials) -> None:
+    # Not even an expired ID-token hint: these identify, and authorize nothing.
+    _write(_registration_path(path), _registered(login)._asdict())
 
 
 def _write(path: Path, data: dict) -> None:
@@ -119,17 +174,20 @@ def _host_id() -> str:
 
 
 def _clear(path: Path, current: Credentials) -> None:
-    # Keep the workspace-bound registration, but not even an expired ID-token hint.
-    _write(
-        path.with_suffix(".registration.json"),
-        {"client_id": current.client_id, "subject": current.subject},
-    )
+    _save_registration(path, current)
     path.unlink()
 
 
-def delete_credentials(path: Path, *, warn=None) -> bool:
+def _revoked(login: Credentials) -> bool:
     from pcode.chatgpt_oauth import revoke
 
+    try:
+        return not login.refresh_token or revoke(login.client_id, login.refresh_token)
+    except Exception:
+        return False  # Signing out must work offline.
+
+
+def delete_credentials(path: Path, *, warn=None) -> bool:
     if not path.exists():
         return False
     try:
@@ -142,20 +200,12 @@ def delete_credentials(path: Path, *, warn=None) -> bool:
             except LoginError:
                 path.unlink()  # Still allow removing damaged or legacy credentials.
             else:
-                try:
-                    confirmed = not current.refresh_token or revoke(
-                        current.client_id, current.refresh_token
-                    )
-                except Exception:
-                    pass  # Local logout must work offline.
+                confirmed = _revoked(current)
                 _clear(path, current)
     except OSError:
         raise LoginError(f"Could not remove the stored ChatGPT login: {path}") from None
     if not confirmed:
-        warning = (
-            "Signed out locally. Remote revocation was not confirmed. "
-            "Disconnect Pcode in ChatGPT Settings."
-        )
+        warning = f"Signed out locally. {_UNCONFIRMED}"
         if warn is None:
             raise LoginError(warning)
         warn(warning)
@@ -183,7 +233,10 @@ def _credentials(
         token = data["id_token"]
         claims = identity(token, client_id, nonce)
         if subject and claims["sub"] != subject:
-            raise LoginError("ChatGPT sign-in returned a different account. Use a new profile.")
+            raise LoginError(
+                "ChatGPT sign-in returned a different account. Run /login "
+                "openai-codex again and choose Use a different account."
+            )
         subject, email = claims["sub"], claims.get("email", "")
     scopes = previous.scopes if previous and "scope" not in data else data["scope"].split()
     refresh = data.get("refresh_token", "")
@@ -250,11 +303,65 @@ async def access_token(path: Path | None = None, *, rejected: str | None = None)
 
 
 def _save_login(path: Path, credentials: Credentials, previous: Credentials | None) -> None:
+    from pcode.auto_model import clear_limited
+
     with _lock(path):
-        current = read_credentials(path) if path.exists() else None
+        current = _stored(path)
         if current != previous:
             raise LoginError("ChatGPT login changed during sign-in. Please try again.")
         write_credentials(path, credentials)
+    clear_limited("openai-codex")
+
+
+async def _sign_in(
+    known: Registration | None,
+    previous: Credentials | None,
+    *,
+    notify,
+    open_browser: bool,
+    timeout: float,
+) -> Credentials:
+    from pcode.chatgpt_oauth import DYNAMIC, InvalidGrant, authorize, exchange
+
+    known = known or Registration(DYNAMIC, "")
+    try:
+        host_id = await asyncio.to_thread(_host_id)
+        async with asyncio.timeout(timeout):
+            for attempt in range(2):
+                form, nonce = await authorize(
+                    host_id=host_id,
+                    client_id=known.client_id,
+                    email=known.email,
+                    hint=previous.id_token if previous else "",
+                    reconsent=not known.plan,
+                    notify=notify,
+                    open_browser=open_browser,
+                )
+                if form["client_id"] != known.client_id:
+                    # A new registration: nobody has signed in with it yet.
+                    known, previous = Registration(form["client_id"], ""), None
+                try:
+                    data = await asyncio.to_thread(exchange, form)
+                    break
+                except InvalidGrant:
+                    if attempt:
+                        raise
+            return await asyncio.to_thread(
+                _credentials, data, known.client_id, host_id, subject=known.subject, nonce=nonce
+            )
+    except LoginError:
+        raise
+    except TimeoutError:
+        raise LoginError("ChatGPT sign-in timed out. Run /login openai-codex again.") from None
+    except Exception:
+        raise LoginError("ChatGPT sign-in failed. Run /login openai-codex again.") from None
+
+
+def _require_plan(credentials: Credentials) -> None:
+    from pcode.chatgpt_oauth import PLAN
+
+    if PLAN not in credentials.scopes:
+        raise LoginError(_NO_PLAN)
 
 
 async def login(
@@ -264,46 +371,83 @@ async def login(
     open_browser: bool = True,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> Credentials:
-    from pcode.chatgpt_oauth import DYNAMIC, PLAN, InvalidGrant, authorize, exchange
-
     path = path or credentials_path()
+    previous = await asyncio.to_thread(_stored, path)
+    credentials = await _sign_in(
+        await asyncio.to_thread(_registration, path),
+        previous,
+        notify=notify,
+        open_browser=open_browser,
+        timeout=timeout,
+    )
     try:
-        host_id = await asyncio.to_thread(_host_id)
-        previous = read_credentials(path) if path.exists() else None
-        client_id, subject = DYNAMIC, ""
-        registration = path.with_suffix(".registration.json")
-        if previous:
-            client_id, subject = previous.client_id, previous.subject
-        elif registration.exists():
-            saved = _read(registration)
-            client_id, subject = saved["client_id"], saved["subject"]
-        async with asyncio.timeout(timeout):
-            for attempt in range(2):
-                form, nonce = await authorize(
-                    host_id=host_id,
-                    client_id=client_id,
-                    hint=previous.id_token if previous else "",
-                    reconsent=previous is not None and PLAN not in previous.scopes,
-                    notify=notify,
-                    open_browser=open_browser,
-                )
-                client_id = form["client_id"]
-                try:
-                    data = await asyncio.to_thread(exchange, form)
-                    break
-                except InvalidGrant:
-                    if attempt:
-                        raise
-            credentials = await asyncio.to_thread(
-                _credentials, data, client_id, host_id, subject=subject, nonce=nonce
-            )
         await asyncio.to_thread(_save_login, path, credentials, previous)
-        if PLAN not in credentials.scopes:
-            raise LoginError(_NO_PLAN)
-        return credentials
     except LoginError:
         raise
-    except TimeoutError:
-        raise LoginError("ChatGPT sign-in timed out. Run /login openai-codex again.") from None
     except Exception:
-        raise LoginError("ChatGPT sign-in failed. Run /login openai-codex again.") from None
+        raise LoginError("Could not save the ChatGPT login. Try again.") from None
+    if previous and previous.client_id != credentials.client_id:
+        # Another account took this one's place; don't leave its session behind.
+        if not await asyncio.to_thread(_revoked, previous) and notify:
+            notify(f"The previous account is signed out here. {_UNCONFIRMED}")
+    _require_plan(credentials)
+    return credentials
+
+
+# A login for another machine the user controls, whose browser can't reach its callback:
+# https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms
+
+
+async def login_for_transfer(
+    *, notify=None, open_browser: bool = True, timeout: float = LOGIN_TIMEOUT_SECONDS
+) -> Credentials:
+    """Sign in here for another machine, without saving a login here.
+
+    It is a session of its own, so the two machines never refresh the same token.
+    """
+    path = credentials_path()
+    previous = await asyncio.to_thread(_stored, path)
+    credentials = await _sign_in(
+        await asyncio.to_thread(_registration, path),
+        previous,
+        notify=notify,
+        open_browser=open_browser,
+        timeout=timeout,
+    )
+    try:
+        if previous is None:
+            # Signing in here later is the same client on another host.
+            await asyncio.to_thread(_save_registration, path, credentials)
+        if not _registered(credentials).plan:
+            raise LoginError(
+                "Signed in, but without permission to use the ChatGPT plan. Run the command "
+                "again to allow it."
+            )
+    except BaseException:
+        await discard_transfer(credentials)
+        raise
+    return credentials
+
+
+def transfer_payload(credentials: Credentials) -> bytes:
+    return json.dumps(asdict(credentials)).encode()
+
+
+def receive_transfer(raw: bytes) -> bool:
+    """Save a login made elsewhere for this machine, under this machine's own host ID.
+
+    False when it replaced another account whose session could not be ended.
+    """
+    credentials = replace(Credentials(**json.loads(raw)), ext_agent_host_id=_host_id())
+    path = credentials_path()
+    with _lock(path):
+        previous = _stored(path)
+        write_credentials(path, credentials)
+    if previous is None or previous.client_id == credentials.client_id:
+        return True
+    return _revoked(previous)
+
+
+async def discard_transfer(credentials: Credentials) -> bool:
+    """End a session that never reached its machine; whether OpenAI confirmed it."""
+    return await asyncio.to_thread(_revoked, credentials)

@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
+import os
 import secrets
 import time
 import webbrowser
@@ -23,6 +25,8 @@ ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 DYNAMIC = "dynamic_agent_client"
 PLAN = "chatgpt.tokens.use.direct"
+# Tried first, so a tunnel to a remote machine can be set up before signing in there.
+PORT = 1455
 SCOPES = f"openid profile email offline_access resource.invoke {PLAN}"
 
 # Serve the disclosure locally. Only this short-lived loopback URL is shown in
@@ -32,7 +36,8 @@ _NOTICE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Sign in to Pcode</title>
 <style>body{font:16px/1.5 system-ui;max-width:32rem;margin:10vh auto;padding:0 1.5rem;
 color:#202123}h1{font-size:1.5rem}button{font:inherit;background:#171717;color:white;
-border:0;padding:.65rem 1.2rem;border-radius:2rem;cursor:pointer}</style>
+border:0;padding:.65rem 1.2rem;border-radius:2rem;cursor:pointer}
+button.other{background:none;color:inherit;text-decoration:underline}</style>
 <h1>Use your ChatGPT plan in Pcode</h1>
 <p>Pcode sends your prompts, conversation history, files and tool results needed for
 requests to OpenAI. These requests count toward your ChatGPT plan and may use credits.
@@ -42,7 +47,13 @@ you authorize Pcode to use your plan for your requests, including background or 
 work only when you explicitly request it.</p>
 <p>Use <code>/logout openai-codex</code> to sign out, or disconnect Pcode in ChatGPT Settings.
 See <a href="https://openai.com/policies/privacy-policy/">OpenAI’s privacy policy</a>.</p>
-<form method="post"><button>Continue with ChatGPT</button></form></html>"""
+<form method="post"><!--account--><button>Continue with ChatGPT</button></form></html>"""
+# A registration belongs to one account and workspace, so another needs a new one.
+_KNOWN_ACCOUNT = """<p>Last used here{email}.</p>"""
+_OTHER_ACCOUNT = (
+    '<button class="other" name="account" value="other">Use a different account</button>'
+)
+
 _HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "same-origin",
@@ -52,10 +63,39 @@ _HEADERS = {
 }
 
 
+def _notice(client_id: str, email: str) -> str:
+    if client_id == DYNAMIC:
+        return _NOTICE
+    known = _KNOWN_ACCOUNT.format(email=f" with {html.escape(email)}" if email else "")
+    page = _NOTICE.replace("<!--account-->", known)
+    return page.replace("</button></form>", f"</button> {_OTHER_ACCOUNT}</form>")
+
+
+async def _listen(runner: web.AppRunner) -> int:
+    try:
+        await web.TCPSite(runner, "127.0.0.1", PORT).start()
+    except OSError:  # Another sign-in has it. Only the port of the callback may vary.
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+    return runner.addresses[0][1]
+
+
 async def authorize(
-    *, host_id: str, client_id: str, hint: str, reconsent: bool, notify, open_browser: bool
+    *,
+    host_id: str,
+    client_id: str,
+    hint: str,
+    reconsent: bool,
+    notify,
+    open_browser: bool,
+    email: str = "",
 ) -> tuple[dict[str, str], str]:
-    """Collect a single state-bound code. Return its exchange form and OIDC nonce."""
+    """Collect a single state-bound code. Return its exchange form and OIDC nonce.
+
+    The form's client ID differs from `client_id` after a first registration, and
+    when the person chose to use another account than the registered one.
+    """
+    from pcode.claude_sdk.login import remote_session
+
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -64,16 +104,42 @@ async def authorize(
     result = asyncio.get_running_loop().create_future()
     started = False
 
+    def authorize_url() -> str:
+        params = dict(
+            client_id=client_id,
+            ext_agent_host_id=host_id,
+            response_type="code",
+            redirect_uri=redirect,
+            scope=SCOPES,
+            resource=RESOURCE,
+            state=state,
+            nonce=nonce,
+            code_challenge_method="S256",
+            code_challenge=challenge.rstrip("="),
+        )
+        if client_id == DYNAMIC:
+            params["agent_name_hint"] = "Pcode"
+        else:
+            if hint:
+                params["id_token_hint"] = hint
+            if reconsent:
+                params["prompt"] = "consent"
+        return f"{ISSUER}/api/accounts/authorize?{urlencode(params)}"
+
     async def consent(request: web.Request) -> web.Response:
-        nonlocal started
+        nonlocal started, client_id
         if request.host != host or started:
             raise web.HTTPForbidden()
         if request.method == "GET":
-            return web.Response(text=_NOTICE, content_type="text/html", headers=_HEADERS)
+            return web.Response(
+                text=_notice(client_id, email), content_type="text/html", headers=_HEADERS
+            )
         if request.headers.get("Origin", origin) != origin:
             raise web.HTTPForbidden()
         started = True
-        return web.Response(status=303, headers={**_HEADERS, "Location": url})
+        if (await request.post()).get("account") == "other":
+            client_id = DYNAMIC
+        return web.Response(status=303, headers={**_HEADERS, "Location": authorize_url()})
 
     async def callback(request: web.Request) -> web.Response:
         query = request.query
@@ -107,29 +173,17 @@ async def authorize(
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=0.5)
     await runner.setup()
     try:
-        await web.TCPSite(runner, "127.0.0.1", 0).start()
-        host = f"127.0.0.1:{runner.addresses[0][1]}"
+        port = await _listen(runner)
+        host = f"127.0.0.1:{port}"
         origin = "http://" + host
         redirect = origin + "/auth/callback"
-        params = dict(
-            client_id=client_id,
-            ext_agent_host_id=host_id,
-            response_type="code",
-            redirect_uri=redirect,
-            scope=SCOPES,
-            resource=RESOURCE,
-            state=state,
-            nonce=nonce,
-            code_challenge_method="S256",
-            code_challenge=challenge.rstrip("="),
-        )
-        if client_id == DYNAMIC:
-            params["agent_name_hint"] = "Pcode"
-        elif hint:
-            params["id_token_hint"] = hint
-        if reconsent:
-            params["prompt"] = "consent"
-        url = f"{ISSUER}/api/accounts/authorize?{urlencode(params)}"
+        if remote_session():
+            open_browser = False
+            if notify:
+                notify(
+                    "This looks like a remote machine. Forward the port from the one with "
+                    f"your browser first: ssh -L {port}:127.0.0.1:{port} HOST"
+                )
         if notify:
             notify(origin + start)
         if open_browser:
@@ -153,7 +207,8 @@ def identity(token: str, client_id: str, nonce: str | None) -> dict:
     """Check OpenAI's signature and OIDC claims, never using token-supplied key URLs."""
     try:
         kid = jwt.get_unverified_header(token)["kid"]
-        keys = httpx2.get(f"{ISSUER}/.well-known/jwks.json", timeout=10).raise_for_status().json()
+        response = httpx2.get(f"{ISSUER}/.well-known/jwks.json", timeout=10, **_transport())
+        keys = response.raise_for_status().json()
         key = jwt.PyJWKSet.from_dict(keys)[kid]
         claims = jwt.decode(
             token,
@@ -170,13 +225,22 @@ def identity(token: str, client_id: str, nonce: str | None) -> dict:
         raise LoginError("Could not verify the ChatGPT ID token. Sign in again.") from None
 
 
+def _transport() -> dict:
+    """The same route as the model requests these tokens are for."""
+    proxy = os.environ.get("PCODE_LLM_PROXY", "").strip()
+    return {"proxy": proxy, "trust_env": False} if proxy else {}
+
+
 class InvalidGrant(LoginError):
     """A spent code or permanently unusable refresh token, not an outage."""
 
 
 def exchange(form: dict[str, str]) -> dict:
     response = httpx2.post(
-        f"{ISSUER}/api/accounts/oauth/token", data={**form, "resource": RESOURCE}, timeout=15
+        f"{ISSUER}/api/accounts/oauth/token",
+        data={**form, "resource": RESOURCE},
+        timeout=15,
+        **_transport(),
     )
     if response.status_code == 200:
         return response.json()
@@ -210,6 +274,7 @@ def revoke(client_id: str, refresh_token: str) -> bool:
                 data=dict(
                     client_id=client_id, token=refresh_token, token_type_hint="refresh_token"
                 ),
+                **_transport(),
             )
         except httpx2.HTTPError:
             continue

@@ -224,6 +224,8 @@ def interactive(args: argparse.Namespace) -> int:
     from pcode.envs import bootstrap
 
     env = registry.load(args.name)
+    if args.command == "login" and args.provider == "openai-codex":
+        return asyncio.run(login_chatgpt(env))
 
     async def prepare() -> list[str]:
         await env.ensure_running()
@@ -239,6 +241,38 @@ def interactive(args: argparse.Namespace) -> int:
     else:
         argv, tty = ["sh", "-c", 'exec "${SHELL:-sh}" -l'], True
     return subprocess.run(env.command(argv, tty=tty)).returncode
+
+
+async def login_chatgpt(env) -> int:
+    """Sign in with this machine's browser, then hand that session to the environment.
+
+    The sign-in ends at a `127.0.0.1` callback, which a browser here can't reach there.
+    """
+    from pcode.auth import LoginError
+    from pcode.codex_login import discard_transfer, login_for_transfer, transfer_payload
+    from pcode.envs import bootstrap
+
+    await env.ensure_running()
+    pcode = await bootstrap.ensure_pcode(env, progress=_note)
+    registry.save(env)
+    print(f"Sign in with ChatGPT here for {env.name}. If no browser opens, visit:", flush=True)
+    try:
+        login = await login_for_transfer(notify=lambda line: print(line, flush=True))
+    except LoginError as error:
+        raise EnvError(str(error)) from None
+    try:
+        received = await env.run(
+            [*pcode, "env-agent", "receive-chatgpt-login"], input=transfer_payload(login)
+        )
+    except BaseException:
+        # It reached nobody, so end it rather than leave it signed in.
+        if not await discard_transfer(login):
+            _note("Could not end the unused session. Disconnect Pcode in ChatGPT Settings.")
+        raise
+    print(f"Signed in with ChatGPT in {env.name}.")
+    if note := received.stdout.decode(errors="replace").strip():
+        print(note)
+    return 0
 
 
 def attach(args: argparse.Namespace) -> int:

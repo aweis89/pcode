@@ -27,12 +27,14 @@ def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> s
     from pcode.accounts import _is_mcp_error, parse_model_spec
     from pcode.auth import LoginError
     from pcode.claude_sdk import failure_hint
-    from pcode.diagnostics import error_details
+    from pcode.diagnostics import PLAN_INVALID_USER_CODE, error_details, plan_error_code, refused
     from pcode.google_cloud_login import is_google_refresh_error
     from pcode.models import login_sources
 
     if _is_mcp_error(error):
         return None
+    if plan_error_code(error) not in (None, PLAN_INVALID_USER_CODE) or refused(error):
+        return None  # The sign-in is good; asking for another one would only loop.
     if is_google_refresh_error(error):
         return "google-cloud"
     hint = failure_hint(error)

@@ -85,7 +85,7 @@ def usage_report(provider: str | None = None) -> list[str]:
     lines: list[str] = []
     all_sources: tuple[tuple[str, str, Callable[[], list[str]]], ...] = (
         ("claude", "Claude Code", claude_usage),
-        ("openai-codex", "Codex", codex_usage),
+        ("openai-codex", "ChatGPT", codex_usage),
         ("antigravity", "Antigravity", antigravity_usage),
         ("grok", "Grok Build", grok_usage),
     )
@@ -715,15 +715,21 @@ def claude_lines(
     return lines or ["No limits reported for this login."]
 
 
-# Codex
+# ChatGPT
 
 
 def codex_usage() -> list[str]:
-    return ["Manage ChatGPT plan usage in ChatGPT settings: https://chatgpt.com/#settings/Usage"]
+    return [f"Manage usage in ChatGPT settings: {codex_usage_summary()['manage_url']}"]
 
 
 def codex_usage_summary() -> dict:
-    raise UsageUnavailable(codex_usage()[0])
+    """OpenAI shows a plan's usage in ChatGPT only, so this is where to look, not a meter."""
+    from pcode.accounts import configured_profiles
+    from pcode.diagnostics import CHATGPT_USAGE_URL
+
+    if not configured_profiles("openai-codex"):
+        raise UsageUnavailable("No ChatGPT login; run /login openai-codex.")
+    return {"provider": "openai-codex", "windows": [], "manage_url": CHATGPT_USAGE_URL}
 
 
 # Antigravity

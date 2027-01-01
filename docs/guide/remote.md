@@ -102,14 +102,14 @@ pcode env set dev auth=openai,anthropic
 | Provider | What is sent |
 | --- | --- |
 | API-key providers (`anthropic`, `openai`, `google`, `openrouter`, ...) | Their environment variables |
-| `openai-codex` (ChatGPT login) | Nothing: sign in separately on a machine only you control |
+| `openai-codex` (ChatGPT login) | Nothing: log in there once with `pcode env login dev openai-codex` |
 | `google-cloud` | Your Application Default Credentials |
 | `claude`, `antigravity` | Nothing: log in there once with `pcode env login dev claude` |
 
 `pcode env login` runs the provider's own login in the environment and prints
-a URL to open here. For ChatGPT, the browser must reach the login process on
-`127.0.0.1` (use the same port on both ends of a private loopback tunnel).
-Never copy an existing login into a remote environment.
+a URL to open here. For ChatGPT, it signs in with this machine's browser and sends
+that new session to the environment over its own connection. Nothing of it stays here,
+and this machine's own login isn't copied. Only do this for a machine you alone control.
 
 Logins in the environment are readable only by your user there, but commands
 the model runs there can read them, as they can on your machine.

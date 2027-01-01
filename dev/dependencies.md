@@ -406,6 +406,11 @@ Codex provider or OAuth client. Verify [preview restrictions](https://developers
 against the serialized body on upgrades. In particular the route is streaming-only and
 accepts neither hosted `tool_search` nor persistent HTTP history references.
 
+A registered client belongs to one account *and* workspace, so an account switch needs a
+new registration; the local consent page offers it. Remote hosts get a separate session
+made here and sent over, as OpenAI's [VM guide](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)
+says, because the callback only reaches the browser's own machine.
+
 ## Verification workflow and known pitfalls
 
 1. Check the installed version against `uv.lock`.

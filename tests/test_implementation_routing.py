@@ -104,6 +104,21 @@ def test_spill_selects_route_and_logs_info(caplog):
     )
 
 
+def test_spill_never_moves_to_another_chatgpt_account():
+    from pcode.fallback_chains import save_chain
+
+    cap, other = TeamCapability(TEAM), "openai-codex@work:gpt-6.2-sol"
+    _spill(other, models=[other])
+    assert asyncio.run(_route(cap)) == TEAM.worker
+    assert asyncio.run(_route(cap, lead="openai-codex@work:gpt-6.3-astra")) == other
+    save_chain("spare", [other])
+    _spill("chain:spare", models=["chain:spare"])
+    assert asyncio.run(_route(cap)) == TEAM.worker
+    _spill(other, models=[other])
+    # A lead that doesn't say which account it is on may be on any.
+    assert asyncio.run(_route(cap, lead=SimpleNamespace(system="openai-codex"))) == TEAM.worker
+
+
 def test_spill_to_latest_runs_the_newest_model_of_the_family(monkeypatch):
     monkeypatch.setattr(
         "pcode.models.model_catalog",

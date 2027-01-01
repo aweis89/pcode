@@ -20,10 +20,15 @@ Codex CLI's login. You can remove the old pcode files after signing in.
 - The default login is `chatgpt-credentials.json` under `$PCODE_CONFIG_DIR` or
   `$XDG_CONFIG_HOME/pcode` (usually `~/.config/pcode`). `PCODE_CODEX_CREDENTIALS_FILE`
   overrides that path. Keep it private and local. `/logout openai-codex` removes the
-  tokens and requests revocation. The registration ID stays for the next sign-in.
-- For another account or workspace, use `/login openai-codex@work`, then select
+  tokens and requests revocation.
+- To put another account or workspace in the same login, run `/login openai-codex` again
+  and choose **Use a different account** on the page that opens.
+- To keep several, use `/login openai-codex@work`, then select
   `openai-codex@work:MODEL`. ChatGPT accounts never rotate. Wildcard selection is
   disabled and fallback chains skip other ChatGPT accounts after the first.
+- For a machine of yours without a browser, run `pcode env login NAME openai-codex` on the
+  one with it ([remote environments](guide/remote.md)). On a plain SSH connection,
+  `/login openai-codex` prints the `ssh -L` command to run first.
 - Use only your own runtime, including for remote hosts. Only authorize scheduled
   or background tasks you want charged to your plan. Don't share the runtime or
   use one person's plan for other people's requests.
@@ -147,7 +152,8 @@ subscriptions. Set your own order, best first:
 Antigravity and Grok Build run their own agent loop without some of pcode's tools, so leave
 them out of the order if you only want them on request. Usage is read for each provider's
 default account, at most every five minutes; a plan that can't be read is only used when
-the others are empty. ChatGPT does not expose a quota meter here, so its remaining budget is unknown. An API-key model in the order counts as always having room.
+the others are empty. ChatGPT shows your remaining usage only in its own settings, so Auto
+counts it as having room until it refuses a request, then passes it over for an hour. An API-key model in the order counts as always having room.
 
 ## Fallback chains, sub-agents, and advisor
 
@@ -399,14 +405,14 @@ sessions on other providers can delegate to `grok:` models.
 ## Model-only HTTP proxy
 
 Set `PCODE_LLM_PROXY` to route `openai-codex:` model and catalog requests (including
-delegated workers, but not OAuth login or refresh) through an HTTP/HTTPS proxy without
+delegated workers), and sign-in and token refresh, through an HTTP/HTTPS proxy without
 affecting other providers, Exa, or shell commands:
 
 ```sh
 PCODE_LLM_PROXY=http://127.0.0.1:8080 pcode --model openai-codex:gpt-5.6-sol
 ```
 
-The Codex client ignores `NO_PROXY` and environment TLS variables when
+These requests ignore `NO_PROXY` and environment TLS variables when
 `PCODE_LLM_PROXY` is set, so use a proxy that tunnels HTTPS without requiring a
 custom CA from the environment. Keep proxy URLs with credentials out of prompts
 and diagnostics.

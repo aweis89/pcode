@@ -115,16 +115,46 @@ def test_order_first_then_most_left(claude, codex, chosen):
 
 def test_the_reason_names_what_was_passed_over():
     pick = decide([_candidate(CLAUDE, 8), _candidate(CODEX, 70)], NOW)
-    assert pick.reason == "Codex: 70% left (5h); passed over claude-opus-5-6 (8% left (5h))"
+    assert pick.reason == "ChatGPT: 70% left (5h); passed over claude-opus-5-6 (8% left (5h))"
 
 
 def test_the_reason_claims_no_more_than_was_read():
     unread = [_candidate(CLAUDE, None), _candidate(CODEX, None)]
     assert decide(unread, NOW).reason == "Claude: usage unknown"
     spent = [_candidate(CLAUDE, 0), _candidate(CODEX, None)]
-    assert decide(spent, NOW).reason == "Codex: usage unknown; the plans it could read are used up"
+    assert (
+        decide(spent, NOW).reason == "ChatGPT: usage unknown; the plans it could read are used up"
+    )
     low = [_candidate(CLAUDE, 8), _candidate(CODEX, 3)]
     assert decide(low, NOW).reason == "Claude: 8% left (5h); no plan has more left"
+
+
+def test_a_plan_without_a_meter_keeps_its_place_until_it_refuses():
+    usage = {"claude": _entry(_window(97))}
+
+    def pick(order, now=NOW):
+        return decide([Candidate(model, budget_for(model, usage, now)) for model in order], now)
+
+    assert pick([CODEX, CLAUDE]).model == CODEX
+    assert pick([CLAUDE, CODEX]).model == CODEX
+    usage["claude"] = _entry(_window(10))
+    assert pick([CLAUDE, CODEX]).model == CLAUDE
+    usage["openai-codex"] = {"limited_at": NOW}
+    assert pick([CODEX, CLAUDE]).model == CLAUDE
+    assert budget_for(CODEX, usage, NOW).left == 0
+    assert budget_for(CODEX, usage, NOW + auto_model.KEEP_SECONDS).has_room
+
+
+def test_a_refusal_survives_the_next_reading():
+    auto_model.mark_limited("openai-codex")
+    auto_model.record_usage("openai-codex", {"windows": []})
+    assert auto_model.watch_budget(CODEX).left == 0
+    assert auto_model.watch_budget(CODEX).text() == "limit reached recently"
+    auto_model.clear_limited("openai-codex")
+    assert auto_model.watch_budget(CODEX).has_room
+    # A rate limit that isn't the plan's says nothing about it.
+    auto_model.forget_usage(CODEX)
+    assert auto_model.watch_budget(CODEX).has_room
 
 
 def test_a_provider_that_is_not_set_up_is_never_picked():
@@ -210,6 +240,7 @@ def test_a_failed_reading_keeps_the_last_one(plans):
 
 def test_auto_is_offered_from_two_subscriptions(plans):
     assert auto_model.preview({"claude", "openai"}) is None
+    auto_model.survey()
     assert auto_model.preview({"claude", "openai-codex"})["model"] == CLAUDE
 
 
@@ -356,7 +387,7 @@ async def test_status_lists_the_order_and_the_next_pick(session, plans):
     shown = app.shown.getvalue()
     assert f"This session: {CLAUDE}, picked by you" in shown
     assert f"1. {CLAUDE}: 8% left (5h)" in shown
-    assert f"2. {CODEX}: 90% left (5h)  <- picked next" in shown
+    assert f"2. {CODEX}: limits not shown to pcode  <- picked next" in shown
 
 
 @on_loop
