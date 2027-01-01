@@ -53,6 +53,7 @@ final class SidebarStore: ObservableObject {
                 UserDefaults.standard.set(groupMode.rawValue, forKey: Self.groupModeKey)
                 statusGroupSticky = selectedPane().flatMap { statusPosition(for: $0) }
                 orderWhenSelected = []
+                unreadPins = []
                 history.publish()
             }
         }
@@ -153,17 +154,39 @@ final class SidebarStore: ObservableObject {
         nothingUnreadSignal += 1
     }
 
-    /// The rows in Status or To Do as the open one was selected, since reading it can move it.
+    /// The rows in Status as the open one was selected, since reading it moves it away.
     private var orderWhenSelected: [String] = []
+    /// Pins that were unread as the open row was selected, or earlier while stepping. Reading one
+    /// moves it down, and stepping on from there would come back to those already read.
+    private var unreadPins: Set<String> = []
+    /// The row the keyboard is stepping to, until it is selected.
+    private var steppingTo: String?
 
-    /// `keys`, the rows to step through, going on from where the open row was before it went to
-    /// Read, or down in Pinned. Nil in any other section, where its place in the list is its own.
+    /// `keys`, the rows to step through, going on from where the open row was before it was read
+    /// and went to Read, or down in Pinned. Nil elsewhere, where its place in the list is its own.
     func orderAroundReadSelection(_ keys: [String]) -> [String]? {
-        guard groupMode == .status || groupMode == .todo, let selected = selectedRowKey,
-              let kind = flatSections().first(where: { $0.entries.contains { $0.row.key == selected } })?.kind,
-              kind == .read || kind == .pinned
-        else { return nil }
-        return Unread.order(keys, placing: selected, asIn: orderWhenSelected)
+        guard groupMode == .status || groupMode == .todo, let selected = selectedRowKey else { return nil }
+        switch flatSections().first(where: { $0.entries.contains { $0.row.key == selected } })?.kind {
+        case .read: return Unread.order(keys, placing: selected, asIn: orderWhenSelected)
+        case .pinned:
+            let pins = pinnedRows(flatSections(unreadPins: unreadPins)).map(\.key)
+            return pins.filter { $0 == selected || keys.contains($0) } + keys.filter { !pins.contains($0) }
+        default: return nil
+        }
+    }
+
+    /// The keyboard goes on to the row with `key`, so pins already read keep their place.
+    func willStep(to key: String) { steppingTo = key }
+
+    private func pinnedRows(_ sections: [SidebarRowList.FlatSection]) -> [SidebarRow] {
+        sections.first { $0.kind == .pinned }?.entries.map(\.row) ?? []
+    }
+
+    private func notePins(selecting key: String) {
+        let sections = groupMode == .status || groupMode == .todo ? flatSections() : []
+        let unread = Set(pinnedRows(sections).filter(rowFacts().isUnread).map(\.key))
+        unreadPins = steppingTo == key ? unreadPins.union(unread) : unread
+        steppingTo = nil
     }
 
     /// `pane` is about to be selected: keep its row where it was clicked.
@@ -174,7 +197,8 @@ final class SidebarStore: ObservableObject {
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),
                 shown: unreadFilterRows.map(\.row.key))
         }
-        orderWhenSelected = groupMode == .status || groupMode == .todo ? rows.map(\.key) : []
+        orderWhenSelected = groupMode == .status ? rows.map(\.key) : []
+        notePins(selecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id))
         holdPosition(of: pane)
         pruneExpandedActiveForkParents()
     }
@@ -200,6 +224,7 @@ final class SidebarStore: ObservableObject {
         if let index = orderWhenSelected.firstIndex(of: oldKey) {
             if let newKey { orderWhenSelected[index] = newKey } else { orderWhenSelected = [] }
         }
+        if unreadPins.remove(oldKey) != nil, let newKey { unreadPins.insert(newKey) }
         if statusGroupSticky?.key == oldKey {
             if let newKey { statusGroupSticky?.key = newKey } else { statusGroupSticky = nil }
         }
@@ -567,11 +592,13 @@ final class SidebarStore: ObservableObject {
     }
 
     /// The Status or To Do sections across all projects, before disclosure and history limits.
-    func flatSections() -> [SidebarRowList.FlatSection] {
+    /// `unreadPins` are placed as if they were still unread.
+    func flatSections(unreadPins: Set<String> = []) -> [SidebarRowList.FlatSection] {
         if groupMode == .todo {
-            return SidebarRowList.todoSections(filteredProjectGroups, facts: rowFacts())
+            return SidebarRowList.todoSections(filteredProjectGroups, facts: rowFacts(), unreadPins: unreadPins)
         }
-        return SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky)
+        return SidebarRowList.flatSections(
+            filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky, unreadPins: unreadPins)
     }
 
     /// Every session with a turn running, first started first, pinned ones too, whatever the

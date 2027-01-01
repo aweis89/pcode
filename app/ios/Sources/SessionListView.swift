@@ -100,6 +100,11 @@ struct SessionListView: View {
     @State private var kept: String?
     /// The order when the open session was opened, to step on from where it was.
     @State private var orderBefore: [String] = []
+    /// Pins that were unread as the open session was opened, or earlier while stepping. Reading one
+    /// moves it down, and stepping on from there would come back to those already read.
+    @State private var unreadPins: Set<String> = []
+    /// The session being stepped to, until it is opened.
+    @State private var steppingTo: String?
     /// A row to scroll to, after stepping to it.
     @State private var reveal: String?
     @State private var notice: Notice?
@@ -380,12 +385,12 @@ struct SessionListView: View {
 
     /// The next row on screen. What is folded away is skipped.
     private func move(_ forward: Bool) {
-        step(forward, through: sections.flatMap { rows(in: $0) })
+        step(forward, through: listed(unreadPins: unreadPins).flatMap { rows(in: $0) })
     }
 
     /// The next unread session, also in a folded group: opening it shows its row.
     private func moveUnread(_ forward: Bool) {
-        let sessions = sections.flatMap(\.sessions)
+        let sessions = listed(unreadPins: unreadPins).flatMap(\.sessions)
         let unread = Set(sessions.filter(gateway.isUnread).map(\.id))
         guard !step(forward, through: sessions, where: unread.contains) else { return }
         let place = !query.isEmpty ? " in this search" : (project?.name ?? gateway.space?.name).map { " in \($0)" } ?? ""
@@ -398,8 +403,11 @@ struct SessionListView: View {
         _ forward: Bool, through sessions: [Session], where eligible: (String) -> Bool = { _ in true }
     ) -> Bool {
         let open = selection.map(gateway.key)
-        let order = Sidebar.order(sessions.map(\.id), placing: open, asIn: orderBefore)
+        // `unreadPins` already keeps a pin where it was.
+        let isPin = openSession.map { gateway.group(of: $0) == .pinned } == true
+        let order = Sidebar.order(sessions.map(\.id), placing: isPin ? nil : open, asIn: orderBefore)
         guard let next = Sidebar.neighbour(in: order, of: open, forward: forward, where: eligible) else { return false }
+        steppingTo = next
         selection = next
         reveal = next
         return true
@@ -425,7 +433,12 @@ struct SessionListView: View {
         highlighted = nil
         guard let selection else { return kept = nil }
         let id = gateway.key(selection)
+        let sections = sections
         orderBefore = sections.flatMap(\.sessions).map(\.id)
+        let pins = sections.first { $0.group == .pinned }?.sessions ?? []
+        let unread = Set(pins.filter(gateway.isUnread).map(\.id))
+        unreadPins = steppingTo == id ? unreadPins.union(unread) : unread
+        steppingTo = nil
         kept = unreadOnly && orderBefore.contains(id) ? id : nil
         if overlays { makeWay() }
     }
@@ -551,11 +564,14 @@ struct SessionListView: View {
     }
 
     /// The sessions the filters and the search match, separated by status group.
-    private var sections: [SessionSection] {
+    private var sections: [SessionSection] { listed() }
+
+    /// `unreadPins` are placed in Pinned as if they were still unread.
+    private func listed(unreadPins: Set<String> = []) -> [SessionSection] {
         let sessions = unreadOnly ? inProject.filter { gateway.isUnread($0) || $0.id == kept } : inProject
         return SessionSection.sections(
             from: sessions, matching: search, group: gateway.group(of:),
-            pinnedRank: gateway.pinnedRank, doneAt: gateway.doneAt)
+            pinnedRank: { gateway.pinnedRank($0, asUnread: unreadPins.contains($0.id)) }, doneAt: gateway.doneAt)
     }
 
     /// Not while narrowed to what was asked for, which folding would hide.

@@ -144,28 +144,45 @@ struct SidebarStoreTests {
         }
     }
 
-    /// Pinned sorts by status, so reading a pin moves it below the unread ones. Stepping goes on
-    /// from where it was.
+    /// Pinned sorts by status, so reading a pin moves it below the unread ones. Stepping visits
+    /// each pin once all the same, but follows any other move.
     @Test(arguments: [SidebarGroupMode.status, .todo])
-    func steppingGoesOnFromWhereAReadPinWas(mode: SidebarGroupMode) throws {
+    func steppingVisitsEachPinOnceAsTheyAreRead(mode: SidebarGroupMode) throws {
         let fixture = try Fixture(mode: mode)
         defer { fixture.tearDown() }
         let (workspace, list) = (fixture.workspace, fixture.list)
+        let history = workspace.resources.sessionHistory
         let ids = fixture.panes.compactMap(\.sessionID)
-        defer { for id in ids { workspace.resources.sessionHistory.setStarred(false, sessionID: id) } }
-        for id in ids { workspace.resources.sessionHistory.setStarred(true, sessionID: id) }
+        defer { for id in ids { history.setStarred(false, sessionID: id) } }
+        for id in ids + [fixture.ids[0]] { history.setStarred(true, sessionID: id) }
         for pane in fixture.panes { pane.unseen = true }
         func pins() -> [String] {
             list.flatSections().first { $0.kind == .pinned }?.entries.map(\.row.key) ?? []
         }
+        func read(_ key: String) throws {
+            let pane = try #require(fixture.panes.first { SidebarRow.pane($0).key == key })
+            list.willSelect(pane)
+            workspace.selected = pane.id
+            pane.unseen = false
+        }
         let before = pins()
-        #expect(before.count == 2)
-        let first = try #require(fixture.panes.first { SidebarRow.pane($0).key == before.first })
-        list.willSelect(first)
-        workspace.selected = first.id
-        first.unseen = false
-        #expect(pins() == before.reversed())
+        #expect(before.count == 3)
+        try read(before[0])
+        #expect(pins().first == before[1])
         #expect(list.orderAroundReadSelection(pins()) == before)
+        list.willStep(to: before[1])
+        try read(before[1])
+        #expect(list.orderAroundReadSelection(pins()) == before)
+
+        // Chosen by hand, and then running: its place is the one on screen.
+        try read(before[1])
+        let id = try #require(workspace.selectedPane?.sessionID)
+        workspace.resources.allHostStatuses[id] = HostStatus(
+            hostID: "h", pid: 1, sessionID: id, state: "working", title: "", outcome: "", turns: 1,
+            unseen: false, updated: 1, workspace: fixture.one)
+        history.publish()
+        #expect(pins().first == before[1])
+        #expect(list.orderAroundReadSelection(pins()) == pins())
     }
 
     @Test func aRunningPinIsStillListedWithWhatRuns() throws {

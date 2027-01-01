@@ -1123,9 +1123,12 @@ struct ModelsTests {
             updated: 98, host: nil, group: "needs", mark: "1:waiting", pinned: true)
         let pinnedSections = SessionSection.sections(
             from: [read, pinnedRead, pinnedRunning, pinnedUnread, pinnedNeeds], group: gateway.group(of:),
-            pinnedRank: gateway.pinnedRank)
+            pinnedRank: { gateway.pinnedRank($0) })
         #expect(pinnedSections.map(\.group) == [.pinned, .read])
         #expect(pinnedSections[0].sessions.map(\.id) == ["p4", "p2", "p3", "p1"])
+        // While stepping, one just read keeps its place, but not one that is running.
+        #expect(gateway.pinnedRank(pinnedRead, asUnread: true) == gateway.pinnedRank(pinnedUnread))
+        #expect(gateway.pinnedRank(pinnedRunning, asUnread: true) == gateway.pinnedRank(pinnedRunning))
         // Their rows still show what they are doing.
         #expect([pinnedNeeds, pinnedUnread, pinnedRunning, pinnedRead].map(gateway.look(of:))
             == [.needs, .pinned, .running, .pinned])

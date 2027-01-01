@@ -597,12 +597,13 @@ final class Gateway {
     }
 
     /// Where a pinned session goes among the others: what needs the user, unread, running, the rest.
-    func pinnedRank(_ session: Session) -> Int {
+    /// `asUnread` places a read one as if it weren't.
+    func pinnedRank(_ session: Session, asUnread: Bool = false) -> Int {
         switch statusGroup(of: session) {
         case .needs: 0
         case .unread: 1
         case .running: 2
-        case .pinned, .todo, .read, .done: 3
+        case .pinned, .todo, .read, .done: asUnread ? 1 : 3
         }
     }
 

@@ -57,19 +57,20 @@ enum SidebarRowList {
         return ordered.map(\.element.row)
     }
 
-    /// Group By Status: the sections, each with its rows from every folder.
+    /// Group By Status: the sections, each with its rows from every folder. `unreadPins` are
+    /// placed in Pinned as if they were still unread.
     static func flatSections(
-        _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?
+        _ groups: [ProjectGroup], facts: SidebarRowFacts, sticky: SidebarStickyRow?, unreadPins: Set<String> = []
     ) -> [FlatSection] {
-        let (entries, candidates) = candidates(groups, facts: facts)
+        let (entries, candidates) = candidates(groups, facts: facts, unreadPins: unreadPins)
         return sections(SidebarGrouping.flatSections(candidates, sticky: sticky), of: entries)
     }
 
     /// The To Do view's sections. The selected row moves like any other.
     static func todoSections(
-        _ groups: [ProjectGroup], facts: SidebarRowFacts, now: Date = Date()
+        _ groups: [ProjectGroup], facts: SidebarRowFacts, now: Date = Date(), unreadPins: Set<String> = []
     ) -> [FlatSection] {
-        var (entries, candidates) = candidates(groups, facts: facts)
+        var (entries, candidates) = candidates(groups, facts: facts, unreadPins: unreadPins)
         for index in candidates.indices {
             let candidate = candidates[index], row = entries[index].row
             guard !candidate.isDraft,
@@ -97,14 +98,16 @@ enum SidebarRowList {
 
     /// Every row once, as a sorting candidate whose id is its index.
     private static func candidates(
-        _ groups: [ProjectGroup], facts: SidebarRowFacts
+        _ groups: [ProjectGroup], facts: SidebarRowFacts, unreadPins: Set<String> = []
     ) -> (entries: [FolderRow], candidates: [SidebarGrouping.Candidate<Int>]) {
         var entries: [FolderRow] = []
         var candidates: [SidebarGrouping.Candidate<Int>] = []
         var seenKeys: Set<String> = []
         for group in groups {
             for row in group.visualRows where seenKeys.insert(row.key).inserted {
-                candidates.append(facts.candidate(id: entries.count, row: row, in: group))
+                var candidate = facts.candidate(id: entries.count, row: row, in: group)
+                if candidate.isStarred, unreadPins.contains(row.key) { candidate.isUnread = true }
+                candidates.append(candidate)
                 entries.append((row: row, folder: group.name, folderPath: group.abbreviatedPath))
             }
         }
