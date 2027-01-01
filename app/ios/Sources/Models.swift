@@ -637,7 +637,7 @@ struct Transcript: Equatable {
     private(set) var isWorking = false
     /// Messages sent but not yet seen by the model.
     private(set) var queued: [String] = []
-    /// Nil until the Mac says, and with a pcode too old to.
+    /// What its launch was to run on until the Mac says. Nil while neither is known.
     private(set) var choice: ModelChoice?
     /// Nil until the Mac says, and with a pcode too old to.
     private(set) var changes: Changes?
@@ -672,6 +672,8 @@ struct Transcript: Equatable {
         session = launch.id
         preview = launch.progress
         rows = launch.rows
+        let choice = launch.choice.filled(from: launch.options)
+        self.choice = choice.model.isEmpty ? nil : choice
         isLoaded = true
         isWorking = launch.problem == nil
     }

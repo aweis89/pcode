@@ -110,6 +110,8 @@ struct Composer: View {
                             await gateway.tune(session, to: ModelChoice(
                                 model: new.model == choice.model ? "" : new.model, effort: new.effort))
                         }
+                        // The Mac has no session to change yet.
+                        .disabled(gateway.launches.contains { $0.id == session })
                     }
                     if !voice.active { Spacer(minLength: 0) }
                     if !hasEnded {

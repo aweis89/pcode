@@ -17,6 +17,8 @@ struct Launch: Identifiable, Equatable {
     var files: [Attachment] = []
     /// As picked in the sheet.
     var choice = ModelChoice()
+    /// What the Mac said a new session gets for whatever wasn't picked, if it had by then.
+    var options: StartOptions?
     /// Of a new session, as set in the sheet.
     var settings = StartSettings()
     /// The computer it is on.

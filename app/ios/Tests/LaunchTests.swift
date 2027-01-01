@@ -182,6 +182,39 @@ private struct LaunchedScreen: View {
         #expect(gateway.transcript == nil)
     }
 
+    /// The message box names it at once, not seconds later.
+    @Test func aNewSessionShowsTheModelOfItsSheetUntilTheMacSays() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        let gateway = try await connected(to: mac)
+        defer { gateway.disconnect() }
+        let usual = Launch(
+            source: launch.source, text: "Fix the login",
+            options: StartOptions(model: "claude:opus", effort: "high", context: nil))
+        gateway.launch(usual)
+        gateway.open(usual.id)
+        #expect(gateway.transcript?.choice == ModelChoice(model: "claude:opus", effort: "high"))
+        let asked = try await request("start", to: mac)
+        // Still the project's own to decide.
+        #expect(asked["model"] as? String == "" && asked["effort"] as? String == "")
+
+        mac.push(["type": "done", "tag": try #require(asked["tag"]), "error": "", "session": "host"])
+        try await until { gateway.transcript?.session == "host" && gateway.transcript?.preview == nil }
+        #expect(gateway.transcript?.choice == ModelChoice(model: "claude:opus", effort: "high"))
+        gateway.receive(.model(session: "host", choice: ModelChoice(model: "auto")))
+        #expect(gateway.transcript?.choice == ModelChoice(model: "auto"))
+    }
+
+    @Test func aLaunchNamesOnlyAModelItKnows() {
+        var launch = launch
+        #expect(Transcript(of: launch).choice == nil)
+        launch.choice = ModelChoice(model: "claude:haiku")
+        #expect(Transcript(of: launch).choice == launch.choice)
+        launch.choice = ModelChoice(effort: "low")
+        launch.options = StartOptions(model: "claude:opus", effort: "high", context: nil)
+        #expect(Transcript(of: launch).choice == ModelChoice(model: "claude:opus", effort: "low"))
+    }
+
     @Test func aFailedFirstMessageIsNotTakenForAnOlderPrompt() {
         var transcript = Transcript(session: "s")
         transcript.apply(.transcript(session: "s", rows: [row("1", "prompt", "continue")], truncated: false))

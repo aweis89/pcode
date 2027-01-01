@@ -176,7 +176,7 @@ struct NewSessionView: View {
     private func start() {
         guard let project = gateway.projects.first(where: { $0.path == project }) else { return }
         let launch = Launch(source: .new(project), text: text, files: files, choice: choice,
-            settings: settings.payload(currentOptions))
+            options: currentOptions, settings: settings.payload(currentOptions))
         gateway.launch(launch, replacing: failed?.id)
         onStart(launch.id)
     }
