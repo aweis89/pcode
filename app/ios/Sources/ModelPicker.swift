@@ -47,8 +47,10 @@ struct ModelPill: View {
     var isLoading = false
     /// Side threads only run on single models (`provider:model`), not `auto` or `team:*`.
     var allowTeamsAndAuto = true
-    /// Optional label shown for the default/inherited model (e.g. `"Same as chat"` for `/btw`),
-    /// with its effective model ID shown beside it.
+    /// Label for the default/inherited option (e.g. `"Same as chat"` for `/btw`), always shown
+    /// even when the conversation runs `auto` or a team whose underlying model isn't named.
+    var defaultLabel: String? = nil
+    /// Underlying model ID when `defaultLabel` is set, shown beside it (e.g. `Same · Opus 5.6`).
     var inheritedModel: String? = nil
     let onChange: (ModelChoice) async -> String?
     @State private var isPicking = false
@@ -77,7 +79,7 @@ struct ModelPill: View {
         .popover(isPresented: $isPicking) {
             ModelPicker(
                 choice: choice, allowTeamsAndAuto: allowTeamsAndAuto,
-                inheritedModel: inheritedModel, onChange: onChange)
+                defaultLabel: defaultLabel, inheritedModel: inheritedModel, onChange: onChange)
                 // Ideal, so that a popover takes it and a sheet doesn't. The size class can't tell
                 // them apart: it is compact in an iPad's sheet, over which this is still a popover.
                 .frame(idealWidth: 400, idealHeight: 480)
@@ -87,8 +89,11 @@ struct ModelPill: View {
     }
 
     private var pillLabel: String {
-        if choice.model.isEmpty, let inheritedModel, !inheritedModel.isEmpty {
-            return "Same · \(ModelName.short(inheritedModel))"
+        if choice.model.isEmpty {
+            if let inheritedModel, !inheritedModel.isEmpty {
+                return "Same · \(ModelName.short(inheritedModel))"
+            }
+            if let defaultLabel { return defaultLabel }
         }
         return ModelName.short(choice.model)
     }
@@ -140,6 +145,7 @@ struct ModelResults {
 private struct ModelPicker: View {
     let choice: ModelChoice
     var allowTeamsAndAuto = true
+    var defaultLabel: String? = nil
     var inheritedModel: String? = nil
     /// Changes one of the two; nil once done, else why not.
     let onChange: (ModelChoice) async -> String?
@@ -175,15 +181,16 @@ private struct ModelPicker: View {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .font(.footnote).foregroundStyle(.red)
                 }
-                if search.isEmpty, let inheritedModel, !inheritedModel.isEmpty {
+                if search.isEmpty, let defaultLabel {
                     Section {
                         Button {
                             change(ModelChoice(model: "", effort: ""), closes: true)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Same as chat")
-                                    Text("\(ModelName.short(inheritedModel)) · shares prompt cache")
+                                    Text(defaultLabel)
+                                    Text(inheritedModel.flatMap { $0.isEmpty ? nil : "\(ModelName.short($0)) · shares prompt cache" }
+                                        ?? "Uses this conversation's model · shares prompt cache")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -199,7 +206,7 @@ private struct ModelPicker: View {
                 if search.isEmpty, takesEffort {
                     Section("Effort") {
                         Picker("Effort", selection: Binding { shown.effort.isEmpty ? "default" : shown.effort } set: { effort in
-                            let value = effort == "default" && inheritedModel != nil ? "" : effort
+                            let value = effort == "default" && defaultLabel != nil ? "" : effort
                             change(ModelChoice(model: choice.model, effort: value), closes: false)
                         }) {
                             ForEach(gateway.efforts, id: \.self) { effort in

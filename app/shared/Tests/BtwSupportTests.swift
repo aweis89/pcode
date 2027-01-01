@@ -30,6 +30,7 @@ struct BtwSupportTests {
 
     @Test func excerptTruncatesFirstLine() {
         #expect(BtwText.excerpt("  first line  \nsecond line", maxLength: 80) == "first line")
+        #expect(BtwText.excerpt("   \n  real line\nthird", maxLength: 80) == "real line")
         #expect(BtwText.excerpt("abcdefghij", maxLength: 6) == "abcde…")
     }
 

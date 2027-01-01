@@ -39,24 +39,76 @@ def test_aside_argument_prefixes_model_and_effort_unless_typed():
     )
     assert mobile_asides.aside_argument("+low why?", "", "high") == "+low why?"
 
+    # Quoted lines containing target words do not suppress the pill target.
+    quoted = "explain this\n\n> From reply:\n>\n> $openai:gpt-5 +low"
+    assert mobile_asides.aside_argument(quoted, "claude:claude-sonnet-5", "high").startswith(
+        "$claude:claude-sonnet-5+high "
+    )
+
 
 def test_answer_files_scans_side_media_and_preserves_across_row_reset(tmp_path):
     pic = tmp_path / "shot.png"
     pic.write_bytes(b"\x89PNG\r\n\x1a\n")
     files = AnswerFiles("sess-1")
-    asides = [
-        {"id": "a1", "question": "look", "status": "running", "answer": f"![s]({pic})"},
-        {"id": "a2", "question": "look", "status": "answered", "answer": f"![s]({pic})"},
-    ]
-    found = files.take_asides(asides)
+    running = {"id": "a1", "question": "look", "status": "running", "answer": f"![s]({pic})"}
+    settled = {"id": "a2", "question": "look", "status": "answered", "answer": f"![s]({pic})"}
     # Running aside's answer is not scanned until settled.
-    assert [item["id"] for item, _ in found] == ["a2"]
-    assert found[0][1] == [str(pic)]
-    assert asides[1]["media"] == [{"path": str(pic), "pending": True}]
+    assert files.aside_media_paths(running) == []
+    assert files.aside_media_paths(settled) == [str(pic)]
+    # Subsequent emits still return the paths so cached media stays attached.
+    assert files.aside_media_paths(settled) == [str(pic)]
     # Resetting transcript rows preserves side-thread media registration.
     files.reset_rows()
-    assert files.take_asides(asides) == []
     assert str(pic) in files._names
+
+
+def test_aside_follower_keeps_media_across_read_updates(tmp_path):
+    pic = tmp_path / "shot.png"
+    pic.write_bytes(b"\x89PNG\r\n\x1a\n")
+    sent: list[dict] = []
+    described_calls = 0
+
+    async def send(**msg):
+        sent.append(msg)
+
+    async def describe(path: str) -> dict:
+        nonlocal described_calls
+        described_calls += 1
+        return {"path": path, "bytes": 8, "stamp": "1"}
+
+    files = AnswerFiles("s1")
+    follower = mobile_asides.AsideFollower(
+        index=None,  # type: ignore[arg-type]
+        send=send,
+        files=lambda: files,
+        describe=describe,
+        spawn=asyncio.create_task,
+        looks=set(),
+        appends=True,
+        saved_state=lambda _: (),
+        follow_seconds=1.0,
+        look_seconds=1.0,
+    )
+
+    async def run():
+        base = {
+            "id": "a1",
+            "question": "q",
+            "status": "answered",
+            "answer": f"![s]({pic})",
+            "thread": "a1",
+            "read": False,
+        }
+        await follower._send_one("s1", dict(base))
+        # Marking read sends a fresh dict; cached media must stay attached without re-describing.
+        await follower._send_one("s1", dict(base, read=True))
+
+    asyncio.run(run())
+    assert described_calls == 1
+    assert len(sent) == 2
+    assert sent[0]["aside"]["media"] == [{"path": str(pic), "bytes": 8, "stamp": "1"}]
+    assert sent[1]["aside"]["media"] == [{"path": str(pic), "bytes": 8, "stamp": "1"}]
+    assert sent[1]["aside"]["read"] is True
 
 
 def test_saved_asides_reads_journaled_btw_branches(tmp_path):

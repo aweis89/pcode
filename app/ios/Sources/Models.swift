@@ -398,7 +398,7 @@ struct SideAside: Decodable, Identifiable, Equatable {
     var effectiveThread: String { thread.isEmpty ? id : thread }
     var startedDate: Date? { startedAt.map { Date(timeIntervalSince1970: $0) } }
     var hasSettledAnswer: Bool {
-        !isRunning && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        status == "answered" && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Summarize threads newest first, matching macOS `AsideStore.threadSummaries`.

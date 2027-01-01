@@ -208,11 +208,28 @@ struct TranscriptView: View {
                 forkTarget = nil
             }
         }
-        .sheet(isPresented: $inspector.showsSheet, onDismiss: { inspector.sheetClosed() }) {
+        .sheet(isPresented: $inspector.showsInspectorSheet, onDismiss: { inspector.sheetClosed() }) {
             InspectorSheet(
                 session: session, title: panelTitle(items), isWide: sizeClass == .regular,
-                inspector: $inspector, sideDetent: $sideDetent
+                inspector: $inspector
             ) { panelContent(items) }
+        }
+        .sheet(isPresented: $inspector.showsSideSheet) {
+            if let transcript {
+                SideThreadView(
+                    session: session,
+                    transcript: transcript,
+                    thread: $sideThread,
+                    isDocked: false,
+                    isTyping: $isSideTyping,
+                    onClose: { closeSide() },
+                    onQuoteToMain: { addQuoteToMain($0) },
+                    onReferenceInNewSession: { openReferenceSession($0) }
+                )
+                .presentationDetents([.medium, .large], selection: $sideDetent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationDragIndicator(.visible)
+            }
         }
         .onChange(of: roomForInspector, initial: true) { _, inColumn in
             inspector.place(inColumn: inColumn, sideInColumn: sideInColumn)
@@ -221,7 +238,7 @@ struct TranscriptView: View {
             inspector.place(inColumn: roomForInspector, sideInColumn: docked)
         }
         .onChange(of: isSideTyping) { _, typing in
-            if typing, inspector.showsSheet, inspector.panel == .side {
+            if typing, inspector.showsSideSheet {
                 sideDetent = .large
             }
         }
@@ -690,17 +707,24 @@ struct TranscriptView: View {
     }
 
     private func handleSideCommand(_ argument: String, files: [Attachment], quotes: [MessageQuote]) {
-        if argument.isEmpty && files.isEmpty && quotes.isEmpty {
-            let asides = transcript?.asides ?? []
-            let chosen = SideAside.latestThread(from: asides) ?? ""
-            openSide(thread: chosen, focusInput: true)
+        if argument.isEmpty && files.isEmpty {
+            if !quotes.isEmpty {
+                for quote in quotes { gateway.addSideQuote(quote, to: session, thread: "") }
+                openSide(thread: "", focusInput: true)
+            } else {
+                let asides = transcript?.asides ?? []
+                let chosen = SideAside.latestThread(from: asides) ?? ""
+                openSide(thread: chosen, focusInput: true)
+            }
             return
         }
         openSide(thread: "", focusInput: false)
         Task {
             let (newThread, _) = await gateway.askSideDirect(
                 in: session, argument: argument, files: files, quotes: quotes)
-            if let newThread, !newThread.isEmpty {
+            if let newThread, !newThread.isEmpty,
+               sideThread.isEmpty, inspector.panel == .side,
+               inspector.showsColumn || inspector.showsSideSheet {
                 sideThread = newThread
                 gateway.sideSelectedThread[gateway.key(session)] = newThread
             }
@@ -1123,6 +1147,7 @@ struct PromptBubble: View {
     private let quotes: [PromptQuote]
     private let files: [SentMessage.File]
     private let tint: Color
+    private let leadingInset: CGFloat
     private let onEdit: (() -> Void)?
     private let onQuote: ((String) -> Void)?
     private let onSideQuote: ((String) -> Void)?
@@ -1131,8 +1156,8 @@ struct PromptBubble: View {
 
     init(
         text: String, media: [MediaFile]? = nil, tint: Color = .accentColor,
-        onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil,
-        onSideQuote: ((String) -> Void)? = nil
+        leadingInset: CGFloat = 44, onEdit: (() -> Void)? = nil,
+        onQuote: ((String) -> Void)? = nil, onSideQuote: ((String) -> Void)? = nil
     ) {
         let parts = PromptQuote.split(of: text)
         // A picture named in a quote wasn't sent with this message.
@@ -1142,6 +1167,7 @@ struct PromptBubble: View {
         self.text = message.text
         files = message.files
         self.tint = tint
+        self.leadingInset = leadingInset
         self.onEdit = onEdit
         self.onQuote = onQuote
         self.onSideQuote = onSideQuote
@@ -1221,7 +1247,7 @@ struct PromptBubble: View {
         }
         .frame(maxWidth: 540, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 44)
+        .padding(.leading, leadingInset)
     }
 }
 

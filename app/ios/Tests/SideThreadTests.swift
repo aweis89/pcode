@@ -87,5 +87,18 @@ struct SideThreadTests {
         gateway.markSideThreadRead("a1", in: "s1")
         #expect(gateway.sideReadyNotice == nil)
         #expect(gateway.transcript?.unreadSideCount == 0)
+
+        gateway.forget()
+        #expect(!gateway.hasAsides)
+        #expect(gateway.sideReadyNotice == nil)
+    }
+
+    @Test func cancelledAsideWithPartialTextIsNotSettledAnswer() {
+        let stopped = SideAside(
+            id: "a1", question: "Q", status: "cancelled", answer: "Partial text", thread: "a1", replied: false)
+        #expect(!stopped.hasSettledAnswer)
+        let answered = SideAside(
+            id: "a2", question: "Q", status: "answered", answer: "Complete", thread: "a1", replied: true)
+        #expect(answered.hasSettledAnswer)
     }
 }

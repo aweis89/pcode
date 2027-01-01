@@ -90,6 +90,7 @@ struct SideThreadView: View {
     private var isNewThread: Bool { thread.isEmpty }
     private var isThreadRunning: Bool { asides.last?.isRunning ?? false }
     private var hasSettledAnswer: Bool { asides.contains(where: \.hasSettledAnswer) }
+    private var canKeepThread: Bool { asides.contains { $0.replied && $0.hasSettledAnswer } }
     private var bridgedStatus: String {
         asides.reversed().first(where: { !$0.bridged.isEmpty })?.bridged ?? ""
     }
@@ -133,9 +134,25 @@ struct SideThreadView: View {
             conversation
         }
         .background(isDocked ? Color(.secondarySystemBackground) : Color(.systemBackground))
-        .onAppear { markReadIfNeeded() }
+        .onAppear {
+            markReadIfNeeded()
+            reconcileMissingThread()
+        }
         .onChange(of: thread) { markReadIfNeeded() }
         .onChange(of: asides.map(\.status)) { markReadIfNeeded() }
+        .onChange(of: transcript.asides.map(\.effectiveThread)) { oldThreads, newThreads in
+            if thread.isEmpty, gateway.isSubmittingSide(in: session, thread: "") || !oldThreads.isEmpty {
+                // Older host fallback: pick up a newly started thread when ask_aside returned no thread ID.
+                let previous = Set(oldThreads)
+                if let added = newThreads.last(where: { !previous.contains($0) }),
+                   transcript.sideThread(added).last?.isRunning == true {
+                    thread = added
+                    gateway.sideSelectedThread[gateway.key(session)] = added
+                }
+            } else {
+                reconcileMissingThread()
+            }
+        }
         .onChange(of: quoteToMain) { _, quote in
             guard let quote else { return }
             quoteToMain = nil
@@ -201,7 +218,7 @@ struct SideThreadView: View {
                     },
                     onNew: {
                         showingPicker = false
-                        startNewThread()
+                        startNewThread(delayedFocus: true)
                     }
                 )
                 .frame(idealWidth: 340, idealHeight: 380)
@@ -243,12 +260,12 @@ struct SideThreadView: View {
             Button("Summarize into Chat", systemImage: "text.quote") {
                 runKeep(action: "summary")
             }
-            .disabled(!hasSettledAnswer || isThreadRunning || isKeeping)
+            .disabled(!canKeepThread || isThreadRunning || isKeeping)
 
             Button("Merge into Chat", systemImage: "arrow.triangle.merge") {
                 runKeep(action: "merge")
             }
-            .disabled(!hasSettledAnswer || isThreadRunning || isKeeping)
+            .disabled(!canKeepThread || isThreadRunning || isKeeping)
 
             Divider()
 
@@ -355,7 +372,7 @@ struct SideThreadView: View {
         .animation(.easeInOut(duration: 0.2), value: copied)
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 6) {
-                if !isNewThread, hasSettledAnswer || !bridgedStatus.isEmpty,
+                if !isNewThread, canKeepThread || !bridgedStatus.isEmpty,
                    !(sizeClass == .compact && isTyping) {
                     keepBar
                 }
@@ -442,7 +459,7 @@ struct SideThreadView: View {
             .buttonBorderShape(.capsule)
             .controlSize(.small)
             .tint(.sideThread)
-            .disabled(!hasSettledAnswer || isThreadRunning || isKeeping)
+            .disabled(!canKeepThread || isThreadRunning || isKeeping)
 
             Button {
                 runKeep(action: "merge")
@@ -454,7 +471,7 @@ struct SideThreadView: View {
             .buttonBorderShape(.capsule)
             .controlSize(.small)
             .tint(.sideThread)
-            .disabled(!hasSettledAnswer || isThreadRunning || isKeeping)
+            .disabled(!canKeepThread || isThreadRunning || isKeeping)
 
             Spacer(minLength: 4)
 
@@ -470,10 +487,25 @@ struct SideThreadView: View {
         .padding(.top, 4)
     }
 
-    private func startNewThread() {
+    private func startNewThread(delayedFocus: Bool = false) {
         thread = ""
         gateway.sideSelectedThread[gateway.key(session)] = ""
-        isTyping = true
+        if delayedFocus {
+            Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                isTyping = true
+            }
+        } else {
+            isTyping = true
+        }
+    }
+
+    private func reconcileMissingThread() {
+        guard !thread.isEmpty, asides.isEmpty, transcript.hasAsideSync,
+              !gateway.isSubmittingSide(in: session, thread: "") else { return }
+        let fallback = SideAside.latestThread(from: transcript.asides) ?? ""
+        thread = fallback
+        gateway.sideSelectedThread[gateway.key(session)] = fallback
     }
 
     private func markReadIfNeeded() {
@@ -488,7 +520,7 @@ struct SideThreadView: View {
         Task {
             let error = await gateway.keepSide(in: session, thread: targetThread, action: action)
             isKeeping = false
-            if error == nil, !isDocked {
+            if error == nil, !isDocked, thread == targetThread {
                 onClose()
             }
         }
@@ -512,10 +544,7 @@ private struct SideAsideBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .trailing, spacing: 3) {
-                HStack {
-                    Spacer(minLength: 28)
-                    PromptBubble(text: aside.question, media: aside.media, tint: .sideThread)
-                }
+                PromptBubble(text: aside.question, media: aside.media, tint: .sideThread, leadingInset: 24)
                 if !aside.model.isEmpty || !aside.effort.isEmpty {
                     let pieces = [
                         aside.model.isEmpty ? nil : ModelName.short(aside.model),
@@ -533,10 +562,7 @@ private struct SideAsideBlock: View {
                 let trimmed = part.text.trimmingCharacters(in: .newlines)
                 if !trimmed.isEmpty {
                     if part.isFromUser {
-                        HStack {
-                            Spacer(minLength: 28)
-                            PromptBubble(text: trimmed, tint: .sideThread)
-                        }
+                        PromptBubble(text: trimmed, tint: .sideThread, leadingInset: 24)
                     } else {
                         MarkdownText(
                             markdown: trimmed,
@@ -560,28 +586,29 @@ private struct SideAsideBlock: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.red.opacity(0.1), in: .rect(cornerRadius: 10))
+            } else if aside.status != "answered" {
+                let label = aside.status == "cancelled" ? "Stopped" : aside.status.capitalized
+                let suffix = hasVisibleAnswer ? "" : " (no answer)"
+                let elapsed = aside.elapsed.map { " · \(Self.formatElapsed($0))" } ?? ""
+                Label("\(label)\(suffix)\(elapsed)", systemImage: "stop.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else if !hasVisibleAnswer {
                 let elapsed = aside.elapsed.map { " · \(Self.formatElapsed($0))" } ?? ""
-                Text("\(aside.status.capitalized) (no answer)\(elapsed)")
+                Text("No answer\(elapsed)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             ForEach(Array(aside.steers.enumerated()), id: \.offset) { _, steer in
                 VStack(alignment: .trailing, spacing: 3) {
-                    HStack {
-                        Spacer(minLength: 28)
-                        PromptBubble(text: steer, tint: .sideThread).opacity(0.65)
-                    }
+                    PromptBubble(text: steer, tint: .sideThread, leadingInset: 24).opacity(0.65)
                     Text("Steering").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             ForEach(Array(aside.queued.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .trailing, spacing: 3) {
-                    HStack {
-                        Spacer(minLength: 28)
-                        PromptBubble(text: item, tint: .sideThread).opacity(0.65)
-                    }
+                    PromptBubble(text: item, tint: .sideThread, leadingInset: 24).opacity(0.65)
                     Text("Queued").font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -719,13 +746,17 @@ private struct SideComposer: View {
                         ModelPill(
                             choice: target,
                             allowTeamsAndAuto: false,
+                            defaultLabel: "Same as chat",
                             inheritedModel: inheritedModel.isEmpty ? nil : inheritedModel
                         ) { new in
                             // Picking the inherited model with default effort clears the override.
-                            if new.model == inheritedModel, new.effort.isEmpty || new.effort == "default" {
+                            let clearedEffort = new.effort.isEmpty || new.effort == "default"
+                            if (new.model.isEmpty || new.model == inheritedModel), clearedEffort {
                                 target = ModelChoice()
                             } else {
-                                target = new
+                                target = ModelChoice(
+                                    model: new.model == inheritedModel ? "" : new.model,
+                                    effort: clearedEffort ? "" : new.effort)
                             }
                             return nil
                         }

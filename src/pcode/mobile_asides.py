@@ -53,7 +53,7 @@ def saved_asides(found: Found) -> list[dict]:
             "bridged": side.get("kept", ""),
             "steers": [],
             "queued": [],
-            "replied": True,
+            "replied": status == "answered",
             "recorded": True,
             "read": True,
         }
@@ -64,12 +64,15 @@ def saved_asides(found: Found) -> list[dict]:
 
 
 def aside_argument(text: str, model: str = "", effort: str = "") -> str:
-    """Prefix `text` with `$model[+effort]` or `+effort` unless it already names a target."""
-    from pcode.aside import word_target
+    """Prefix `text` with `$model[+effort]` or `+effort` unless it already names a target.
+
+    Ignores quoted (`>`) lines to match `pcode.aside._split_targets`.
+    """
+    from pcode.aside import _split_targets
     from pcode.preferences import EFFORTS
 
     cleaned = text.strip()
-    if any(word_target(word.rstrip(".,;:!?)")) is not None for word in cleaned.split()):
+    if _split_targets(cleaned)[0]:
         return cleaned
     model = model.strip()
     effort = effort.strip().lower()
@@ -261,6 +264,8 @@ class AsideFollower:
         self._follow_seconds = follow_seconds
         self._look_seconds = look_seconds
         self._written: dict[str, dict] = {}
+        self._latest: dict[str, dict] = {}
+        self._described: dict[str, dict] = {}
         self._started_at: dict[str, float] = {}
 
     async def follow(self, identity: str) -> None:
@@ -295,7 +300,10 @@ class AsideFollower:
             writer.write(dumps({"type": "observe", "version": drawer.OBSERVER_VERSION}))
             await writer.drain()
             welcome = await read_message(reader)
-            if welcome is None or welcome.get("type") != "ready":
+            if welcome is None:
+                # Transient EOF (host shutting down or restarting): retry or fall back to journal.
+                return True
+            if welcome.get("type") != "ready":
                 return False
             while (message := await read_message(reader)) is not None:
                 if message.get("type") != "notify":
@@ -313,8 +321,8 @@ class AsideFollower:
 
     async def _send_all(self, identity: str, asides: list[dict]) -> None:
         files = self._files()
-        shown = files.take_asides(asides)
-        await self._look(identity, files, shown)
+        self._latest = {a["id"]: a for a in asides if a.get("id")}
+        await self._attach_media(identity, files, asides)
         if files is not self._files():
             return
         self._written = {a["id"]: dict(a) for a in asides if a.get("status") == "running"}
@@ -322,11 +330,11 @@ class AsideFollower:
 
     async def _send_one(self, identity: str, aside: dict) -> None:
         files = self._files()
-        shown = files.take_asides([aside])
-        await self._look(identity, files, shown)
+        aside_id = aside["id"]
+        self._latest[aside_id] = aside
+        await self._attach_media(identity, files, [aside])
         if files is not self._files():
             return
-        aside_id = aside["id"]
         if self._appends and aside.get("status") == "running":
             before = self._written.get(aside_id)
             if (
@@ -347,35 +355,71 @@ class AsideFollower:
             self._written.pop(aside_id, None)
         await self._send(type="aside_changed", session=identity, aside=aside)
 
-    async def _look(
-        self, identity: str, files: AnswerFiles, shown: list[tuple[dict, list[str]]]
-    ) -> None:
-        if not shown:
+    async def _attach_media(self, identity: str, files: AnswerFiles, asides: list[dict]) -> None:
+        """Attach cached or freshly-described media metadata to `asides`.
+
+        Re-attaches cached media on every emit so read/bridged/streaming updates never
+        drop media or break `aside_appended` diffs, and slow follow-ups update the latest
+        aside snapshot rather than re-sending stale text or status.
+        """
+        need_describe: dict[str, list[str]] = {}
+        for aside in asides:
+            aside_id = str(aside.get("id") or "")
+            if not aside_id:
+                continue
+            paths = files.aside_media_paths(aside)
+            if not paths:
+                continue
+            if all(path in self._described for path in paths):
+                aside["media"] = [self._described[path] for path in paths]
+            else:
+                need_describe[aside_id] = paths
+        if not need_describe:
             return
         looks: dict[str, asyncio.Task[dict]] = {}
-
-        def fill(aside: dict, names: list[str]) -> bool:
-            aside["media"] = [
-                looks[name].result() if looks[name].done() else {"path": name, "pending": True}
-                for name in names
-            ]
-            return all(looks[name].done() for name in names)
-
-        async def follow_up(aside: dict, names: list[str]) -> None:
-            await asyncio.wait([looks[name] for name in names])
+        for paths in need_describe.values():
+            for name in paths:
+                if name not in self._described and name not in looks:
+                    looks[name] = look = asyncio.create_task(self._describe(name))
+                    self._looks.add(look)
+                    look.add_done_callback(self._looks.discard)
+        if looks:
+            await asyncio.wait(looks.values(), timeout=self._look_seconds)
             if files is not self._files():
                 return
-            fill(aside, names)
-            if files is self._files():
-                await self._send(type="aside_changed", session=identity, aside=aside)
+            for name, look in looks.items():
+                if look.done() and not look.cancelled():
+                    self._described[name] = look.result()
 
-        for name in {name for _, names in shown for name in names}:
-            looks[name] = look = asyncio.create_task(self._describe(name))
-            self._looks.add(look)
-            look.add_done_callback(self._looks.discard)
-        await asyncio.wait(looks.values(), timeout=self._look_seconds)
-        if files is not self._files():
-            return
-        for aside, names in shown:
-            if not fill(aside, names):
-                self._spawn(follow_up(aside, names))
+        def fill(aside: dict, paths: list[str]) -> bool:
+            aside["media"] = [
+                self._described.get(name, {"path": name, "pending": True}) for name in paths
+            ]
+            return all(name in self._described for name in paths)
+
+        async def follow_up(aside_id: str, paths: list[str]) -> None:
+            pending = [looks[name] for name in paths if name in looks]
+            if pending:
+                await asyncio.wait(pending)
+            if files is not self._files():
+                return
+            for name in paths:
+                if (look := looks.get(name)) is not None and look.done() and not look.cancelled():
+                    self._described[name] = look.result()
+            current = self._latest.get(aside_id)
+            if current is None:
+                return
+            current_paths = files.aside_media_paths(current)
+            if not current_paths:
+                return
+            fill(current, current_paths)
+            if current.get("status") == "running":
+                self._written[aside_id] = dict(current)
+            await self._send(type="aside_changed", session=identity, aside=current)
+
+        for aside in asides:
+            aside_id = str(aside.get("id") or "")
+            if (paths := need_describe.get(aside_id)) is None:
+                continue
+            if not fill(aside, paths):
+                self._spawn(follow_up(aside_id, paths))

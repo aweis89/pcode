@@ -77,7 +77,9 @@ struct BtwAnswerPart: Equatable, Sendable {
 enum BtwText {
     /// First non-empty line, trimmed and capped to `maxLength` characters.
     static func excerpt(_ text: String, maxLength: Int = 80) -> String {
-        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let line = text.split(whereSeparator: \.isNewline)
+            .first(where: { !$0.allSatisfy(\.isWhitespace) })
+            .map(String.init) ?? text
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.count > maxLength, maxLength > 1 else { return trimmed }
         return String(trimmed.prefix(maxLength - 1)) + "…"

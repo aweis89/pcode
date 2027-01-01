@@ -102,7 +102,14 @@ struct SessionInspectorTests {
         inspector.place(inColumn: false, sideInColumn: false)
         #expect(!inspector.showsColumn)
         #expect(inspector.showsSheet)
+        #expect(inspector.showsSideSheet)
+        #expect(!inspector.showsInspectorSheet)
         #expect(inspector.panel == .side)
+
+        // Switching to Changes uses the inspector sheet binding, not the side sheet binding.
+        inspector.show(.changes)
+        #expect(inspector.showsInspectorSheet)
+        #expect(!inspector.showsSideSheet)
     }
 
     @Test func sideColumnWidthClampsBetween340And380() {

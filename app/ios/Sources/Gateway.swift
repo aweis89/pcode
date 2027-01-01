@@ -421,7 +421,11 @@ final class Gateway {
         syncsPins = false
         syncsDone = false
         hasQuestions = false
+        hasAsides = false
         hasPosters = false
+        sideReadyNotice = nil
+        submittingSide = []
+        sideProblems = [:]
         for draft in questionDrafts.values { draft.cancelAdvance() }
         questionDrafts = [:]
         settledQuestions = [:]
@@ -826,11 +830,16 @@ final class Gateway {
             return (nil, nil)
         }
         submittingSide.insert(id)
+        deliveries += 1
         sideDrafts[id] = ""
         sideAttachments[id] = []
         sideQuotes[id] = []
         sideProblems[id] = nil
-        defer { submittingSide.remove(id) }
+        defer {
+            submittingSide.remove(id)
+            submittingSide.remove(sideKey(session, thread: thread))
+            delivered()
+        }
 
         func restore(_ error: String) -> (String?, String?) {
             let currentKey = sideKey(session, thread: thread)
@@ -892,29 +901,42 @@ final class Gateway {
     ) async -> (thread: String?, error: String?) {
         let trimmed = argument.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !files.isEmpty || !trimmed.isEmpty else { return (nil, nil) }
+        let startKey = sideKey(session, thread: "")
+        guard !submittingSide.contains(startKey) else { return (nil, nil) }
+        submittingSide.insert(startKey)
+        deliveries += 1
+        sideProblems[startKey] = nil
+        defer {
+            submittingSide.remove(startKey)
+            submittingSide.remove(sideKey(session, thread: ""))
+            delivered()
+        }
+
+        func restore(_ error: String) -> (String?, String?) {
+            let currentKey = sideKey(session, thread: "")
+            if (sideDrafts[currentKey] ?? "").isEmpty,
+               (sideAttachments[currentKey] ?? []).isEmpty,
+               (sideQuotes[currentKey] ?? []).isEmpty {
+                sideDrafts[currentKey] = trimmed
+                sideAttachments[currentKey] = files
+                sideQuotes[currentKey] = quotes
+            }
+            sideProblems[currentKey] = error
+            return (nil, error)
+        }
+
         let composedText: String
         if !files.isEmpty {
             let (uploaded, problem) = await upload(files, with: trimmed)
-            guard let uploaded else {
-                let err = problem ?? "Could not upload attachments."
-                sideProblems[sideKey(session, thread: "")] = err
-                return (nil, err)
-            }
+            guard let uploaded else { return restore(problem ?? "Could not upload attachments.") }
             composedText = uploaded
         } else {
             composedText = trimmed
         }
         let body = MessageQuote.prompt(composedText, about: quotes)
         let reply = await request(["type": "ask_aside", "session": session, "text": body])
-        if let error = reply.error {
-            sideProblems[sideKey(session, thread: "")] = error
-            return (nil, error)
-        }
-        if reply.wasDropped {
-            let err = "The connection dropped before this was sent."
-            sideProblems[sideKey(session, thread: "")] = err
-            return (nil, err)
-        }
+        if let error = reply.error { return restore(error) }
+        if reply.wasDropped { return restore("The connection dropped before this was sent.") }
         if let newThread = reply.thread, !newThread.isEmpty {
             sideSelectedThread[key(session)] = newThread
             return (newThread, nil)
@@ -930,6 +952,8 @@ final class Gateway {
             "type": "keep_aside", "session": session, "thread": thread, "action": action,
         ]
         if !instructions.isEmpty { payload["instructions"] = instructions }
+        deliveries += 1
+        defer { delivered() }
         let reply = await request(payload)
         let error = reply.error ?? (reply.wasDropped ? "The connection dropped." : nil)
         sideProblems[sideKey(session, thread: thread)] = error
@@ -1823,6 +1847,9 @@ final class Gateway {
         if submittingEdit.remove(old) != nil { submittingEdit.insert(new) }
         if let problem = problems.removeValue(forKey: old) { problems[new] = problem }
         if let selected = sideSelectedThread.removeValue(forKey: old) { sideSelectedThread[new] = selected }
+        if let notice = sideReadyNotice, notice.session == old {
+            sideReadyNotice = SideReadyNotice(session: new, thread: notice.thread, asideID: notice.asideID)
+        }
         let prefix = "\(old)|"
         for (draftKey, draft) in sideDrafts where draftKey.hasPrefix(prefix) {
             sideDrafts.removeValue(forKey: draftKey)

@@ -48,6 +48,24 @@ struct SessionInspector: Equatable {
         }
     }
 
+    /// Separate sheet bindings for Work/Changes vs `/btw` so their distinct sheet
+    /// configurations (`.page` sizing vs interactive `.medium` detent) never swap on a live sheet.
+    var showsInspectorSheet: Bool {
+        get { panel != .side && showsSheet }
+        set {
+            guard !newValue, panel != .side else { return }
+            showsSheet = false
+        }
+    }
+
+    var showsSideSheet: Bool {
+        get { panel == .side && isOpen && !sideInColumn }
+        set {
+            guard !newValue, panel == .side else { return }
+            close()
+        }
+    }
+
     /// The sheet's navigation: the panel, then the diff.
     var path: [Changes.File] {
         get { file.map { [$0] } ?? [] }
@@ -83,7 +101,7 @@ struct SessionInspector: Equatable {
     }
 
     mutating func sheetClosed() {
-        if !showsSheet { (file, isFileOpen) = (nil, false) }
+        if !showsInspectorSheet { (file, isFileOpen) = (nil, false) }
     }
 }
 
@@ -118,38 +136,28 @@ struct InspectorSheet<Content: View>: View {
     /// Whether the window is more than a phone's width.
     let isWide: Bool
     @Binding var inspector: SessionInspector
-    @Binding var sideDetent: PresentationDetent
     @ViewBuilder let content: Content
 
-    private var isSide: Bool { inspector.panel == .side }
-
     var body: some View {
-        if isSide {
+        NavigationStack(path: $inspector.path) {
             content
-                .presentationDetents([.medium, .large], selection: $sideDetent)
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-                .presentationDragIndicator(.visible)
-        } else {
-            NavigationStack(path: $inspector.path) {
-                content
-                    .navigationTitle(title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { done }
-                    .navigationDestination(for: Changes.File.self) { file in
-                        FileDiffView(session: session, file: file)
-                            .toolbar { done }
-                            // The files are in the column behind, and Done goes back to them.
-                            .navigationBarBackButtonHidden(inspector.activePanelInColumn)
-                    }
-            }
-            .presentationDetents(isWide ? [.large] : [.medium, .large])
-            .presentationSizing(.page)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { done }
+                .navigationDestination(for: Changes.File.self) { file in
+                    FileDiffView(session: session, file: file)
+                        .toolbar { done }
+                        // The files are in the column behind, and Done goes back to them.
+                        .navigationBarBackButtonHidden(inspector.inColumn)
+                }
         }
+        .presentationDetents(isWide ? [.large] : [.medium, .large])
+        .presentationSizing(.page)
     }
 
     private var done: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { inspector.showsSheet = false }
+            Button("Done") { inspector.showsInspectorSheet = false }
         }
     }
 }
