@@ -26,6 +26,11 @@ struct DictationControls: View {
                     .foregroundStyle(.red)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Listening")
+                    // Only the user can turn Voice Isolation on; iOS then remembers it for Pcode.
+                    Button("Microphone mode", systemImage: "person.wave.2") {
+                        AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+                    }
+                    .labelStyle(.iconOnly)
                     Toggle("Clean up dictation", systemImage: "wand.and.stars", isOn: $cleanup)
                         .toggleStyle(.button).labelStyle(.iconOnly)
                 } else {
