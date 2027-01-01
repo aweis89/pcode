@@ -113,6 +113,11 @@ import Testing
         // A job reporting in is not the user replying.
         #expect(Self.project(rows(Self.prompt("job", "[j1] exit 0", source: "event_group", main: false)))
             .items.map(\.id) == ["p", "turn-work-p", "a-b0"])
+        // Nor are messages to and from a worker, which are calls drawn as prompts.
+        for source in ["worker_message", "worker_question", "handback"] {
+            let items = Self.project(rows(Self.prompt("w", "Skip the docs", source: source, main: false))).items
+            #expect(!items.contains { $0.id == "first-b0" }, "\(source)")
+        }
     }
 
     @Test func incrementalProjectionMatchesFull() {

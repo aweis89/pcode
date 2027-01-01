@@ -222,7 +222,9 @@ extension ToolGrouper.Projection {
             if let key = Narration.messageID(for: item) {
                 latest = key
             } else if case .prompt = item.payload, staysOutOfFolds(item) {
-                if let latest { answers.insert(latest) }
+                // A worker exchange is a call drawn as a prompt, and some notices are pcode's own.
+                let isReply = !item.hasWorkerPrompt && !ConversationTree.isAutomatic(source: item.promptSource)
+                if isReply, let latest { answers.insert(latest) }
                 latest = nil
             } else if Narration.isToolLike(item) {
                 latest = nil

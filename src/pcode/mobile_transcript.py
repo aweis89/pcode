@@ -89,7 +89,9 @@ class Transcript:
         can_stamp = state == "done" and not self._is_running and bool(self._turn_id)
         extra = {"turn": self._turn_id} if can_stamp else {}
         if phase == "to_user":
-            # `message_user`: meant to be read now, and not how the turn ends.
+            # `message_user`: meant to be read now, and not how the turn ends. It is a call,
+            # so text before it was said on the way.
+            self._answer_led_on = True
             row = self._add("answer", text, state=state, final=True, **extra)
             if state == "done" and not can_stamp:
                 self._turn_answers.append(row)

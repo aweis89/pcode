@@ -1163,6 +1163,14 @@ def test_an_answer_the_user_wrote_right_after_is_not_folded_away():
     ]
     assert finals(live) == [("Four reasons.", True)]
 
+    # What was written to the user on purpose is what they reply to, not the note beside it.
+    noted = Transcript()
+    noted.call("turn_started", ["big job"], {})
+    noted.call(*event(Message("Running the tests next.")))
+    noted.call(*event(Message("Found it.", phase="to_user")))
+    noted.call("user", ["great"], {})
+    assert finals(noted) == [("Running the tests next.", False), ("Found it.", True)]
+
 
 def test_a_reply_to_what_the_user_said_during_a_turn_is_not_folded_away():
     transcript = Transcript()
