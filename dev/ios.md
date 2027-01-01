@@ -141,7 +141,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   a phone's app will often be older than the Mac's pcode. Unknown message types
   and fields are ignored; only a changed `VERSION` refuses to connect.
 - **A turn is its message, one line of work, and its answer** (`TranscriptItem`). The
-  Mac says which answer is a turn's `final` one; tool calls and what was said between
+  Mac says which answers are `final`: a turn's last one, a reply to a mid-turn message, and
+  one the user wrote right after (the message joined the turn as it ended). Tool calls and what was said between
   them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
   of steps, and opening them would lose the reader's place. Only failures, warnings and
   Stopped are shown unfolded.

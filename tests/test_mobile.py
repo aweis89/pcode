@@ -20,6 +20,7 @@ from websockets.exceptions import ConnectionClosed
 from pcode import auto_model, mobile, mobile_reports, mobile_sessions, mobile_uploads
 from pcode.closing_question import ends_asking, session_ends_asking
 from pcode.host_protocol import HostEntry, remember_stopped, write_entry
+from pcode.job_notices import WAKE_SOURCE
 from pcode.mobile import Transcript
 from pcode.prompt_images import attach
 from pcode.queue_holds import HoldKind
@@ -1125,6 +1126,42 @@ def test_a_long_turn_loses_its_oldest_steps_and_not_what_was_said():
 
 def finals(transcript: Transcript) -> list[tuple]:
     return [(row["text"], row["final"]) for row in transcript.rows if row["kind"] == "answer"]
+
+
+def test_an_answer_the_user_wrote_right_after_is_not_folded_away():
+    """The message arrives before the turn has closed, so the turn goes on past its answer."""
+    records = [
+        {"kind": "turn_started", "prompt": "why not the CLI?", "run_id": "t1"},
+        {"kind": "Message", "markdown": "Looking."},
+        {"kind": "ToolStarted", "name": "shell", "call_id": "c1"},
+        {"kind": "steering", "prompt": "quickly please"},
+        {"kind": "ToolStarted", "name": "shell", "call_id": "c2"},
+        {"kind": "Message", "markdown": "Four reasons."},
+        {"kind": "steering", "prompt": "was there a tos issue"},
+        {"kind": "ToolStarted", "name": "search_web", "call_id": "c3"},
+        {"kind": "Message", "markdown": "Yes."},
+        {"kind": "turn_completed", "run_id": "t1"},
+    ]
+    replayed = Transcript()
+    replayed.load(records)
+    assert finals(replayed) == [("Looking.", False), ("Four reasons.", True), ("Yes.", True)]
+    answers = [row for row in replayed.rows if row["kind"] == "answer"]
+    assert [row.get("turn") for row in answers] == [None, "t1", "t1"]
+
+    live = Transcript()
+    live.call("turn_started", ["why not the CLI?"], {})
+    live.call(*event(TextDelta("Four reasons.")))
+    live.call(*event(Message("Four reasons.")))
+    # A finished job reporting in is not the user replying to it.
+    live.call("user", ["[j1] exit 0"], {"source": WAKE_SOURCE})
+    assert finals(live) == [("Four reasons.", False)]
+    live.take_changed()
+    live.call("user", ["was there a tos issue"], {})
+    assert [row["text"] for row in live.take_changed()] == [
+        "Four reasons.",
+        "was there a tos issue",
+    ]
+    assert finals(live) == [("Four reasons.", True)]
 
 
 def test_a_reply_to_what_the_user_said_during_a_turn_is_not_folded_away():

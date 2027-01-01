@@ -103,6 +103,9 @@ struct ConversationTurnNode: Identifiable, Equatable, Sendable {
     }
 
     mutating func noteSteering(_ text: String, source: String) {
+        // No call came after these, so the model had stopped. Providers that run their own loop
+        // (`antigravity:`) have no `ResponseEnd` here to say so.
+        replies += openReplies
         openReplies = []
         // Several at once get one reply; the user's own message names it if there is one.
         openQuestion = openQuestion.map {
