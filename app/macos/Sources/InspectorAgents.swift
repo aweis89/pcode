@@ -214,6 +214,11 @@ final class InspectorAgentsStore: ObservableObject {
         return result
     }
 
+    /// A worker can delegate in a later turn, but its children stay under its root row.
+    func outlineTurnIndex(for id: String) -> Int? {
+        recordsByID[ancestorIDs(of: id).last ?? id]?.turnIndex
+    }
+
     func reset() {
         resetInternal()
         overview.dismiss()

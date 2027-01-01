@@ -612,7 +612,7 @@ struct InspectorTabsTests {
     func nestedSubAgentsFormHierarchyWithoutDuplicatingParentToolCalls() {
         let store = InspectorAgentsStore()
         let t0 = Date(timeIntervalSince1970: 2_000)
-
+        store.apply(.turnStarted(prompt: "Coordinate", isSide: false, runID: "first"), now: t0)
         store.apply(
             .toolStarted(
                 callID: "root-1",
@@ -624,6 +624,7 @@ struct InspectorTabsTests {
             ),
             now: t0
         )
+        store.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "second"), now: t0)
         store.apply(
             .toolStarted(
                 callID: "child-1",
@@ -651,6 +652,8 @@ struct InspectorTabsTests {
         #expect(AgentOutline(agents: store.agents).rows(under: "root-1").map(\.agentID)
             == ["root-1", "child-1"])
         #expect(store.ancestorIDs(of: "child-1") == ["root-1"])
+        #expect(store.agent(for: "child-1")?.turnIndex == 2)
+        #expect(store.outlineTurnIndex(for: "child-1") == 1)
         // Nested sub-agent is rendered as a child agent card, not duplicated as a plain tool row.
         #expect(store.agent(for: "root-1")?.nestedCalls.isEmpty == true)
         #expect(store.agent(for: "child-1")?.nestedCalls.count == 1)

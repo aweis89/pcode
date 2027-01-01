@@ -1241,6 +1241,20 @@ struct InspectorActivityView: View {
 
             Spacer(minLength: 2)
 
+            if activeCount > 0 && !failuresOnly {
+                HStack(spacing: 5) {
+                    InspectorPulseDot(pulsing: true)
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(activeCount) running").fixedSize()
+                        Text("\(activeCount)").fixedSize()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+                .transition(.opacity)
+                .accessibilityElement(children: .combine)
+            }
+
             if failureCount > 0 && !compact {
                 Button { failuresOnly.toggle() } label: {
                     Text("\(failureCount) failed")
@@ -1255,19 +1269,6 @@ struct InspectorActivityView: View {
                 .buttonStyle(.plain)
                 .help(failuresOnly ? "Show all results" : "Show only failures and nonzero exits")
                 .accessibilityAddTraits(failuresOnly ? .isSelected : [])
-            }
-            if activeCount > 0 && !failuresOnly {
-                HStack(spacing: 5) {
-                    InspectorPulseDot(pulsing: true)
-                    ViewThatFits(in: .horizontal) {
-                        Text("\(activeCount) running").fixedSize()
-                        Text("\(activeCount)").fixedSize()
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                }
-                .transition(.opacity)
-                .accessibilityElement(children: .combine)
             }
 
             if showToolFilterMenu {
@@ -1439,7 +1440,7 @@ struct InspectorActivityView: View {
                 state.expandedActivityTurns[index] = !expanded
                 if expanded {
                     // Remounting the inspector must not re-reveal a row the reader just hid.
-                    if let id = state.focusedAgentID, agentsStore.agent(for: id)?.turnIndex == index {
+                    if let id = state.focusedAgentID, agentsStore.outlineTurnIndex(for: id) == index {
                         state.focusedAgentID = nil
                     }
                     if let id = state.focusedCommandID, commandsStore.command(for: id)?.turnIndex == index {
@@ -1678,12 +1679,12 @@ struct InspectorActivityView: View {
     /// agents above it so its row is in the list.
     private func focusAgent(_ targetID: String?) {
         guard let targetID else { return }
-        guard let agent = agentsStore.agent(for: targetID) else {
+        guard agentsStore.agent(for: targetID) != nil else {
             pendingFocusEntryID = ActivityEntry.id(agent: targetID)
             return
         }
         pendingFocusEntryID = nil
-        if let index = agent.turnIndex { state.expandedActivityTurns[index] = true }
+        if let index = agentsStore.outlineTurnIndex(for: targetID) { state.expandedActivityTurns[index] = true }
         selectedEntryID = ActivityEntry.id(agent: targetID)
         expandedAgentIDs.insert(targetID)
         for ancestorID in agentsStore.ancestorIDs(of: targetID) {
