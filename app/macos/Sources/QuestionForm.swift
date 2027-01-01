@@ -61,15 +61,14 @@ struct QuestionForm: View {
                     if index > 0 { line.padding(.vertical, 6) }
                     if index == draft.step {
                         head
-                        scrollingAnswers.id(index).transition(.opacity)
+                        answers.id(index).transition(.opacity)
                     } else {
                         other(index)
                     }
                 }
-                status
+                partialSend
             }
         }
-        .allowsHitTesting(!draft.isBusy)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.step)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: draft.phase)
         .onChange(of: draft.step) { hovered = nil }
@@ -83,6 +82,7 @@ struct QuestionForm: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(draft.multiSelect ? "Choose any that apply" : "")
             Spacer(minLength: 0)
             if let fold {
                 Button(action: fold.toggle) {
@@ -114,25 +114,28 @@ struct QuestionForm: View {
 
     // MARK: The open question
 
-    @ViewBuilder private var scrollingAnswers: some View {
-        if maxAnswersHeight.isInfinite {
-            answers
-        } else {
-            // As tall as the answers from the first frame, without measuring them first.
-            ScrollView { answers }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: maxAnswersHeight)
-                .fixedSize(horizontal: false, vertical: true)
+    private var answers: some View {
+        VStack(spacing: 0) {
+            if maxAnswersHeight.isInfinite {
+                options
+            } else if !draft.current.options.isEmpty {
+                // As tall as its answers from the first frame, without measuring them first.
+                SizedToFit(maxHeight: maxAnswersHeight) {
+                    ScrollView { options }.scrollBounceBehavior(.basedOnSize)
+                }
+            }
+            // Never scrolled away: it holds the way on.
+            ownAnswer
         }
+        // Not `disabled`, which would dim the answer just given with the rest.
+        .allowsHitTesting(!draft.isBusy)
     }
 
-    private var answers: some View {
-        let options = draft.current.options
-        return VStack(spacing: 0) {
-            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+    private var options: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
                 row(index, option)
             }
-            ownAnswer
         }
     }
 
@@ -226,12 +229,11 @@ struct QuestionForm: View {
     // MARK: Their own words, and the way on
 
     private var ownAnswer: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { field.frame(minWidth: 180); controls }
-            VStack(alignment: .leading, spacing: 8) { field; HStack(spacing: 16) { Spacer(minLength: 0); controls } }
+        AnswerFieldLayout {
+            field.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+            controls
         }
         .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 7)
-        .opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
     }
 
     private var field: some View {
@@ -262,7 +264,9 @@ struct QuestionForm: View {
                 Label("Sent", systemImage: "checkmark").font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.pcodeSuccess)
             }
-            if draft.canSwitchMode, !draft.isBusy {
+            if draft.phase == .failed {
+                Text("Couldn’t send").font(.system(size: 12.5)).foregroundStyle(.pcodeError)
+            } else if draft.canSwitchMode, !draft.isBusy {
                 quiet(draft.multiSelect ? "Choose just one" : "Choose several") { draft.switchMode() }
                     .help(draft.multiSelect ? "Answer with one click (M)" : "Choose more than one answer (M)")
             }
@@ -294,20 +298,21 @@ struct QuestionForm: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder private var status: some View {
-        if draft.phase == .failed {
-            Text("Couldn’t send. Try again.").font(.system(size: 12)).foregroundStyle(.pcodeError)
-                .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 6)
-        } else if !draft.isBusy, draft.unsentCount > 0, draft.remainingCount > 0 {
+    /// Its row stays while the answers go out, or fail to: nobody asked the page to move then.
+    @ViewBuilder private var partialSend: some View {
+        if draft.questions.count > 1, draft.unsentCount > 0 {
             HStack {
                 Spacer(minLength: 0)
-                Button(draft.unsentCount == 1 ? "Send 1 answer now" : "Send \(draft.unsentCount) answers now") {
-                    if !Self.isSecondClick { draft.sendPartial() }
+                if draft.remainingCount > 0, !draft.isBusy, draft.phase != .failed {
+                    Button(draft.unsentCount == 1 ? "Send 1 answer now" : "Send \(draft.unsentCount) answers now") {
+                        if !Self.isSecondClick { draft.sendPartial() }
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.accentColor)
+                    .help("Send these answers and leave the other questions open")
                 }
-                .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.accentColor)
-                .help("Send these answers and leave the other questions open")
             }
-            .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 6)
+            .frame(height: 28)
+            .padding(.horizontal, QuestionMetrics.inset)
         }
     }
 
@@ -315,16 +320,19 @@ struct QuestionForm: View {
 
     private func other(_ index: Int) -> some View {
         let sent = draft.sentIndices.contains(index)
-        return Button { draft.show(index) } label: {
+        let answer = draft.answers[index].isEmpty ? nil : draft.entries[index]
+        let state = answer.map { $0.skipped ? "Skipped" : "Answered: \($0.plainAnswer)" } ?? "Not answered"
+        return Button { if !Self.isSecondClick { draft.show(index) } } label: {
             QuestionAnswerLine(
-                question: draft.questions[index].question,
-                answer: draft.answers[index].isEmpty ? nil : draft.entries[index], waiting: true, sent: sent)
+                question: draft.questions[index].question, answer: answer, waiting: true, sent: sent)
                 .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 7)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         // Not `disabled`, which would fade an answer worth reading back.
-        .allowsHitTesting(!sent)
+        .allowsHitTesting(!sent && !draft.isBusy)
+        .accessibilityLabel("Question \(index + 1): \(draft.questions[index].question)")
+        .accessibilityValue(sent ? "\(state), sent" : state)
         .accessibilityRemoveTraits(sent ? .isButton : [])
     }
 
@@ -371,5 +379,52 @@ struct QuestionAnswerLine: View {
             if sent { Text("Sent").font(.system(size: 12)).foregroundStyle(.secondary) }
         }
         .font(.system(size: 13.5)).lineLimit(expanded ? nil : 1)
+    }
+}
+
+/// The text field with its buttons beside it, or below where there isn't the width. What is typed
+/// must not decide: swapping the field for another one would take the cursor out of it.
+private struct AnswerFieldLayout: Layout {
+    private static let sideBySide: CGFloat = 360
+    private static let gap: CGFloat = 16
+
+    private func field(_ subviews: Subviews, width: CGFloat, controls: CGSize) -> ProposedViewSize {
+        .init(width: width >= Self.sideBySide ? max(width - controls.width - Self.gap, 0) : width, height: nil)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: Self.sideBySide, height: 0)).width
+        let controls = subviews[1].sizeThatFits(.unspecified)
+        let field = subviews[0].sizeThatFits(field(subviews, width: width, controls: controls))
+        let height = width >= Self.sideBySide
+            ? max(field.height, controls.height) : field.height + Self.gap / 2 + controls.height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let controls = subviews[1].sizeThatFits(.unspecified)
+        let wide = bounds.width >= Self.sideBySide
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: wide ? bounds.midY : bounds.minY), anchor: wide ? .leading : .topLeading,
+            proposal: field(subviews, width: bounds.width, controls: controls))
+        subviews[1].place(
+            at: CGPoint(x: bounds.maxX, y: wide ? bounds.midY : bounds.maxY), anchor: wide ? .trailing : .bottomTrailing,
+            proposal: .unspecified)
+    }
+}
+
+/// Its one view at the size it wants, up to a limit it is then held to. `frame(maxWidth:)` takes
+/// all the room it is offered instead.
+struct SizedToFit: Layout {
+    var maxWidth: CGFloat?
+    var maxHeight: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews[0].sizeThatFits(.init(width: maxWidth == nil ? proposal.width : nil, height: nil))
+        return CGSize(width: min(size.width, maxWidth ?? .infinity), height: min(size.height, maxHeight ?? .infinity))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

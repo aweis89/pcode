@@ -90,7 +90,6 @@ final class QuestionDraft: ObservableObject {
     var canSwitchMode: Bool {
         showsModeSwitch && (answer.picked.isEmpty || (answer.picked.count == 1 && answer.trimmed.isEmpty))
     }
-    var isLast: Bool { step == questions.count - 1 }
     private var ready: [Int] { answers.indices.filter { !sentIndices.contains($0) && !answers[$0].isEmpty } }
     var unsentCount: Int { ready.count }
     var remainingCount: Int { questions.count - sentIndices.count - unsentCount }
@@ -110,10 +109,6 @@ final class QuestionDraft: ObservableObject {
     private var nextOpen: Int? {
         let order = Array(questions.indices[(step + 1)...]) + Array(questions.indices[..<step])
         return order.first { !sentIndices.contains($0) && answers[$0].isEmpty }
-    }
-
-    func title(of index: Int) -> String {
-        questions[index].header.isEmpty ? "\(index + 1)" : questions[index].header
     }
 
     func show(_ index: Int) {

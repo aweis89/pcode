@@ -391,7 +391,8 @@ struct QuestionPanelView: View {
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: FloatingCard.cornerRadius) }
 
     var body: some View {
-        Group {
+        // Not a `Group`, which once empty stops telling of changes: the next one wouldn't arrive.
+        VStack(spacing: 0) {
             if let event = watcher.panelQuestion {
                 card(event)
                     .id(event.id)
@@ -623,8 +624,9 @@ private struct OtherQuestion: View {
             HStack(spacing: 12) {
                 Text(verbatim: question).font(.system(size: 13))
                 Spacer(minLength: 0)
-                Text(verbatim: session).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    .frame(maxWidth: 150, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+                SizedToFit(maxWidth: 150) {
+                    Text(verbatim: session).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
                 if let key { QuickKeycap(key: key, size: .small).accessibilityHidden(true) }
             }
             .lineLimit(1)
