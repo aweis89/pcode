@@ -47,6 +47,7 @@ from pydantic_ai_harness.sub_agents import DelegatedTask
 from pcode import change_events, retries, tool_pictures
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import DelegationDelivered, DelegationDetached
+from pcode.bridged_events import BridgedCalls, bridged_name
 from pcode.cache_warnings import CacheBustEvent
 from pcode.capability_notice import displayed_result
 from pcode.conversation_ids import base_conversation
@@ -56,7 +57,7 @@ from pcode.filesystem import FileChangeEvent
 from pcode.images import ImagesRefusedEvent
 from pcode.inspection import capture
 from pcode.jobs import registry
-from pcode.models import OWN_LOOP_PROVIDERS, runs_own_loop
+from pcode.models import runs_own_loop
 from pcode.planning import PlanSnapshot
 from pcode.preferences import SETTINGS, load_preferences
 from pcode.retries import RequestCheckpoint
@@ -496,6 +497,7 @@ async def stream_child_activity(_ctx, events):
     # `DelegationDelivered` rather than the immediate receipt `FunctionToolResultEvent`.
     detached: dict[str, tuple[str, dict, float]] = {}
     settled_detached: set[str] = set()
+    bridged = BridgedCalls()
     phase = ""
     from pcode.ext import user_extension_tool_names
 
@@ -512,11 +514,13 @@ async def stream_child_activity(_ctx, events):
         if worker is not None:
             # Any child event, streamed text and thinking included, shows it is alive.
             worker.mark_progress()
-        # A bridged `delegate_task` reads as an ordinary call, as in `stream_events`.
+        # A bridged call reads as an ordinary one, as in `stream_events`.
         if isinstance(event, BridgedToolStarted):
+            bridged.started(event.call)
             event = FunctionToolCallEvent(event.call)
         elif isinstance(event, BridgedToolFinished):
-            event = FunctionToolResultEvent(event.result)
+            bridged.finished(event.result)
+            event = FunctionToolResultEvent(event.result, content=event.content)
         if isinstance(event, FileChangeEvent):
             parent_id = parent.tool_call_id or ""
             child_parent = (
@@ -711,12 +715,8 @@ async def stream_child_activity(_ctx, events):
             activity = "Working" if tools else "Waiting for model"
         elif isinstance(event, PartEndEvent) and isinstance(event.part, NativeToolCallPart):
             part = event.part
-            if (
-                part.provider_name in OWN_LOOP_PROVIDERS
-                and part.tool_name == "mcp_pcode_delegate_task"
-            ):
-                # `BridgedToolStarted` carries the real `delegate_task` call.
-                continue
+            if bridged_name(part):
+                continue  # `BridgedToolStarted` carries the real call.
             try:
                 args = part.args_as_dict()
             except TypeError, ValueError:
@@ -755,10 +755,7 @@ async def stream_child_activity(_ctx, events):
             activity = "Working"
         elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolReturnPart):
             part = event.part
-            if (
-                part.provider_name in OWN_LOOP_PROVIDERS
-                and part.tool_name == "mcp_pcode_delegate_task"
-            ):
+            if bridged_name(part) and bridged.repeats(part):
                 continue
             name, args, started = tools.pop(part.tool_call_id, (part.tool_name, {}, monotonic()))
             provider = part.provider_name or ""

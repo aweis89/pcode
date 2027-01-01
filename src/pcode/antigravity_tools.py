@@ -25,9 +25,10 @@ sub-agent after the turn ended) is refused: there is no run to execute it in.
 
 When Antigravity omits `model` in `delegate_task`, the worker defaults to the
 session's own current Antigravity model (running in an isolated `agy` session),
-matching how every other provider in pcode delegates. Bridged `delegate_task`
-calls emit `BridgedToolStarted`/`BridgedToolFinished` into the run's event
-stream so workers appear live in the tool panel and `/agents`.
+matching how every other provider in pcode delegates.
+
+Each call emits `BridgedToolStarted`/`BridgedToolFinished` into the run's event
+stream, which show it as any other pcode tool call (see `bridged_events.py`).
 """
 
 from __future__ import annotations
@@ -239,7 +240,7 @@ CONDUCTOR_OPERATION_ANTIGRAVITY_NOTE = (
 
 @dataclass(kw_only=True)
 class BridgedToolStarted(CustomEvent):
-    """A pcode tool (`delegate_task`) started via the ACP MCP bridge."""
+    """A pcode tool started via the ACP MCP bridge."""
 
     call: ToolCallPart
 
@@ -249,6 +250,8 @@ class BridgedToolFinished(CustomEvent):
     """A bridged pcode tool call finished (or failed / was cancelled)."""
 
     result: ToolReturnPart
+    # What a `ToolReturn` carried beside its value, such as a screenshot.
+    content: Any = None
 
 
 # Added eagerly to `navigate` so Antigravity sees the sign-in safety rule even
@@ -1066,31 +1069,9 @@ class ToolBridge:
         elif name in bridged_shell.NARROWED:
             arguments = bridged_shell.narrow_arguments(name, arguments)
         call = ToolCallPart(name, arguments, tool_call_id=f"agy_{uuid4().hex}")
-
-        async def handle() -> Any:
-            # Unwrapped: a refused call is agy's to retry, not a charge against
-            # the turn's own retry budget.
-            return _allowed(await manager.handle_call(call, wrap_validation_errors=False))
-
-        definition = manager.get_tool_def(name)
-        if definition is not None and definition.sequential:
-            # Pydantic AI's own loop keeps these in order, but a bridged call skips it.
-            # Nothing above awaits once the turn runs, so calls queue as they arrived.
-            queued_until = arrived + bridged_shell.MAX_WAIT_SECONDS - bridged_shell.ACT_SECONDS
-            try:
-                async with asyncio.timeout_at(queued_until):
-                    await self._sequential.acquire()
-            except TimeoutError:
-                raise RuntimeError(QUEUED_TOO_LONG) from None
-            try:
-                return _content(await handle())
-            finally:
-                self._sequential.release()
-        if name != "delegate_task":
-            return _content(await handle())
         await _emit_bridged(ctx, BridgedToolStarted(call=call))
         try:
-            raw = await handle()
+            raw = await self._handle(manager, call, arrived)
         except BaseException as error:
             if isinstance(error, asyncio.CancelledError):
                 outcome = "interrupted"
@@ -1110,14 +1091,36 @@ class ToolBridge:
             with anyio.CancelScope(shield=True):
                 await _emit_bridged(ctx, BridgedToolFinished(result=failed))
             raise
-        content_value = raw.return_value if isinstance(raw, ToolReturn) else raw
-        await _emit_bridged(
-            ctx,
-            BridgedToolFinished(
-                result=ToolReturnPart(name, content_value, tool_call_id=call.tool_call_id)
-            ),
-        )
+        # Split as Pydantic AI does for its own calls: a `ToolReturn`'s pictures go beside it.
+        value, content, metadata = raw, None, None
+        if isinstance(raw, ToolReturn):
+            value, content, metadata = raw.return_value, raw.content, raw.metadata
+        result = ToolReturnPart(name, value, tool_call_id=call.tool_call_id, metadata=metadata)
+        await _emit_bridged(ctx, BridgedToolFinished(result=result, content=content))
         return _content(raw)
+
+    async def _handle(self, manager: Any, call: ToolCallPart, arrived: float) -> Any:
+        """Run `call`, a sequential tool's after the ones that arrived before it."""
+
+        async def handle() -> Any:
+            # Unwrapped: a refused call is agy's to retry, not a charge against
+            # the turn's own retry budget.
+            return _allowed(await manager.handle_call(call, wrap_validation_errors=False))
+
+        definition = manager.get_tool_def(call.tool_name)
+        if definition is None or not definition.sequential:
+            return await handle()
+        # Pydantic AI's own loop keeps these in order, but a bridged call skips it.
+        queued_until = arrived + bridged_shell.MAX_WAIT_SECONDS - bridged_shell.ACT_SECONDS
+        try:
+            async with asyncio.timeout_at(queued_until):
+                await self._sequential.acquire()
+        except TimeoutError:
+            raise RuntimeError(QUEUED_TOO_LONG) from None
+        try:
+            return await handle()
+        finally:
+            self._sequential.release()
 
 
 async def _emit_bridged(ctx: RunContext[Any], event: CustomEvent) -> None:
