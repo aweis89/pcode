@@ -148,7 +148,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **A turn is its message, one line of work, and its answer** (`TranscriptItem`). The
   Mac says which answers are `final`: a turn's last one, a reply to a mid-turn message, and
   one the user wrote right after (the message joined the turn as it ended). Tool calls and what was said between
-  them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
+  them fold into the line, which opens a sheet. While a turn runs, the line stays on `Thinking`,
+  `Working` (once actions start), or `Answering` beside the action count rather than naming
+  individual running commands, so fast tool bursts never flash in the scrollback. Never inline: a turn can have hundreds
   of steps, and opening them would lose the reader's place. Only failures, warnings and
   Stopped are shown unfolded.
 - **A long conversation is laid out from its end.** All at once took about two seconds, most of
