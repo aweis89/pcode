@@ -60,6 +60,10 @@ class HostError(RuntimeError):
     sanitized = True
 
 
+class SessionUnreachable(HostError):
+    """Trying again will not bring this session back: its machine is stopped, say."""
+
+
 class JobsView(JobRegistry):
     """The host's shell jobs, read from its registry directory for the jobs browser.
 
@@ -386,6 +390,8 @@ class RemoteController:
         self._command_waits: list = []
         # The copy of the host's files, when this terminal cannot read its disk.
         self.mirror: MirrorSink | None = None
+        # How this host was reached, when it is on another machine (`pcode.envs`).
+        self.remote_launch: HostLaunch | None = None
 
     # Connecting
 
@@ -755,6 +761,12 @@ class HostLaunch:
     opener: Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]] | None = None
     # Where the host runs, for messages ("in gce-dev").
     where: str = ""
+    # Given the session's id ("" before its first prompt): how to reach it again once the
+    # channel dropped, in the same host or a new one. Raises `HostError` to be asked again
+    # later, `SessionUnreachable` to give up.
+    reopen: Callable[[str], Awaitable["HostLaunch"]] | None = None
+    # The command that comes back to it from a shell, given the session's id.
+    come_back: Callable[[str], str] | None = None
 
     async def connect(self, view, activity) -> tuple[RemoteController, dict]:
         if self.opener is not None:
@@ -763,9 +775,11 @@ class HostLaunch:
             except OSError as error:
                 raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
             mirror = MirrorSink(mirror_root(self.id))
-            return await RemoteController.attach_stream(
+            controller, welcome = await RemoteController.attach_stream(
                 reader, writer, view, activity, mirror=mirror, label=self.where or self.id
             )
+            controller.remote_launch = self
+            return controller, welcome
         return await wait_for_host(
             self.id, view, activity, self.process, self.log, directory=self.directory
         )

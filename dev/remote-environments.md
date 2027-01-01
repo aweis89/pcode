@@ -33,7 +33,18 @@ host_mirror.py                          host pushes journal + job state deltas
 - **ssh commands never start the shared connection** (`ControlMaster=no`).
   `connect` starts it with `-f -N` and no pipes attached: a master started by
   a command keeps that command's stderr pipe (and gcloud's ProxyCommand) open
-  for `ControlPersist`, so the caller would hang.
+  for `ControlPersist`, so the caller would hang. Asking whether it is up
+  (`-O check`) must not pass `ControlMaster=yes` either: ssh then ignores `-O`
+  and logs in, which looks like success.
+- **A dropped channel is not a stopped host.** A host says `host_closed` before
+  it goes; a channel that ends without it is a lost link, and
+  `SessionConnection._reconnect` reaches the session again through
+  `HostLaunch.reopen` (state `RECONNECTING`), holding what is typed. The host
+  may have stopped meanwhile (an idle one does with no terminal attached), so
+  `reopen` goes by session id, which finds the host or starts one. It never
+  starts a stopped machine: nobody may be there to want it running.
+- **The install uses Python 3.14,** not the checkout's `.python-version`: a bare
+  VM has no compiler, and not every dependency has a wheel for a newer one.
 - **The channel is a stdio bridge, not a forwarded socket.** `pcode env-agent
   bridge SOCKET` joins stdin/stdout to the host's Unix socket. It works over
   any transport that pipes bytes, needs no local socket files, and nothing
@@ -86,12 +97,15 @@ host_mirror.py                          host pushes journal + job state deltas
 
 ## Known gaps
 
-Not yet run against a real GCE project: the gcloud flags were checked against
-`gcloud --help`, and everything else on `local`.
+First run against a real GCE VM on 2027-01-01 (Debian 12, IAP tunnel); the
+`ssh` kind has the same transport but hasn't been tried on a machine of its own.
 
-- `/restart`, `/attach` and `/switch` in a remote-attached terminal still look
-  at local hosts. A successor after `/restart` would need the opener to take a
-  host id.
+- `/restart` and `/fork` are refused in a remote-attached terminal, and
+  `/attach` lists local hosts. `HostLaunch.reopen` could show a successor after
+  `/restart`.
+- Each pcode source gets its own install (about 30 s on an 8-core VM) and old
+  ones are never removed. They share files with uv's cache, so one more
+  takes some 40 to 90 MB.
 - One environment per terminal; the footer's host list is local.
 - No resource limits or sandbox profile is applied to the remote host beyond
   what the user's preferences there say.

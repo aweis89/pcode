@@ -108,7 +108,12 @@ async def read_message(reader: asyncio.StreamReader) -> dict | None:
         return None
     if not line:
         return None
-    message = json.loads(line)
+    try:
+        message = json.loads(line)
+    except ValueError:
+        if line.endswith(b"\n"):
+            raise
+        return None  # Cut off part way: the peer went while sending it.
     if not isinstance(message, dict):
         raise ValueError("Session host message is not an object.")
     return message

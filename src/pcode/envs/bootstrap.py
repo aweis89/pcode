@@ -48,6 +48,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # mkdir is the lock (flock is not everywhere); a lock older than 30 minutes is
 # left by an install that died.
 mkdir -p "$(dirname "$target")"
+chmod 700 "${target%%/*}"  # Its sources, checkouts and logins are this user's alone.
 lock="$PWD/$target.lock"  # Absolute: the build below changes directory.
 until mkdir "$lock" 2>/dev/null; do
   if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock"; fi
@@ -64,7 +65,10 @@ tar -xzf - -C "$target"
 cd "$target"
 set --
 for extra in $(printf '%s' "$extras" | tr ',' ' '); do set -- "$@" --extra "$extra"; done
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PCODE="$version" uv sync --frozen --no-dev "$@" >&2
+# The oldest Python pcode supports, not the checkout's default: every dependency has
+# a wheel for it, and a bare machine has no compiler to build the ones that don't.
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PCODE="$version" \
+  uv sync --python 3.14 --frozen --no-dev "$@" >&2
 touch .installed
 """
 
@@ -239,7 +243,9 @@ async def push_workspace(
     bundle = await _bundle(local, ["HEAD"], exclusions)
     bundle_path = f"{remote}.bundle"
     if not exists:
-        await env.run(["sh", "-c", 'mkdir -p "$1" && git init -q "$1"', "sh", remote])
+        await env.run(
+            ["sh", "-c", 'mkdir -p "$1" && chmod 700 "${1%%/*}" && git init -q "$1"', "sh", remote]
+        )
     if bundle:
         await env.run(["sh", "-c", 'cat > "$1"', "sh", bundle_path], input=bundle)
         await env.run(
@@ -482,6 +488,19 @@ async def spawn_host(
         pid=int(reply.get("pid") or 0),
         existing=bool(reply.get("existing")),
     )
+
+
+async def reopen_host(
+    env: EnvironmentProvider, pcode: list[str], host: RemoteHost, workspace: str, session: str
+) -> RemoteHost:
+    """The host that has `session` now, started again if it stopped; `host` before a prompt."""
+    if session:
+        return await spawn_host(env, pcode, workspace, resume=session)
+    if "/" in host.socket:
+        listening = await env.run(["test", "-S", host.socket], check=False, timeout=60)
+        if listening.returncode == 1:
+            raise EnvError(f"The session in {env.name} ended; nothing had been sent to it yet.")
+    return host
 
 
 async def start_idle_watch(

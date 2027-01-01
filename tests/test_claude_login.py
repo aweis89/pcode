@@ -73,6 +73,20 @@ def test_login_and_status_use_the_request_auth_mode(monkeypatch, tmp_path, mode)
         assert calls == ["[][]|auth login --claudeai", "[][]|auth status --json"]
 
 
+def test_login_in_a_terminal_leaves_the_cli_to_ask_for_the_code(monkeypatch, tmp_path):
+    """Over ssh, where `claude_login` refuses: the CLI has the terminal to itself."""
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    claude = script(
+        tmp_path / "bundled-claude",
+        'echo "[$ANTHROPIC_API_KEY]|$*" > "$(dirname "$0")/calls"\nexit 4\n',
+    )
+    assert cl.login_in_terminal(str(claude)) == 4
+    assert (tmp_path / "calls").read_text() == "[]|auth login --claudeai\n"
+    with pytest.raises(LoginError, match="not found"):
+        cl.login_in_terminal(None)
+
+
 def test_login_runs_claude_and_reports_only_non_identifying_status(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     lines = []
