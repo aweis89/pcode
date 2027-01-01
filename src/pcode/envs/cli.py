@@ -20,10 +20,11 @@ import argparse
 import asyncio
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 from pcode.envs import registry
-from pcode.envs.base import EnvError, EnvironmentProvider, EnvStatus
+from pcode.envs.base import EnvError, EnvironmentProvider, EnvRefused, EnvStatus
 
 
 def _settings(cls: type[EnvironmentProvider], pairs: list[str]) -> dict:
@@ -234,10 +235,11 @@ def interactive(args: argparse.Namespace) -> int:
     pcode = asyncio.run(prepare())
     registry.save(env)
     if args.command == "login":
-        argv = [*pcode, "--profile-auth", "login", args.provider]
+        argv = [*pcode, "env-agent", "login", args.provider]
         tty = True
     elif args.remote_command:
-        argv, tty = args.remote_command, sys.stdin.isatty()
+        # As ssh does: the words make one line for a shell there, so pipes and `;` work.
+        argv, tty = ["sh", "-c", " ".join(args.remote_command)], sys.stdin.isatty()
     else:
         argv, tty = ["sh", "-c", 'exec "${SHELL:-sh}" -l'], True
     return subprocess.run(env.command(argv, tty=tty)).returncode
@@ -281,7 +283,7 @@ def attach(args: argparse.Namespace) -> int:
     from pcode.envs import auth, bootstrap
     from pcode.preferences import SETTINGS, default_startup_model, load_preferences
     from pcode.project_trust import is_trusted
-    from pcode.remote import HostLaunch
+    from pcode.remote import HostError, HostLaunch, SessionUnreachable
 
     env = registry.load(args.name)
     prefs = load_preferences()
@@ -296,7 +298,7 @@ def attach(args: argparse.Namespace) -> int:
         await env.ensure_running()
         pcode = await bootstrap.ensure_pcode(env, progress=_note)
         if args.host:
-            return pcode, bootstrap.RemoteHost(args.host, args.host, "", 0, True)
+            return pcode, bootstrap.RemoteHost(args.host, args.host, "", 0, True), "."
         local = await bootstrap.repository(workspace)
         remote = bootstrap.remote_workspace(local)
         if not args.resume and not args.no_push:
@@ -315,18 +317,50 @@ def attach(args: argparse.Namespace) -> int:
             worktree=args.worktree,
         )
         await bootstrap.start_idle_watch(env, pcode, progress=_note)
-        return pcode, host
+        return pcode, host, remote
 
     try:
-        pcode, host = asyncio.run(prepare())
+        pcode, host, remote = asyncio.run(prepare())
     finally:
         registry.save(env)
 
-    async def opener():
-        reader, writer, _ = await bootstrap.open_channel(env, pcode, host.socket)
-        return reader, writer
+    def launch_for(host):
+        async def opener():
+            reader, writer, _ = await bootstrap.open_channel(env, pcode, host.socket)
+            return reader, writer
 
-    launch = HostLaunch(host.id, opener=opener, where=f"in {env.name}")
+        def come_back(session: str) -> str:
+            # Before its first prompt there is no session to name, only its host.
+            which = f"-c {session}" if session else f"--host {host.id}"
+            return f"pcode env attach {env.name} {which}"
+
+        return HostLaunch(
+            host.id,
+            opener=opener,
+            where=f"in {env.name}",
+            reopen=partial(reopen, host),
+            come_back=come_back,
+        )
+
+    async def reopen(host, session: str):
+        """Reach the session again after the link dropped (the laptop slept, say).
+
+        A stopped machine stays stopped: nobody may be here to want it running.
+        """
+        try:
+            status = await env.status()
+            if status in (EnvStatus.MISSING, EnvStatus.STOPPED, EnvStatus.STOPPING):
+                raise SessionUnreachable(f"{env.name} is {status.value}.")
+            await env.run(["true"], timeout=60)
+            # Its host, or a new one: an idle host stops once no terminal is attached.
+            found = await bootstrap.reopen_host(env, pcode, host, remote, session)
+        except EnvRefused as error:
+            raise SessionUnreachable(str(error)) from error
+        except EnvError as error:  # The link, most likely: worth another try.
+            raise HostError(str(error)) from error
+        return launch_for(found)
+
+    launch = launch_for(host)
     app = PreviewApp(
         theme=prefs.get("theme", SETTINGS["theme"].default),
         model=model,
@@ -340,9 +374,6 @@ def attach(args: argparse.Namespace) -> int:
     finally:
         if app.hosted:
             app.runtime.close()
-    session = getattr(app.runtime, "session_id", "") if app.hosted else ""
-    if session and not app.connection.tidies_worktree:
-        _note(f"The session keeps running in {env.name}: pcode env attach {env.name} -c {session}")
     _note(f"Bring its branches here with: pcode env pull {env.name}")
     return 0
 

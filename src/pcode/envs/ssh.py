@@ -83,19 +83,24 @@ class SshProvider(EnvironmentProvider):
             "-o",
             "ControlPersist=600",
             "-o",
-            "ServerAliveInterval=15",
+            # Half a minute to notice a dead link, after the laptop wakes say; the
+            # terminal reconnects then.
+            "ServerAliveInterval=10",
             "-o",
-            "ServerAliveCountMax=4",
+            "ServerAliveCountMax=3",
         ]
+
+    def check_command(self) -> list[str]:
+        """Whether the shared connection is up, by exit status."""
+        # Not `ControlMaster=yes`: ssh then skips `-O` and logs in instead, which succeeds
+        # without a shared connection and leaves a session open there.
+        options = [*self._control_options(), *self.ssh_options()]
+        return ["ssh", *options, "-O", "check", self.ssh_target()]
 
     async def connect(self) -> None:
         """Start the shared connection if it is not up; commands work without it."""
-        base = ["ssh", *self._control_options(master=True), *self.ssh_options()]
         check = await asyncio.create_subprocess_exec(
-            *base,
-            "-O",
-            "check",
-            self.ssh_target(),
+            *self.check_command(),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
@@ -106,7 +111,9 @@ class SshProvider(EnvironmentProvider):
 
         with open(log_path(self), "ab") as log:
             master = await asyncio.create_subprocess_exec(
-                *base,
+                "ssh",
+                *self._control_options(master=True),
+                *self.ssh_options(),
                 "-f",
                 "-N",
                 "-o",

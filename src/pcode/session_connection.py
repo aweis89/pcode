@@ -16,6 +16,7 @@ The state (`State`) is one value, and legal changes are few:
     HERE        -> HOSTED                    another session is shown instead
     HOSTED      -> REPLACING -> HOSTED       /restart; one refused changes nothing
     HOSTED      -> LOST -> HOSTED            the host went away; another is shown
+    HOSTED      -> RECONNECTING -> HOSTED    the link to another machine dropped (or LOST)
 
 Only the steps in between are stored (`_transit`), and LOST when no host ever
 answered. HERE, HOSTED and a host's going away are read from the controller, which
@@ -41,6 +42,7 @@ from pcode.message_queue import (
     starts_work,
     tell_dropped,
 )
+from pcode.remote import HostError, SessionUnreachable
 from pcode.runtime import in_host
 
 if TYPE_CHECKING:
@@ -48,6 +50,10 @@ if TYPE_CHECKING:
     from pcode.popups import Popups
     from pcode.ui import Activity, Transcript
 
+# Seconds between tries to reach a session on another machine; the last one repeats.
+RECONNECT_DELAYS = (0.5, 2.0, 5.0, 10.0, 30.0)
+# How long a host reached again may take to answer, its start included, before another try.
+RECONNECT_ATTACH_SECONDS = 20.0
 HOST_CANCEL_GRACE = 5.0
 """Seconds a host may stay busy after a cancel before Ctrl+D detaches rather than cancels again."""
 
@@ -72,6 +78,8 @@ class State(Enum):
     HOSTED = auto()
     # That host is being replaced, so its going away is expected.
     REPLACING = auto()
+    # The link to its machine dropped: the session may well run on, and is being reached again.
+    RECONNECTING = auto()
     # Nobody this terminal can reach: its host went away, or never answered.
     LOST = auto()
 
@@ -180,6 +188,11 @@ class SessionConnection:
     # What it is
 
     @property
+    def remote_launch(self):
+        """How the host shown was reached, when it runs on another machine."""
+        return getattr(self.controller, "remote_launch", None)
+
+    @property
     def runtime(self):
         return self.controller.runtime
 
@@ -236,7 +249,8 @@ class SessionConnection:
         # A host being replaced may have gathered up what its successor gets
         # already, so nothing more goes to it: this terminal could not tell.
         # Behind what already waits, so it keeps its place.
-        return self.state in (State.CONNECTING, State.REPLACING) or bool(self._waiting)
+        waits = (State.CONNECTING, State.REPLACING, State.RECONNECTING)
+        return self.state in waits or bool(self._waiting)
 
     def submit(self, text: str, mode: str) -> None:
         if self.state is State.LOST:
@@ -269,10 +283,11 @@ class SessionConnection:
         the session changes process, it is also the turn the next one is to
         continue: a session here notes that itself (`Turns.to_continue`).
         """
-        replacing = self.state is State.REPLACING
-        if replacing:
+        if self.state in (State.REPLACING, State.RECONNECTING):
             self._cancel_successor = True
-            if self.runtime.lost:
+            if self.state is State.RECONNECTING:
+                self.transcript.warning("The turn stops once the connection is back.")
+            elif self.runtime.lost:
                 self.transcript.warning("The turn stops once the new session host is up.")
         if self._incoming is not None:
             self._incoming.cancel()
@@ -354,6 +369,13 @@ class SessionConnection:
             raise ValueError("Usage: /stop")
         if not self.hosted:
             raise ValueError("/stop ends a session host; this session runs in this terminal.")
+        if self.remote_launch is not None and self.runtime.lost:
+            self.transcript.warning(
+                "The session could not be told to stop: there is no connection to it."
+            )
+            self.exit = Exit.DETACH
+            self.controller.running = False
+            return
         # The worktree is left for this terminal to tidy once it exits, asking
         # the way a local session does; a host has nobody to ask.
         self.runtime.stop(keep_worktree=True)
@@ -390,12 +412,17 @@ class SessionConnection:
         if self.state is State.REPLACING:
             if self.exit is not Exit.STOP_HOST:  # Else stopped to be replaced from here.
                 self.exit = Exit.DETACH
+        elif self.state is State.RECONNECTING:
+            self.exit = Exit.DETACH  # Out of reach, so it cannot be told to stop.
         elif self.hosted and self.exit in (None, Exit.APP_RESTART) and not self.runtime.lost:
             self.stop_host("")
 
     def left_behind(self) -> str:
         """After exiting from a host: what became of the session, and how to get back to it."""
         runtime = self.runtime
+        launch = self.remote_launch
+        if launch is not None and launch.come_back is not None:
+            return self._left_behind_there(launch)
         resume = f"Continue with: pcode --continue {runtime.session_id}"
         if self.exit is Exit.STOP_HOST:
             return "Stopped the session host." + (f" {resume}" if runtime.session_id else "")
@@ -421,6 +448,18 @@ class SessionConnection:
             f"Reattach: pcode --attach {runtime.id}"
         )
 
+    def _left_behind_there(self, launch) -> str:
+        """`left_behind`, for a host on another machine."""
+        session_id = self.runtime.session_id
+        command = launch.come_back(session_id)
+        if self.exit in (Exit.STOP_HOST, Exit.ENDED):
+            return f"Stopped the session. Continue with: {command}" if session_id else ""
+        if self.state is State.RECONNECTING:
+            return f"The connection was lost. Come back to the session with: {command}"
+        if self.runtime.lost:
+            return f"Continue with: {command}" if session_id else ""
+        return f"The session keeps running {launch.where}. Come back to it with: {command}"
+
     def session_ended(self) -> None:
         """The host: a command from this terminal ended the session, so the host is stopping."""
         if self.exit is not Exit.STOP_HOST:
@@ -437,8 +476,23 @@ class SessionConnection:
         if self.exit in (Exit.STOP_HOST, Exit.ENDED) or self.state is State.REPLACING:
             return  # Expected: this terminal is on its way out, or to the successor.
         runtime = self.runtime
+        launch = self.remote_launch
+        if (
+            launch is not None
+            and launch.reopen is not None
+            and not self.controller.host_stopped
+            and self.exit is None
+        ):
+            self._transit = State.RECONNECTING
+            self.session_gone()
+            self._prompt().app.create_background_task(self._reconnect(self.controller, launch))
+            return
         successor = getattr(self.controller, "successor", None)
-        if successor:
+        if launch is not None and launch.come_back is not None:
+            session = runtime.session_id
+            how = f" {launch.come_back(session)} resumes it." if session else ""
+            self.transcript.warning(f"The session host {launch.where} has stopped.{how}")
+        elif successor:
             self.transcript.warning(
                 f"The session host {runtime.id} is restarting on the current pcode as "
                 f"{successor}: /attach {successor} shows it once it is up."
@@ -451,6 +505,77 @@ class SessionConnection:
         self.session_gone()
         if self.activity.startup_label:
             self.activity.finish_startup(ok=False)
+        self.terminal.redraw()
+
+    async def _reconnect(self, lost, launch) -> None:
+        """Reach the session behind `lost` again: only the link to its machine dropped.
+
+        Until then what is typed waits for it. Showing another session meanwhile ends this.
+        """
+        session_id = lost.runtime.session_id
+        self.transcript.warning(
+            f"Lost the connection to the session {launch.where}. "
+            "Reconnecting; what you send now waits for it."
+        )
+        if lost.unconfirmed:
+            # Not sent again by itself: it may have arrived, and would then run twice.
+            self.transcript.warning(
+                "These may not have arrived; send them again if the session does not show "
+                "them: " + " · ".join(lost.unconfirmed.values())
+            )
+        delays = iter(RECONNECT_DELAYS)
+        delay = 0.0
+        failure = None
+        told: set[str] = set()
+        try:
+            with self.activity.waiting(f"Reconnecting to the session {launch.where}"):
+                while failure is None:
+                    delay = next(delays, delay)
+                    await asyncio.sleep(delay)
+                    if self.controller is not lost:
+                        return
+                    channel = None
+                    try:
+                        # The slow part, with the lock free for `/attach` and a restart.
+                        again = await launch.reopen(session_id)
+                        channel = await again.open_channel()
+                        async with self.switching():
+                            if self.controller is not lost:
+                                return
+                            async with asyncio.timeout(RECONNECT_ATTACH_SECONDS):
+                                controller, welcome = await again.connect(
+                                    self.terminal.view, self.activity, channel=channel
+                                )
+                            channel = None
+                            # What waited was typed for this session, so it goes along.
+                            self._transit = State.REPLACING
+                            await self.adopt_controller(
+                                controller, welcome, f"Reconnected to the session {launch.where}"
+                            )
+                            return
+                    except SessionUnreachable as error:
+                        failure = error_message(error)
+                    except (HostError, OSError) as error:
+                        # Still offline, or the machine is. Said once each: one that
+                        # needs the user (an expired login) never passes by itself.
+                        reason = (str(error).strip().splitlines() or [""])[-1][:300]
+                        if reason and reason not in told:
+                            told.add(reason)
+                            self.transcript.note(f"Still reconnecting: {reason}")
+                    finally:
+                        if channel is not None:
+                            channel[1].close()
+        except Exception as error:
+            failure = error_message(error, unexpected="Reconnecting failed")
+        if self.controller is not lost:
+            self.transcript.error(failure)
+            return
+        self._transit = None
+        self._cancel_successor = False
+        # Before a first prompt nothing was saved, and its host is gone.
+        command = launch.come_back(session_id) if launch.come_back and session_id else ""
+        self.transcript.warning(failure + (f" Come back to it with: {command}" if command else ""))
+        self._release_typed()
         self.terminal.redraw()
 
     def session_gone(self) -> None:
@@ -741,6 +866,8 @@ class SessionConnection:
         commands = [] if commands is None else commands
         previous = self.controller
         handed_over = self.state is State.HANDED_OVER
+        # Typed for the session being reached again, not for the one shown instead.
+        astray = self.state is State.RECONNECTING
         if isinstance(previous, SessionController):
             # Handed over: the host now runs that same conversation.
             came_from = self.previous
@@ -789,6 +916,14 @@ class SessionConnection:
             previous.close()
         self.controller = controller
         self._transit = self._incoming = None
+        if astray:
+            self._cancel_successor = False
+            if self._waiting:
+                self.not_sent(
+                    [text for _, text, _ in self._waiting], "another session is shown now"
+                )
+                self._waiting.clear()
+                self._show_waiting()
         if controller.workspace is not None:
             from pcode.preferences import set_project_root
             from pcode.profiles import apply_profile_env

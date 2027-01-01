@@ -80,6 +80,16 @@ class SessionHosts:
     async def _connect(self, launch):
         return await launch.connect(self.connection.terminal.view, self.activity)
 
+    def _check_runs_here(self, what: str) -> None:
+        """Hosts are started on this machine, where a remote session's files are not."""
+        from pcode.remote import HostError
+
+        if (launch := self.connection.remote_launch) is not None:
+            raise HostError(
+                f"This session runs {launch.where}. {what} is not supported there yet; "
+                "use `pcode env attach` in another terminal."
+            )
+
     # Showing another session
 
     async def switch_session(self, argument: str = "") -> None:
@@ -285,6 +295,7 @@ class SessionHosts:
         identity = self.connection.active_session_id()
         if identity is None:  # `fork` checked; the session cannot go unsaved since.
             return
+        self._check_runs_here("/fork")
         workspace = self.controller.workspace
         if await asyncio.to_thread(worktree.head_commit, workspace) is None:
             outside = await asyncio.to_thread(worktree.main_checkout, workspace) is None
@@ -371,6 +382,7 @@ class SessionHosts:
         from pcode import worktree
         from pcode.remote import spawn_host_async, wait_for_host
 
+        self._check_runs_here("Starting another session from it")
         connection, current = self.connection, self.controller
         workspace = current.workspace
         base = workspace if resume else worktree.main_checkout(workspace) or workspace
@@ -483,6 +495,7 @@ class SessionHosts:
         connection = self.connection
         if not connection.hosted:
             return  # Restarted meanwhile into a session this terminal does not show.
+        self._check_runs_here("/restart")
         runtime = connection.runtime
         busy = bool(self.activity.busy or self.activity.queued_prompts)
         entry = next((e for e in await asyncio.to_thread(list_hosts) if e.id == runtime.id), None)
