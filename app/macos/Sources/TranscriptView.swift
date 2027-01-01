@@ -123,15 +123,15 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var nextDiffWriteIndex = 0
     private(set) var lastSkippedDisplayComparisons = 0
 
-    /// The scrollbar marks for `items`, once something asks.
-    var knownMarks: [TranscriptMark]?
+    /// What `marks` lists of `items`, once something asks.
+    var knownOutline: TranscriptOutline?
     private(set) var items: [TranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
             matchingDisplayPrefix = min(matchingDisplayPrefix, nextDiffWriteIndex)
             nextDiffWriteIndex = 0
             lastMountedState = nil
-            knownMarks = nil
+            knownOutline = nil
             answerRuleRow = (false, nil)
             doneSync.rowsChanged()
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
@@ -725,6 +725,9 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             updateRowPeekHover(at: convert(event.locationInWindow, from: nil))
             NSCursor.arrow.set()
             return
+        }
+        if (enclosingScrollView as? TranscriptScrollView)?.marks.covers(event.locationInWindow) == true {
+            return clearRowHover()
         }
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)

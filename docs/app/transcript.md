@@ -235,9 +235,9 @@ A message that is still waiting has the same pencil. Editing takes it out of the
 
 ### Getting around a long conversation
 
-Move the pointer to the right edge, just beside the scrollbar, for marks showing where things are: your prompts in gray, pictures and charts in the accent color, failures in red. Point at one to see what it is, and click to go there.
+A long conversation has a small pill on its right edge, with a dash for each of your prompts and the one you are reading in bold. Point at it for a list of your prompts, with pictures, charts and failures among them, and click one to go there.
 
-`⌘[` goes back to where you were reading after a jump, whether you used a mark, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
+`⌘[` goes back to where you were reading after a jump, whether you used that list, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
 
 ### Links to other sessions
 

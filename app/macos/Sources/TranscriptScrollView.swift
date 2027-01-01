@@ -800,7 +800,8 @@ final class TranscriptScrollView: VirtualizedScrollView {
 
         WebPage.colors = ThemedDrawing.colors(theme, palette: .current)
         marks.theme = theme
-        marks.ticks = { [weak self] in self?.transcriptDocumentView.markTicks(height: $0) ?? [] }
+        marks.outline = { [weak self] in self?.transcriptDocumentView.markOutline() ?? .init() }
+        marks.currentStop = { [weak self] in self?.transcriptDocumentView.currentStop(in: $0) }
         marks.onPick = { [weak self] in self?.transcriptDocumentView.jump(to: $0) }
         addSubview(marks)
         jumpToBottomButton.configure(symbol: "chevron.down", label: "Jump to bottom")
@@ -855,6 +856,7 @@ final class TranscriptScrollView: VirtualizedScrollView {
         ) { [weak self] _ in
             self?.transcriptDocumentView.handleBoundsDidChange()
             self?.liveHeadingMoved()
+            self?.marks.refreshCurrent()
         })
 
         subscribeTypography(typography)
@@ -1237,13 +1239,11 @@ final class TranscriptScrollView: VirtualizedScrollView {
         bottomDissolveView.frame = CGRect(x: 0, y: dissolveY, width: bounds.width, height: dissolveH)
 
         let viewport = contentView.frame
-        // Beside the scrollbar, which keeps its own edge.
-        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
-        marks.frame = CGRect(
-            x: viewport.maxX - bar - TranscriptMarksView.width,
+        marks.place(in: CGRect(
+            x: viewport.minX,
             y: isFlipped ? viewport.minY + topContentInsetValue : viewport.minY + bottomContentInsetValue,
-            width: TranscriptMarksView.width,
-            height: max(0, viewport.height - topContentInsetValue - bottomContentInsetValue))
+            width: max(0, viewport.width - TranscriptMarksView.trailingInset),
+            height: max(0, viewport.height - topContentInsetValue - bottomContentInsetValue)))
         marks.refresh()
         let side = TranscriptNavigationButton.side
         let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
