@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import datetime
+
+from pcode.tool_display import FILE_TOOLS
 
 # What a tool did, before what it did it to.
 _VERBS = {
@@ -14,7 +17,6 @@ _VERBS = {
 }  # fmt: skip
 # What `pcode.prompt_images.Attached.report` notes.
 _ATTACHED = re.compile(r"Attached \d+ images?: ")
-_FILE_TOOLS = {"read_file", "write_file", "edit_file"}
 # As `tool_display.result_detail` says it.
 _LINES_READ = re.compile(r"lines (\d+)–(\d+)")  # noqa: RUF001
 _PLAN = {"write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses"}
@@ -31,6 +33,18 @@ def tool_label(name: str, detail: str, purpose: str = "") -> str:
         return f"{_VERBS[name]} {detail}"
     words = name.replace("_", " ").strip().capitalize() or "Used a tool"
     return f"{words}: {detail}" if detail else words
+
+
+def _whole_path(fields: dict) -> str:
+    """The path a file step is about. Older sessions cut a long one in `detail`."""
+    path = fields.get("detail") or ""
+    if path.endswith("…"):
+        try:
+            whole = json.loads(fields.get("arguments") or "")["path"]
+        except KeyError, TypeError, ValueError:
+            return path
+        return whole if isinstance(whole, str) else path
+    return path
 
 
 def _lines_read(fields: dict) -> tuple[int, int] | None:
@@ -402,7 +416,7 @@ class Transcript:
                 label=tool_label(fields.get("name", ""), text, purpose),
                 state="running",
             )
-            if fields.get("name") in _FILE_TOOLS and (path := fields.get("detail")):
+            if fields.get("name") in FILE_TOOLS and (path := _whole_path(fields)):
                 row = self._tools[call_id]["id"]
                 self.targets[row] = path, None, None
                 # Of a call replayed to us, now is not when it was.

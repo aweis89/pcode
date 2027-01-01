@@ -217,7 +217,10 @@ def test_targets_are_relative_bounded_and_show_shell_arguments(tmp_path, monkeyp
     assert target("run_command", {"command": command}) == command
     assert target("start_command", {"command": command}) == command
     assert "\x1b" not in target("read_file", {"path": "a\x1b[2J.py"})
-    assert len(target("read_file", {"path": "a" * 500})) <= 90
+    assert len(target("list_files", {"path": "a" * 500})) <= 90
+    # Opened by this in both apps, so as long as a path can be.
+    assert target("read_file", {"path": "a" * 500}) == "a" * 500
+    assert len(target("edit_file", {"path": "a" * 5000})) <= 1024
 
 
 def test_truncated_counts_are_marked():

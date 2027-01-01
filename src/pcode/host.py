@@ -160,12 +160,10 @@ OBSERVER_SKIPPED_KINDS = frozenset(
     }
 )
 # Fields an observer never reads; a tool's arguments can be most of a journal.
-# File-edit tools keep full `arguments` so observers can synthesize diffs when a
-# backend records ToolStarted/ToolSummary without emitting EditCompleted,
-# `delegate_task` keeps full `arguments` for model/isolation/prompt, and
-# allowlisted non-shell Activity tools (MCP, web, workflow, user extensions)
-# keep a bounded `arguments` slice so the Inspector shows inputs without
-# bloating replay frames.
+# File-edit tools keep them, to synthesize diffs when a backend emits no EditCompleted,
+# and `delegate_task` does for model/isolation/prompt. Allowlisted non-shell Activity
+# tools (MCP, web, workflow, user extensions) keep a bounded slice, so the Inspector
+# shows inputs without bloating replay frames.
 OBSERVER_DROPPED_FIELDS = {"ToolStarted": ("arguments",)}
 OBSERVER_EDIT_ARGUMENT_TOOLS = frozenset({"edit_file", "write_file", "edit", "write"})
 OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
@@ -187,7 +185,9 @@ def _observer_argument_mode(obj: dict) -> str:
     name = obj.get("name")
     if not isinstance(name, str) or not name.strip():
         return "drop"
-    if name.strip().lower() in OBSERVER_KEPT_ARGUMENT_TOOLS:
+    # Older sessions cut a long path in `detail`, and only the arguments have all of it.
+    is_cut = name == "read_file" and str(obj.get("detail", "")).endswith("…")
+    if is_cut or name.strip().lower() in OBSERVER_KEPT_ARGUMENT_TOOLS:
         return "full"
     tool_kind = obj.get("tool_kind")
     if isinstance(tool_kind, str) and tool_kind:
