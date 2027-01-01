@@ -47,10 +47,12 @@ DEFAULT_MODELS = {
 }
 _NAMES = {
     "claude": "Claude",
-    "openai-codex": "Codex",
+    "openai-codex": "ChatGPT",
     "antigravity": "Antigravity",
     "grok": "Grok",
 }
+# Plans whose provider shows the person what is left, but not pcode.
+UNMETERED = frozenset({"openai-codex"})
 _WINDOWS = {"5h": "5h", "weekly": "weekly", "monthly": "monthly"}
 
 
@@ -71,6 +73,9 @@ class Budget:
     reset_at: float | None = None
     # A provider with no plan to run out of (an API key).
     unlimited: bool = False
+    # A plan with limits pcode can't see (`UNMETERED`). Worth its place in the order
+    # until it turns a request down.
+    unmetered: bool = False
     error: str = ""
 
     @property
@@ -87,11 +92,17 @@ class Budget:
 
     @property
     def has_room(self) -> bool:
-        return self.unlimited or (self.left is not None and self.left >= RESERVE_PERCENT)
+        return (
+            self.unlimited
+            or self.unmetered
+            or (self.left is not None and self.left >= RESERVE_PERCENT)
+        )
 
     def text(self, now: float | None = None) -> str:
         if self.unlimited:
             return "no plan limit"
+        if self.unmetered:
+            return "limits not shown to pcode"
         if self.left is None:
             return "usage unknown"
         now = time.time() if now is None else now
@@ -165,8 +176,15 @@ def record_usage(provider: str, summary: dict, path: Path | None = None) -> None
 def forget_usage(spec: str) -> None:
     """`spec` just hit its limit: whatever was last read about its plan is out of date."""
     provider = spec.partition(":")[0].partition("@")[0]
-    if provider in USAGE_PROVIDERS:
+    if provider in UNMETERED:
+        mark_limited(provider)
+    elif provider in USAGE_PROVIDERS:
         _write_usage(provider, {"at": 0, "tried": 0}, _cache_path())
+
+
+def mark_limited(provider: str) -> None:
+    """An `UNMETERED` plan refused a request as used up: pass it over for a while."""
+    _write_usage(provider, {"limited_at": time.time()}, _cache_path())
 
 
 def _read(provider: str, path: Path) -> None:
@@ -212,6 +230,9 @@ def budget_for(spec: str, usage: dict[str, dict], now: float | None = None) -> B
     provider, _, profile = head.partition("@")
     if provider not in USAGE_PROVIDERS:
         return Budget(provider, unlimited=True)
+    if provider in UNMETERED:
+        limited = 0 <= now - _number(usage.get(provider, {}).get("limited_at")) < KEEP_SECONDS
+        return Budget(provider, left=0) if limited else Budget(provider, unmetered=True)
     if profile and profile != "default":
         # The reading is the default login's, which says nothing about this one.
         return Budget(provider, error="Usage is only read for the default account.")
@@ -366,6 +387,7 @@ def refresh(found: list[Candidate]) -> dict[str, threading.Thread]:
         if (
             not candidate.available
             or candidate.budget.unlimited
+            or provider in UNMETERED
             or provider in readers
             or _is_fresh(usage.get(provider), now)
         ):
@@ -448,7 +470,11 @@ def watch_budget(spec: str) -> Budget:
     path = _cache_path()
     budget = budget_for(spec, _load_usage(path))
     head = spec.partition(":")[0]
-    if budget.unlimited or head.partition("@")[2] not in ("", "default"):
+    if (
+        budget.unlimited
+        or budget.provider in UNMETERED
+        or head.partition("@")[2] not in ("", "default")
+    ):
         return budget
     if _claim_reading(budget.provider, path):
         threading.Thread(target=_read, args=(budget.provider, path), daemon=True).start()

@@ -468,18 +468,18 @@ class Logins:
                 changed_provider="openai-codex", changed_profile=profile
             )
             if profile is not None:
-                self.view.note(f"Signed in to OpenAI Codex profile '{profile}'.")
+                self.view.note(f"Signed in with ChatGPT, profile '{profile}'.")
             else:
-                self.view.note("Signed in to OpenAI Codex.")
+                self.view.note("Signed in with ChatGPT.")
             return True
         except asyncio.CancelledError:
-            self.view.flash("OpenAI Codex sign-in cancelled.")
+            self.view.flash("ChatGPT sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
             return False
         except Exception:
-            self.view.error("OpenAI Codex sign-in failed. No credential details were logged.")
+            self.view.error("ChatGPT sign-in failed. No credential details were logged.")
             return False
 
     async def login_antigravity(self, cancel: str = "Ctrl+C cancels") -> bool:

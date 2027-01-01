@@ -34,13 +34,16 @@ def test_native_codex_wire_payload_omits_unsupported_cache_marker(monkeypatch, t
             monkeypatch.setattr(ChatGPTProvider, "_new_http_client", lambda self: client)
             agent = create_agent("openai-codex:gpt-5.6-sol", tmp_path)
             with pytest.raises(ModelHTTPError):
-                await agent.run(["A durable user message", CachePoint()])
+                await agent.run(
+                    ["A durable user message", CachePoint()], conversation_id="the-conversation"
+                )
         assert len(payloads) == 1
         assert payloads[0]["model"] == "gpt-5.6-sol"
         assert payloads[0]["store"] is False
         assert payloads[0]["stream"] is True
         assert payloads[0]["reasoning"]["summary"] == "detailed"
         assert "prompt_cache_breakpoint" not in json.dumps(payloads[0])
+        assert payloads[0]["prompt_cache_key"] == "the-conversation"
 
     asyncio.run(run())
 
@@ -171,3 +174,46 @@ def test_plan_auth_never_attaches_to_other_routes(monkeypatch, tmp_path):
 
     asyncio.run(run())
     token.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "requests", "says", "login"),
+    [
+        (429, "subscription_sharing_usage_limit_exceeded", 1, "chatgpt.com/#settings/Usage", None),
+        (403, "subscription_sharing_user_not_eligible", 1, "won't help", None),
+        (503, "subscription_sharing_usage_unavailable", 3, "Your sign-in is fine", None),
+        (400, "subscription_sharing_unsupported_capability", 1, "(tools[0])", None),
+        (401, "subscription_sharing_invalid_user", 2, "did not accept", "openai-codex"),
+        (403, None, 1, "unsupported region", None),
+    ],
+)
+def test_plan_refusals_say_what_to_do(monkeypatch, tmp_path, status, body, requests, says, login):
+    from pcode import auto_model
+    from pcode.auth_retry import reauth_provider_for_error
+    from pcode.live import error_message
+
+    monkeypatch.delenv("PCODE_LLM_PROXY", raising=False)
+    seen = []
+    content = (
+        {"error": {"code": body, "message": "private", "param": "tools[0]"}}
+        if body
+        else {"detail": "unsupported region"}
+    )
+
+    def handle(request):
+        seen.append(request)
+        return httpx2.Response(status, json=content, headers={"retry-after-ms": "1"})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            monkeypatch.setattr(ChatGPTProvider, "_new_http_client", lambda self: client)
+            with pytest.raises(ModelHTTPError) as raised:
+                await create_agent("openai-codex:gpt-6-astra", tmp_path).run("hello")
+        return raised.value
+
+    error = asyncio.run(run())
+    assert len(seen) == requests
+    assert says in error_message(error) and "private" not in error_message(error)
+    assert reauth_provider_for_error(error, "openai-codex:gpt-6-astra") == login
+    spent = auto_model.watch_budget("openai-codex:gpt-6-astra").left == 0
+    assert spent == (status == 429)

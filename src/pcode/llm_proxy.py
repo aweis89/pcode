@@ -1,5 +1,6 @@
 """ChatGPT plan inference. Never borrow API keys or Codex CLI credentials."""
 
+import asyncio
 from pathlib import Path
 
 import httpx2
@@ -35,7 +36,19 @@ class PlanAuth(httpx2.Auth):
             await response.aclose()
             fresh = await access_token(self.path, rejected=token)
             request.headers["Authorization"] = f"Bearer {fresh}"
-            yield request
+            response = yield request
+        if response.status_code == 429:
+            await self._stop_at_usage_limit(response)
+
+    async def _stop_at_usage_limit(self, response) -> None:
+        """Keep the SDK from resending to a used-up plan, and Auto from picking it again."""
+        from pcode.auto_model import mark_limited
+        from pcode.diagnostics import PLAN_LIMIT_CODE
+
+        if PLAN_LIMIT_CODE.encode() not in await response.aread():
+            return
+        response.headers["x-should-retry"] = "false"
+        await asyncio.to_thread(mark_limited, "openai-codex")
 
 
 class ChatGPTProvider(OpenAIProvider):
@@ -100,6 +113,15 @@ class ChatGPTProvider(OpenAIProvider):
 
 
 class ChatGPTModel(OpenAIResponsesModel):
+    def _prepare_responses_settings(self, messages, model_settings):
+        # Requests of one conversation share a prefix; the key routes them to its cache.
+        conversation = next(
+            (m.conversation_id for m in reversed(messages) if m.conversation_id), ""
+        )
+        if conversation:
+            model_settings.setdefault("openai_prompt_cache_key", conversation)
+        return model_settings
+
     async def _build_responses_request_params(
         self, messages, model_settings, model_request_parameters, profile
     ):

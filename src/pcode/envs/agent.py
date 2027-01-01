@@ -6,6 +6,8 @@
   on a network port, and the transport's own authentication guards it.
 - `install-auth`: writes the model logins read from stdin (`pcode.envs.auth`)
   where pcode and the provider CLIs look for them, readable by this user alone.
+- `receive-chatgpt-login`: saves the ChatGPT login read from stdin, made for this
+  machine by `pcode env login NAME openai-codex`, under this machine's host ID.
 - `spawn --spawn-only=MODE ARGS...`: starts a host as `pcode --host` with
   those arguments does, with the logins' variables in its environment, and
   prints where it is (`pcode.app_spawn`).
@@ -46,6 +48,8 @@ def main(argv: list[str]) -> int:
         return asyncio.run(bridge(_socket(args[0])))
     if command == "install-auth" and not args:
         return install_auth(json.loads(sys.stdin.buffer.read() or b"{}"))
+    if command == "receive-chatgpt-login" and not args:
+        return receive_chatgpt_login()
     if command == "spawn":
         return spawn(args)
     if command == "idle-watch" and len(args) == 1:
@@ -53,11 +57,23 @@ def main(argv: list[str]) -> int:
     if command == "ensure-idle-watch" and len(args) == 1:
         return ensure_idle_watch(float(args[0]))
     print(
-        "usage: pcode env-agent bridge SOCKET|HOST_ID | install-auth | spawn ARGS... | "
+        "usage: pcode env-agent bridge SOCKET|HOST_ID | install-auth | "
+        "receive-chatgpt-login | spawn ARGS... | "
         "idle-watch MINUTES | ensure-idle-watch MINUTES",
         file=sys.stderr,
     )
     return 2
+
+
+def receive_chatgpt_login() -> int:
+    from pcode.codex_login import receive_transfer
+
+    try:
+        receive_transfer(sys.stdin.buffer.read())
+    except Exception as error:  # noqa: BLE001 - the text could hold a token.
+        print(f"Could not save the ChatGPT login ({type(error).__name__}).", file=sys.stderr)
+        return 1
+    return 0
 
 
 # The channel

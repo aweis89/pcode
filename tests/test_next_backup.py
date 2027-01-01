@@ -105,7 +105,9 @@ def test_a_turn_compacts_to_fit_the_backup_once_the_plan_is_nearly_used_up(big_w
 
 @pytest.mark.parametrize("why", ["plan has room", "backup is as big", "backup used up", "off"])
 def test_a_turn_keeps_its_whole_history_when_no_smaller_backup_is_near(big_window, windows, why):
-    spend(claude=50 if why == "plan has room" else 95, openai_codex=100 if "used" in why else 0)
+    spend(claude=50 if why == "plan has room" else 95)
+    if why == "backup used up":
+        auto_model.forget_usage(SMALL)
     if why == "backup is as big":
         windows[SMALL] = 1_000_000
     summaries = []

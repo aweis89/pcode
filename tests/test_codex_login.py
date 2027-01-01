@@ -39,7 +39,7 @@ def test_login_command_rebuilds_a_codex_conversation_model(monkeypatch):
     assert runtime.agent.model == "rebuilt openai-codex:test-model"
     assert runtime.history == ["existing"]
     output = buffer.getvalue()
-    assert "auth.openai.com" in output and "Signed in to OpenAI Codex" in output
+    assert "auth.openai.com" in output and "Signed in with ChatGPT" in output
 
 
 def test_login_keeps_a_non_codex_conversation_model(monkeypatch):
@@ -91,7 +91,7 @@ def test_ctrl_c_cancels_a_waiting_login_and_frees_the_session(monkeypatch):
     assert controller.logins.task is None
     assert not controller.activity.busy
     assert runtime.agent.model == "original"
-    assert "OpenAI Codex sign-in cancelled." in buffer.getvalue()
+    assert "ChatGPT sign-in cancelled." in buffer.getvalue()
 
 
 def test_ctrl_c_before_the_login_starts_does_not_rerun_it_later(monkeypatch):
@@ -152,7 +152,7 @@ def test_login_during_a_turn_waits_beside_it_and_switches_the_model(monkeypatch)
     asyncio.run(scenario())
     assert runtime.agent.model == "rebuilt openai-codex:test-model"
     assert "Ctrl+C cancels once nothing else runs" in buffer.getvalue()
-    assert "Signed in to OpenAI Codex" in buffer.getvalue()
+    assert "Signed in with ChatGPT" in buffer.getvalue()
 
 
 def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
@@ -181,7 +181,7 @@ def test_ctrl_c_stops_the_turn_before_a_login_waiting_beside_it(monkeypatch):
     assert controller.logins.task is None
     assert not controller.activity.busy
     assert runtime.agent.model == "original"
-    assert "OpenAI Codex sign-in cancelled." in buffer.getvalue()
+    assert "ChatGPT sign-in cancelled." in buffer.getvalue()
 
 
 def test_queued_prompts_do_not_wait_on_the_browser(monkeypatch):
@@ -308,7 +308,7 @@ def test_switching_login_provider_cancels_the_waiting_login_beside_a_turn(monkey
     asyncio.run(scenario())
     output = buffer.getvalue()
     assert "A sign-in is already waiting in the browser" not in output
-    assert "OpenAI Codex sign-in cancelled." in output
+    assert "ChatGPT sign-in cancelled." in output
     assert "Signed in to Claude Code" in output
 
 
@@ -358,7 +358,7 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
     assert claude_calls == ["claude"]
     output = buffer.getvalue()
     assert "A sign-in is already waiting in the browser" not in output
-    assert "OpenAI Codex sign-in cancelled." in output
+    assert "ChatGPT sign-in cancelled." in output
     assert "Signed in to Claude Code" in output
 
 
@@ -679,6 +679,134 @@ def test_browser_login_and_returning_account(tmp_path, monkeypatch, signing_key)
     with pytest.raises(LoginError, match="declined"):
         asyncio.run(scenario(error="access_denied"))
     assert codex_login.read_credentials(path) == third
+
+
+def sign_in(monkeypatch, *, subject, other=False, sign_in=codex_login.login, **options):
+    """Click through a sign-in as `subject`; the authorize query, the page and the result."""
+    from urllib.parse import parse_qsl, urlsplit
+
+    from aiohttp import ClientSession
+
+    from pcode import chatgpt_oauth as oauth
+
+    monkeypatch.setattr(
+        oauth, "exchange", lambda form: grant(id_token="id", refresh_token=f"refresh-{subject}")
+    )
+    monkeypatch.setattr(
+        oauth, "identity", lambda *_: {"sub": subject, "email": f"{subject}@<example>"}
+    )
+
+    async def run():
+        lines = asyncio.Queue()
+        task = asyncio.create_task(
+            sign_in(notify=lines.put_nowait, open_browser=False, timeout=5, **options)
+        )
+        while not (url := await asyncio.wait_for(lines.get(), 3)).startswith("http"):
+            pass
+        async with ClientSession() as browser:
+            page = await (await browser.get(url)).text()
+            data = {"account": "other"} if other else None
+            response = await browser.post(url, data=data, allow_redirects=False)
+            query = dict(parse_qsl(urlsplit(response.headers["Location"]).query))
+            params = {"code": "abc", "state": query["state"]}
+            if query["client_id"] == oauth.DYNAMIC:
+                params["client_id"] = f"client-{subject}"
+            await browser.get(query["redirect_uri"], params=params)
+        return query, page, await task
+
+    return asyncio.run(run())
+
+
+def test_another_account_can_take_the_slot(tmp_path, monkeypatch):
+    from pcode import chatgpt_oauth as oauth
+
+    path = tmp_path / "credentials.json"
+    revoked = []
+    monkeypatch.setattr(oauth, "revoke", lambda *args: revoked.append(args) or True)
+    _, page, _ = sign_in(monkeypatch, subject="a", path=path)
+    assert "Use a different account" not in page
+
+    # Signed in as one, the other replaces it and its session ends.
+    query, page, login = sign_in(monkeypatch, subject="b", other=True, path=path)
+    assert "a@&lt;example&gt;" in page and "a@<example>" not in page
+    assert query["client_id"] == oauth.DYNAMIC and "id_token_hint" not in query
+    assert (login.subject, login.client_id) == ("b", "client-b")
+    assert revoked == [("client-a", "refresh-a")]
+
+    # Signed out, the slot offers the last account but isn't bound to it.
+    assert codex_login.delete_credentials(path)
+    with pytest.raises(LoginError, match="Use a different account"):
+        sign_in(monkeypatch, subject="a", path=path)
+    query, page, login = sign_in(monkeypatch, subject="a", other=True, path=path)
+    assert "b@&lt;example&gt;" in page
+    assert codex_login.read_credentials(path) == login and login.subject == "a"
+
+
+@pytest.mark.parametrize("name", ["credentials.json", "credentials.registration.json"])
+def test_an_unreadable_file_does_not_block_signing_in(tmp_path, monkeypatch, name):
+    path = tmp_path / "credentials.json"
+    (tmp_path / name).write_text('{"openai-codex": {"access": "old", "refresh": "format"}}')
+    _, _, login = sign_in(monkeypatch, subject="a", path=path)
+    assert codex_login.read_credentials(path) == login
+
+
+def test_sign_in_uses_the_proxy_and_a_known_port(monkeypatch):
+    import socket
+
+    from pcode import chatgpt_oauth as oauth
+
+    monkeypatch.setenv("PCODE_LLM_PROXY", "http://proxy.test:8080")
+    sent = []
+
+    def post(url, **options):
+        sent.append(options)
+        return SimpleNamespace(status_code=200, json=dict)
+
+    monkeypatch.setattr(oauth.httpx2, "post", post)
+    oauth.exchange({})
+    oauth.revoke("client", "token")
+    assert all(s["proxy"] == "http://proxy.test:8080" and not s["trust_env"] for s in sent)
+
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        monkeypatch.setattr(oauth, "PORT", port)
+        query, _, _ = sign_in(monkeypatch, subject="a")
+        assert f":{port}/" not in query["redirect_uri"]
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setattr(oauth, "PORT", port)
+    query, _, _ = sign_in(monkeypatch, subject="a")
+    assert f":{port}/" in query["redirect_uri"]
+
+
+def test_over_ssh_it_says_how_to_reach_the_page(monkeypatch):
+    from pcode import chatgpt_oauth as oauth
+
+    monkeypatch.setenv("SSH_CONNECTION", "somewhere")
+    opened, said = [], []
+    monkeypatch.setattr(oauth.webbrowser, "open", opened.append)
+    with pytest.raises(LoginError, match="timed out"):
+        asyncio.run(codex_login.login(notify=said.append, timeout=0.3))
+    assert "ssh -L" in said[0] and said[1].startswith("http://127.0.0.1:")
+    assert not opened
+
+
+def test_a_login_for_another_machine_is_its_own_session(monkeypatch, tmp_path):
+    mine = tokens(subject="a", client_id="client-a")
+    path = codex_login.credentials_path()
+    codex_login.write_credentials(path, mine)
+    query, _, login = sign_in(monkeypatch, subject="a", sign_in=codex_login.login_for_transfer)
+    assert query["client_id"] == "client-a"
+    assert codex_login.read_credentials(path) == mine
+    # There, it takes that machine's host ID.
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "there"))
+    codex_login.receive_transfer(codex_login.transfer_payload(login))
+    received = codex_login.read_credentials(codex_login.credentials_path())
+    assert received.refresh_token == login.refresh_token
+    assert received.ext_agent_host_id != login.ext_agent_host_id
 
 
 def test_login_timeout_preserves_old_store(tmp_path):
