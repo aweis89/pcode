@@ -383,6 +383,9 @@ final class PulsingDotView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = false
         layer.addSublayer(dotLayer)
+        registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+            self.applyGeometry()
+        }
     }
 
     @available(*, unavailable)
@@ -410,6 +413,8 @@ final class PulsingDotView: UIView {
         syncAnimation()
     }
 
+    private var drawsRing: Bool { quiet && max(diameter, 0) > Self.strokeWidth * 2 }
+
     private func applyGeometry() {
         let side = max(diameter, 0)
         let origin = CGPoint(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2)
@@ -417,7 +422,7 @@ final class PulsingDotView: UIView {
         CATransaction.setDisableActions(true)
         if traitCollection.displayScale > 0 { dotLayer.contentsScale = traitCollection.displayScale }
         dotLayer.frame = CGRect(origin: origin, size: CGSize(width: side, height: side))
-        let inset = quiet ? min(Self.strokeWidth / 2, side / 2) : 0
+        let inset = drawsRing ? Self.strokeWidth / 2 : 0
         dotLayer.path = UIBezierPath(ovalIn: dotLayer.bounds.insetBy(dx: inset, dy: inset)).cgPath
         CATransaction.commit()
     }
@@ -426,7 +431,7 @@ final class PulsingDotView: UIView {
         let cgColor = UIColor(RunningDot.ink(for: scheme ?? .light)).cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if quiet {
+        if drawsRing {
             dotLayer.fillColor = nil
             dotLayer.strokeColor = cgColor
             dotLayer.lineWidth = Self.strokeWidth

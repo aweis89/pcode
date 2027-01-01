@@ -89,10 +89,17 @@ struct RunningDotTests {
 
         dot.configure(diameter: 8.4, quiet: false, scheme: .light, pulses: false)
         dot.layoutIfNeeded()
-        #expect(shape.fillColor != nil)
+        let lightFill = try #require(shape.fillColor)
         #expect(shape.strokeColor == nil)
         #expect(shape.lineWidth == 0)
         #expect(shape.path != nil)
+        #expect(abs(shape.frame.midX - dot.bounds.midX) < 0.01)
+        #expect(abs(shape.frame.midY - dot.bounds.midY) < 0.01)
+
+        // Flipping color scheme updates the ink color even when quiet stays unchanged.
+        dot.configure(diameter: 8.4, quiet: false, scheme: .dark, pulses: false)
+        let darkFill = try #require(shape.fillColor)
+        #expect(darkFill != lightFill)
 
         dot.configure(diameter: 8.4, quiet: true, scheme: .dark, pulses: false)
         dot.layoutIfNeeded()
@@ -100,6 +107,12 @@ struct RunningDotTests {
         #expect(shape.strokeColor != nil)
         #expect(shape.lineWidth == PulsingDotView.strokeWidth)
         #expect(shape.path != nil)
+
+        // A tiny quiet dot fills rather than stroking an empty inset oval.
+        dot.configure(diameter: 2.0, quiet: true, scheme: .dark, pulses: false)
+        dot.layoutIfNeeded()
+        #expect(shape.fillColor != nil)
+        #expect(shape.strokeColor == nil)
     }
 
     /// The innermost small layers: the neighbour and the dot are all there is.

@@ -85,7 +85,8 @@ for _, _, name, udid in sorted(found.values()):
     [ -z "${PCODE_MOBILE_OPEN:-}" ] || export DEVICECTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
     config=${PCODE_IOS_CONFIG:-Release}
     case $config in
-    Debug|Release) ;;
+    Debug) extra_flags="" ;;
+    Release) extra_flags="SWIFT_ACTIVE_COMPILATION_CONDITIONS=PCODE_LOCAL_INSTALL" ;;
     *) echo "PCODE_IOS_CONFIG must be Debug or Release (got $config)." >&2; exit 2 ;;
     esac
     count=$(wc -l < "$targets" | tr -d ' ')
@@ -93,9 +94,11 @@ for _, _, name, udid in sorted(found.values()):
     tab=$(printf '\t')
     while IFS="$tab" read -r phone name <&3; do
         [ "$count" -le 1 ] || printf '==> %s (%s)\n' "$name" "$phone"
+        # shellcheck disable=SC2086
         if ! xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -configuration "$config" -quiet \
             -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
-            -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build; then
+            -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" \
+            $extra_flags build; then
             printf 'Build failed for %s (%s).\n' "$name" "$phone" >&2
             failed=1
             continue
