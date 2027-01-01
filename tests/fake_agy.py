@@ -190,18 +190,27 @@ def prompt(request):
     if trigger.startswith("MCP "):
         call = json.loads(trigger[4:])
         call_id = f"mcp-{request['id']}"
-        update(
-            session,
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": call_id,
-                "name": f"mcp_pcode_{call['name']}",
-                "kind": "other",
-                "title": f"Run {call['name']}",
-                "status": "in_progress",
-                "rawInput": call["arguments"],
-            },
-        )
+        report = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "name": f"mcp_pcode_{call['name']}",
+            "kind": "other",
+            "title": f"Run {call['name']}",
+            "status": "in_progress",
+            "rawInput": call["arguments"],
+        }
+        if "wrapped" in call:  # As agy calls a tool without `alwaysLoad`.
+            report["name"] = "call_mcp_tool"
+            report["rawInput"] = {
+                "ServerName": call.get("server", "pcode"),
+                "ToolName": call["name"],
+                "Arguments": call["arguments"],
+            }
+            if call["wrapped"] == "late":
+                update(session, {k: v for k, v in report.items() if k != "rawInput"})
+                report["sessionUpdate"] = "tool_call_update"
+                del report["name"]  # Only the first report has to name it.
+        update(session, report)
         result = call_mcp(
             servers[session][0], call["name"], call["arguments"], call.get("cancel_after")
         )

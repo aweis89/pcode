@@ -1080,13 +1080,14 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   `MCP_DETACH_SECONDS` (150s) and delivers its result as a later prompt.
 - Live worker UI during `ModelRequestNode`: Pydantic AI's `AgentStream` only
   drains `ctx._event_stream_buffer` between model-stream pulls, so while `agy`
-  waits on a bridged `delegate_task` call, worker events would sit buffered
-  until the turn ended. `ToolBridge._run` emits `BridgedToolStarted` /
-  `BridgedToolFinished` (`CustomEvent`), `BackgroundDelegation.wrap_run_event_stream`
-  interleaves `ctx._event_stream_buffer` live via its `waiters`, and
-  `EventTranslator` translates those events while skipping the duplicate native
-  `mcp_pcode_delegate_task` parts so workers appear live in the panel and
-  `/agents`.
+  waits on a bridged call, its events (a worker's, above all) would sit buffered
+  until the call ended. `ToolBridge._run` emits `BridgedToolStarted` /
+  `BridgedToolFinished` (`CustomEvent`) for every call, and
+  `BackgroundDelegation.wrap_run_event_stream` interleaves
+  `ctx._event_stream_buffer` live via its `waiters`. `EventTranslator` and
+  `stream_child_activity` show those and skip the native `mcp_pcode_*` report that
+  repeats them (`BridgedCalls` in `src/pcode/bridged_events.py`). `agy` gives the bridge no call ID, so they pair up
+  by tool and outcome; a report with no pair never reached the bridge, and is shown.
 
 - What pcode may send (decided 2026-11): the forum ruling asks for single-user,
   interactive use of the unmodified binary with its own sign-in, and bans token

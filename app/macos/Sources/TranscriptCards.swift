@@ -669,12 +669,11 @@ final class DiffCardView: NSView, TranscriptRowHosting {
 
 // MARK: - Thinking Row (Inline Reasoning)
 
-/// Thinking sits in a soft well: the full text, a little smaller and a step back from the
-/// answer's colour, under `Thought 6s`. It is meant to be read while the work happens
-/// (`dev/session-display.md`), so the well sets it apart from the answer, not faint ink.
-/// Folded (`TranscriptPreferences.foldThoughts`), it is a row like the calls around it: no
-/// well, the label run into two lines of preview. Label and text keep their left edge either
-/// way. pcode's `show_thinking` decides whether these rows show at all.
+/// Thinking is set like the calls' rows around it: their size, indented to their text, run on
+/// from `Thought 6s`. Size and indent tell it from the answer; the ink stays dark enough to
+/// read at length (`dev/session-display.md`). Folded (`TranscriptPreferences.foldThoughts`),
+/// it is the same text, fainter and cut to two lines, so opening it moves none of them.
+/// pcode's `show_thinking` decides whether these rows show at all.
 ///
 /// A thought that is only a title (`ThinkingPayload.caption`) names the calls under it, so it
 /// is set as their heading instead: a label's size, no rule, close to the row below and apart
@@ -689,24 +688,19 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     }
 
     static let maxFoldedLines = 2
-    /// Between the row's edge and the well, and between the well and its text.
-    static let wellMargin: CGFloat = 2
-    static let wellPadding: CGFloat = 7
-    /// How far the well reaches past the prose's column, so its text can stay in line with the rows'.
-    private static let wellOutset: CGFloat = 6
-    private static let wellCornerRadius: CGFloat = 8
-    static let foldedPadding: CGFloat = 2
-    private static let labelGap: CGFloat = 8
+    /// Above and below a written-out thought.
+    static let verticalPadding: CGFloat = 2
+    private static let labelGap: CGFloat = 6
     /// Where the label and the text start: in line with the text of the calls' rows.
     private static let textX = ToolRowHeader.textX - ToolRowHeader.hang
-    static let bodyScale: CGFloat = 0.94
+    static let bodyScale: CGFloat = ToolRowHeader.lineScale
     /// A caption's space above it; it has none below, where its calls start.
     static let captionTopPadding: CGFloat = 3
     static let captionScale: CGFloat = ToolRowHeader.lineScale
     /// Clearer than the settled calls it heads, quieter than a thought written out.
     private static let captionAlpha: CGFloat = 0.82
     /// How much of the answer's ink thinking keeps (the secondary colour keeps 0.68).
-    static let foregroundAlpha: CGFloat = 0.84
+    static let foregroundAlpha: CGFloat = 0.74
     /// Matches `ProseRowView`'s left inset so captions line up with the answer.
     private static let leadingInset: CGFloat = 4
     private static let chevronGap: CGFloat = 3
@@ -714,7 +708,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
 
     let itemKind: TranscriptItem.Kind = .thinking
     let textView = TextKit2BlockView()
-    private let well = NSView()
     private let label = TextKit2BlockView()
     private var pulseController: RepeatingAnimationController?
     /// A caption has no label, so its text pulses.
@@ -726,7 +719,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     let tapButton = DisclosureHeaderButton()
     private var steps: ThinkingSteps?
     private(set) var look: Look?
-    private var wellHeight: CGFloat = 0
     /// How much of its end is not shown yet (`concealTail`).
     private(set) var concealedTail: CGFloat = 0
     /// A click folds or unfolds the thought: it is too long for the preview, and settled.
@@ -743,10 +735,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        well.wantsLayer = true
-        well.layer?.cornerRadius = Self.wellCornerRadius
-        well.layer?.cornerCurve = .continuous
-        addSubview(well)
         addSubview(textView)
         label.wantsLayer = true
         addSubview(label)
@@ -803,11 +791,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         textView.selectedRange = range
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyLayerColors()
-    }
-
     /// "Thinking" while streaming, then "Thought for 12s" (or "Thought" when no duration was
     /// recorded): the row's accessibility label.
     static func accessibilityTitle(for thinking: ThinkingPayload) -> String {
@@ -860,15 +843,16 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         if isFolded, thinking.caption == nil {
             let open = attributedText(for: thinking, typography: typography, theme: theme).string
             let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = typography.lineHeight(scale: ToolRowHeader.lineScale)
+            style.minimumLineHeight = typography.lineHeight(scale: bodyScale)
             style.maximumLineHeight = style.minimumLineHeight
             return NSAttributedString(
                 string: String(String.UnicodeScalarView(open.unicodeScalars.map {
-                    CharacterSet.newlines.contains($0) ? " " : $0
+                    // A list's tab after its marker too.
+                    CharacterSet.newlines.contains($0) || $0 == "\t" ? " " : $0
                 })),
                 attributes: [
-                    .font: typography.proseNSFont(scale: ToolRowHeader.lineScale, italic: true),
-                    .foregroundColor: ToolRowHeader.primaryColor(theme),
+                    .font: typography.proseNSFont(scale: bodyScale),
+                    .foregroundColor: ToolRowHeader.secondaryColor(theme),
                     .paragraphStyle: style,
                     unfoldedText: open,
                 ])
@@ -938,7 +922,8 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
             linkColor: theme.linkColor,
             promptBackground: theme.promptBackground,
             codeBackground: theme.codeBackground,
-            inlineCodeFill: theme.inlineCodeFill,
+            // Neutral: the answer's tinted chips are the brightest thing in small grey text.
+            inlineCodeFill: theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.05),
             inlineCodeForeground: ink,
             toolBackground: theme.toolBackground,
             toolFailureForeground: theme.toolFailureForeground)
@@ -984,7 +969,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         concealedTail = 0
         textView.layer?.mask = nil
         label.isHidden = isCaption
-        well.isHidden = isCaption || look == .folded
         self.look = isCaption ? nil : look
         self.foldsByItself = foldsByItself
         guard isCaption else {
@@ -992,7 +976,6 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
                 thinking, attributedText: attributedText, look: look, width: width,
                 typography: typography, theme: theme, animatesChevron: previousLook != nil && previousLook != look)
             textView.selectedRange = selectedRange
-            applyLayerColors()
             return height
         }
         isExpandable = false
@@ -1021,27 +1004,32 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let labelWidth = ceil(labelText.size().width) + 1
         let labelTextHeight = label.configure(attributedText: labelText, width: labelWidth)
         let textWidth = max(1, width - Self.textX - Self.leadingInset)
-        let runIn = labelWidth + Self.labelGap
-        // Settled, a thought that fits beside its label takes one line. Not before: the text
-        // still being read would jump up beside it.
-        let fitsBesideLabel = look == .open && !attributedText.string.contains(where: \.isNewline)
-            && ceil(attributedText.size().width) + runIn <= textWidth
-        let runsIn = look == .folded || fitsBesideLabel
+        // Room for the widest usual label, so the text being read doesn't rewrap as the clock
+        // gains a digit or "Thinking" becomes "Thought". It gets more room once, at a minute.
+        let widest = Self.labelText(
+            for: ThinkingPayload(text: "", isStreaming: true, elapsedSeconds: (thinking.elapsedSeconds ?? 0) < 59.5 ? 44 : 44 * 60 + 44),
+            typography: typography, theme: theme)
+        let runIn = max(labelWidth, ceil(widest.size().width) + 1) + Self.labelGap
+        // Folded, even a list runs on as one paragraph.
+        let runsIn = look == .folded || !Self.opensWithBlock(thinking.text)
         textView.isHidden = attributedText.length == 0
         let fullHeight = textView.isHidden ? 0 : textView.configure(
             attributedText: runsIn ? Self.indentingFirstLine(of: attributedText, by: runIn) : attributedText,
             width: textWidth)
 
-        let top = look == .folded ? Self.foldedPadding : Self.wellMargin + Self.wellPadding
+        let top = Self.verticalPadding
         let preview = look == .folded ? textView.lineFrames(limit: Self.maxFoldedLines) : nil
         let lastPreviewLine = preview?.hasMore == true ? preview?.frames.last : nil
         let textHeight = lastPreviewLine.map { ceil($0.maxY) } ?? fullHeight
-        // One the reader folded opens again, even if the preview shows all of it.
-        isExpandable = lastPreviewLine != nil || (look == .open && !fitsBesideLabel)
-            || (look == .live && !thinking.isStreaming && fullHeight > 2 * typography.lineHeight(scale: Self.bodyScale))
-            || (look == .folded && !foldsByItself)
         let labelHeight = typography.lineHeight(scale: header.lineScale)
         let textY = runsIn ? top : top + labelHeight
+        let previewHeight = CGFloat(Self.maxFoldedLines) * typography.lineHeight(scale: Self.bodyScale)
+        // Folding runs paragraphs and list items together, even ones the preview has room for.
+        let losesLines = Self.plainText(of: attributedText).contains(where: \.isNewline)
+        isExpandable = look == .folded
+            // One the reader folded opens again, even if the preview shows all of it.
+            ? lastPreviewLine != nil || losesLines || !foldsByItself
+            : !thinking.isStreaming && (losesLines || fullHeight > previewHeight + 1)
         textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)
         if let lastPreviewLine { textView.fadeEnd(ofLine: lastPreviewLine) }
         let baseline = (runsIn ? header.firstBaseline(of: textView) : nil)
@@ -1049,10 +1037,8 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         label.frame = CGRect(
             x: Self.textX, y: (baseline - (label.firstLineBaseline() ?? 0)).rounded(),
             width: labelWidth, height: labelTextHeight)
-        let height = textY + textHeight + top
-        wellHeight = max(0, height - Self.wellMargin * 2)
-        well.frame = CGRect(
-            x: -Self.wellOutset, y: Self.wellMargin, width: width + Self.wellOutset * 2, height: wellHeight)
+        // No words yet still leaves the label its line.
+        let height = max(textY + textHeight, top + labelHeight) + top
 
         let midY = baseline - header.opticalRise(header.labelFont(typography))
         glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)
@@ -1069,26 +1055,32 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         return height
     }
 
-    /// End the well `tail` points early, hiding the text past it. What just arrived shows as
-    /// the view scrolls to it, while the spinner under the well stays where it is.
+    /// Hide the last `tail` points of the text. What just arrived shows as the view scrolls to
+    /// it, while the spinner under the thought stays where it is.
     func concealTail(_ tail: CGFloat) {
         // The label's line always shows.
-        let tail = look == .live ? min(max(0, tail), max(0, wellHeight - textView.frame.minY)) : 0
+        let firstLineMaxY = textView.frame.minY > Self.verticalPadding ? 0 : label.frame.maxY - textView.frame.minY
+        let tail = look == .live ? min(max(0, tail), max(0, textView.frame.height - firstLineMaxY)) : 0
         guard abs(tail - concealedTail) > 0.01 else { return }
         concealedTail = tail
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        well.frame.size.height = wellHeight - tail
         if tail > 0 {
             let mask = textView.layer?.mask ?? CALayer()
             mask.backgroundColor = .black
             mask.frame = CGRect(
-                x: 0, y: 0, width: textView.bounds.width, height: max(0, well.frame.maxY - textView.frame.minY))
+                x: 0, y: 0, width: textView.bounds.width, height: textView.bounds.height - tail)
             textView.layer?.mask = mask
         } else {
             textView.layer?.mask = nil
         }
         CATransaction.commit()
+    }
+
+    /// Whether `text` starts with a list, a quote or code, which go under the label. Told by the
+    /// Markdown, so that it is the same while streaming, before that is rendered.
+    private static func opensWithBlock(_ text: String) -> Bool {
+        text.range(of: #"^\s*([-*+>]\s|\d+[.)]\s|```|~~~|\|)"#, options: .regularExpression) != nil
     }
 
     /// `text` with its first line starting `indent` points in, after the label.
@@ -1170,12 +1162,5 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
     private func setPulsing(_ pulsing: Bool, isCaption: Bool) {
         pulseController?.setRequested(pulsing && !isCaption)
         captionPulseController?.setRequested(pulsing && isCaption)
-    }
-
-    private func applyLayerColors() {
-        guard let theme = lastTheme else { return }
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            well.layer?.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.055 : 0.05).cgColor
-        }
     }
 }

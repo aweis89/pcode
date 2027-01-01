@@ -42,7 +42,8 @@ struct LiveDriverControl: View {
     }
 }
 
-/// Outlines a live surface while the agent is at work in it or the user holds it.
+/// Outlines a live page while the agent is at work in it or the user holds it. GUI Sandbox
+/// apps don't fill their view, so `GUISandboxSurface` outlines their picture instead.
 struct LiveStageBorder: View {
     let held: Bool
     let agentActive: Bool
