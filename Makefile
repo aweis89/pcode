@@ -106,7 +106,7 @@ app-test: ## Run Pcode.app's Swift unit tests (any checkout; optional ONLY=FooTe
 ios-run: ## Build the iOS app and open it in the simulator, connected to a running `pcode mobile`
 	@app/scripts/ios.sh run
 
-ios-device: ## Build the iOS app, install it on a connected iPhone or iPad and open it, connected over Tailscale
+ios-device: ## Build the iOS app, install it on available paired iPhones and iPads and open it, connected over Tailscale
 	@app/scripts/ios.sh device
 
 ios-test: ## Run the iOS app's unit tests in the simulator
