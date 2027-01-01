@@ -23,6 +23,11 @@ command pcode prints when you leave:
 pcode env attach dev -c 20261219-1a2b3c4d
 ```
 
+If the connection drops, because the laptop slept or changed networks, the
+session carries on there and the terminal reconnects by itself. What you send
+in the meantime waits and goes out once it is back. If the machine has stopped
+instead, pcode says so and prints the command that starts it again.
+
 ## Kinds of environment
 
 | Kind | What it is | pcode manages |
@@ -107,7 +112,7 @@ pcode env set dev auth=openai,anthropic
 | `claude`, `antigravity` | Nothing: log in there once with `pcode env login dev claude` |
 
 `pcode env login` runs the provider's own login in the environment and prints
-a URL to open here. For ChatGPT, it signs in with this machine's browser and sends
+a URL to open here; for Claude, paste the code it gives you back into the terminal. For ChatGPT, it signs in with this machine's browser and sends
 that new session to the environment over its own connection. Nothing of it stays here,
 and this machine's own login isn't copied. Only do this for a machine you alone control.
 
@@ -144,8 +149,9 @@ pcode env ssh dev df -h      # or one command
 
 ## Limits
 
-- `/restart`, `/attach` and `/switch` act on this machine's sessions, not the
-  environment's. Use `pcode env attach` to move between them.
+- `/attach` lists this machine's sessions, not the environment's. Use
+  `pcode env attach` to move between those.
+- `/restart` and `/fork` are not available in an environment's session.
 - The environment needs Linux with `git`, `curl` and `tar`. `gce` VMs get them
   at boot.
 - pcode installs itself there from its own source checkout. When you run a

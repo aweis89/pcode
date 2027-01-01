@@ -42,7 +42,7 @@ final class LiveBrowserSurface: NSView, LiveSurface, NSPopoverDelegate {
         layer?.addSublayer(agent)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Live browser page")
+        setAccessibilityLabel("Browser page")
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

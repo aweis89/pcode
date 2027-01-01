@@ -935,7 +935,7 @@ async def test_state_builds_the_session_on_the_relay(monkeypatch, tmp_path):
     state.live = live = LiveBrowser()
     state.open()
     assert state.cdp_url == live.agent_url
-    assert "live" in state.describe()
+    assert "Pcode's own" in state.describe()
     await state.close()
     assert state.live is None
 

@@ -46,7 +46,7 @@ second try.
 An agent that needs a web page can ask you for a browser, saying what for. Your answer above
 the composer decides what it can reach, and it carries on in the same turn:
 
-- **Open Live Browser:** this browser, signed in only to sites you
+- **Use Pcode's Browser:** this browser, signed in only to sites you
   [saved for the project](#keep-a-projects-logins).
 - **Use My Browser:** the Chrome or Edge you have open, as with
   [`/browser attach`](../tools.md#browser-per-conversation). The agent can act as every account

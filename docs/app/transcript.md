@@ -23,7 +23,7 @@ These wait while a session is working in the same checkout.
 
 Click the **changes** for the details:
 
-- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). Rest the pointer on a file to read its diff beside the list, then move down the list to go through the rest. Its buttons open its diff or the file itself in the side panel. This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
+- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and a list of changed files that opens in [Files](files.md). Rest the pointer on a file to read its diff beside the list, then move down the list to go through the rest. **Slides** shows the diffs one file at a time over the whole window: swipe sideways with two fingers or press `←` and `→` for the next file, and `Esc` to go back. A file's own buttons start the slides there, or open its diff or the file itself in the side panel. This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
 - **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
 
 A work item appears under the answer by itself only when it asks you something or one of its checks failed.
@@ -147,7 +147,7 @@ The agent picks the view that suits the change, or else Pcode picks from the cou
 
 Click a comparison for the large view, where pictures zoom and scroll together. Use `←` and `→` (or number keys `1`–`9` for multi-image slideshows) to flip or step between them in one frame, which makes small shifts easy to spot.
 
-When a session includes images, comparisons, drawings, or other attachments, a picture button with their count, next to the session's changes in the title bar, opens all of them in the same slideshow viewer with a filmstrip along the top, auto-play, and a button to jump back to the message where each appeared.
+When a session includes images, comparisons, drawings, or other attachments, a picture button with their count, next to the session's changes in the title bar, opens all of them in the same slideshow viewer with a filmstrip along the top, auto-play, and a button to jump back to the message where each appeared. Swipe sideways with two fingers to step through them; zoomed in, the same swipe moves around the picture.
 
 When what changed is how something moves, ask for videos instead. Two clips play side by side as one, over and over, with a single set of controls:
 
@@ -235,7 +235,9 @@ A message that is still waiting has the same pencil. Editing takes it out of the
 
 ### Getting around a long conversation
 
-A long conversation has a small pill on its right edge, with a dash for each of your prompts and the one you are reading in bold. Point at it for a list of your prompts, with pictures, charts and failures among them, and click one to go there.
+A long conversation has a small pill on its right edge, with a dash for each of your prompts and the one you are reading in bold. Point at it for a list of your prompts, with questions, pictures, charts and failures among them, and click one to go there.
+
+Questions the agent asked you show whether they still need you. An open one has a colored **?**, and the pill shows a dash in the same color, so you can tell without opening the list. An answered one is dimmed with a checkmark. One you dismissed or passed over by sending a different message is dimmed with a speech bubble. Questions written in the text of an answer aren't listed.
 
 `⌘[` goes back to where you were reading after a jump, whether you used that list, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
 

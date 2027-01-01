@@ -1037,8 +1037,14 @@ extension TranscriptTheme {
 enum WorkDetailsLayout {
     static let minWidth: CGFloat = 440
     static let maxWidth: CGFloat = 800
-    static let maxHeight: CGFloat = 420
+    /// As tall as this even where the window has less room than it under the status.
+    static let leastMaxHeight: CGFloat = 420
     static let padding: CGFloat = 12
+
+    /// As tall as its content while the window has `room` for it, as the diff beside it is.
+    static func height(content: CGFloat, room: CGFloat) -> CGFloat {
+        min(max(content, 60), max(room, leastMaxHeight))
+    }
 
     /// `filesWidth` is what the changed files need. Scroll bars that always show take room too.
     static func width(
@@ -1050,12 +1056,13 @@ enum WorkDetailsLayout {
     }
 }
 
-/// The card the status opens: as wide as its file names and as tall as its content, up to a
-/// limit. Past that the names are cut and the content scrolls.
+/// The card the status opens: as wide as its file names, up to a limit, and as tall as its
+/// content, up to the window's edge. Past that the names are cut and the content scrolls.
 struct WorkDetails<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var contentHeight: CGFloat = 0
     @State private var filesWidth: CGFloat = 0
+    @Environment(\.floatingCardRoom) private var room
 
     var body: some View {
         ScrollView(.vertical) {
@@ -1067,6 +1074,6 @@ struct WorkDetails<Content: View>: View {
         .onPreferenceChange(ChangedFilesWidthKey.self) { filesWidth = $0 }
         .frame(
             width: WorkDetailsLayout.width(filesWidth: filesWidth),
-            height: min(max(contentHeight, 60), WorkDetailsLayout.maxHeight))
+            height: WorkDetailsLayout.height(content: contentHeight, room: room))
     }
 }

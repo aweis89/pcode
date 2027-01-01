@@ -41,14 +41,29 @@ final class SessionUITests: XCTestCase {
         }
         XCTAssertTrue(controls.waitForExistence(timeout: 10))
         controls.tap()
-        let show = app.buttons["Show Thinking"]
-        XCTAssertTrue(show.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Auto-collapse Thinking"].exists && app.buttons["Hide Thinking"].exists)
+        // A row's label is its title and then its subtitle.
+        func item(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+        let thinking = item("Thinking")
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        // A tap while the menu is still opening is lost.
+        Thread.sleep(forTimeInterval: 1)
         attach("chat controls")
-        show.tap()
-        XCTAssertTrue(show.waitForNonExistence(timeout: 5))
-        attach("show thinking")
+        thinking.tap()
+        let latest = item("Latest Only")
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(item("Show All").exists && item("Hide").exists)
+        Thread.sleep(forTimeInterval: 1)
+        attach("thinking choices")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
         controls.tap()
+        let chosen = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Thinking' AND label CONTAINS 'Latest Only'")).firstMatch
+        XCTAssertTrue(chosen.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        attach("thinking chosen")
         let usage = app.buttons["Usage"].firstMatch
         XCTAssertTrue(usage.waitForExistence(timeout: 5))
         usage.tap()

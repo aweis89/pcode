@@ -260,8 +260,9 @@ def main() -> int:
     add("move", "move the pointer to a point", point="at")
     p = add("scroll", "scroll lines at a point (positive: back)", point="at")
     p.add_argument("--dy", type=int, default=3)
-    p = add("swipe", "phased two-finger horizontal swipe at a point", point="at")
-    p.add_argument("--dx", type=float, default=-200, help="points; negative: fingers move left")
+    p = add("swipe", "phased two-finger swipe at a point (default: --dx -200)", point="at")
+    p.add_argument("--dx", type=float, help="points; negative: fingers move left")
+    p.add_argument("--dy", type=float, help="points; negative: fingers move up")
     p.add_argument("--steps", type=int, default=10)
     for name in ("snap", "record"):
         p = add(name, "PNG of a window" if name == "snap" else "frames and flagged flashes")

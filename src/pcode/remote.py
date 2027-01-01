@@ -60,6 +60,10 @@ class HostError(RuntimeError):
     sanitized = True
 
 
+class SessionUnreachable(HostError):
+    """Trying again will not bring this session back: its machine is stopped, say."""
+
+
 class JobsView(JobRegistry):
     """The host's shell jobs, read from its registry directory for the jobs browser.
 
@@ -386,6 +390,13 @@ class RemoteController:
         self._command_waits: list = []
         # The copy of the host's files, when this terminal cannot read its disk.
         self.mirror: MirrorSink | None = None
+        # How this host was reached, when it is on another machine (`pcode.envs`).
+        self.remote_launch: HostLaunch | None = None
+        # Sent there and not confirmed yet: a link can take half a minute to read as
+        # dropped, and what was written to it meanwhile is gone.
+        self.unconfirmed: dict[int, str] = {}
+        self._sent_count = 0
+        self._confirming: set[asyncio.Task] = set()
 
     # Connecting
 
@@ -645,6 +656,7 @@ class RemoteController:
         # request rather than clearing the draft; the host's state follows.
         self.activity.set_busy(BusySource.SENT, True)
         self.peer.notify("submit", text, mode)
+        self._confirm(text)
 
     def continue_interrupted(self) -> None:
         """Continue the turn this terminal stopped to move its session here (`/detach`)."""
@@ -656,6 +668,29 @@ class RemoteController:
             self.activity.set_busy(BusySource.SENT, True)
         self._command_waits.append(self.activity.begin_wait(f"Running {text.split()[0]}"))
         self.peer.notify("command", text, tag)
+        self._confirm(text)
+
+    def _confirm(self, text: str) -> None:
+        """Keep `text` in `unconfirmed` until a host on another machine has it."""
+        if self.remote_launch is None or self.peer is None:
+            return
+        self._sent_count += 1
+        number = self._sent_count
+        self.unconfirmed[number] = text
+
+        async def confirm() -> None:
+            try:
+                # Any request does: the host takes in what was sent before it first.
+                await self.peer.request("peek")
+            except ConnectionError:
+                return
+            except RemoteError:
+                pass  # It answered, so it has what came before too.
+            self.unconfirmed.pop(number, None)
+
+        task = asyncio.create_task(confirm())
+        self._confirming.add(task)
+        task.add_done_callback(self._confirming.discard)
 
     def cancel(self) -> None:
         # The host drops queued commands, some without an `after_command`.
@@ -755,17 +790,29 @@ class HostLaunch:
     opener: Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]] | None = None
     # Where the host runs, for messages ("in gce-dev").
     where: str = ""
+    # Given the session's id ("" before its first prompt): how to reach it again once the
+    # channel dropped, in the same host or a new one. Raises `HostError` to be asked again
+    # later, `SessionUnreachable` to give up.
+    reopen: Callable[[str], Awaitable["HostLaunch"]] | None = None
+    # The command that comes back to it from a shell, given the session's id.
+    come_back: Callable[[str], str] | None = None
 
-    async def connect(self, view, activity) -> tuple[RemoteController, dict]:
+    async def open_channel(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The channel to a host on another machine, for `connect`."""
+        try:
+            return await self.opener()
+        except OSError as error:
+            raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+
+    async def connect(self, view, activity, *, channel=None) -> tuple[RemoteController, dict]:
         if self.opener is not None:
-            try:
-                reader, writer = await self.opener()
-            except OSError as error:
-                raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+            reader, writer = channel or await self.open_channel()
             mirror = MirrorSink(mirror_root(self.id))
-            return await RemoteController.attach_stream(
+            controller, welcome = await RemoteController.attach_stream(
                 reader, writer, view, activity, mirror=mirror, label=self.where or self.id
             )
+            controller.remote_launch = self
+            return controller, welcome
         return await wait_for_host(
             self.id, view, activity, self.process, self.log, directory=self.directory
         )

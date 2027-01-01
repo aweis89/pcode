@@ -113,7 +113,7 @@ OFFER_DESCRIPTION = (
 
 OFFER_INSTRUCTIONS = (
     "No browser is open yet. `browser_request` asks the user for one, and the other browser "
-    "tools work as soon as they pick. They choose between the Live Browser, which opens beside "
+    "tools work as soon as they pick. They choose between Pcode's Browser, which opens beside "
     "the conversation and is signed in only to sites whose logins they saved for this project, "
     "and their own Chrome or Edge, signed in to everything they are. The reply says which one "
     "you have and how it works."
@@ -469,7 +469,7 @@ def _capability(pcode, toolset, request=None):
         )
 
     async def browser_request_human(ctx: RunContext, reason: str) -> str:
-        """Hand the live browser to the user and wait until they hand it back.
+        """Hand the browser to the user and wait until they hand it back.
 
         Sending you a message also ends the wait.
 

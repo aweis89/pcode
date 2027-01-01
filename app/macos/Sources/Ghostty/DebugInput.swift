@@ -425,26 +425,29 @@ enum DebugInput {
             unsafeBitCast($0, to: (@convention(c) (CGEvent, CGPoint) -> Void).self)
         }
 
-    /// A two-finger trackpad swipe of `dx` points (negative: fingers move left), sent
+    /// A two-finger trackpad swipe of `dx` and `dy` points (negative: fingers move left and up), sent
     /// as began/changed/ended precise scroll events through `NSApp.sendEvent`, so local
     /// event monitors (sidebar and navigation swipes) see it as they would a real one.
     /// Replies with the swipe region that claimed it and the focused workspace surface.
     static func swipe(_ args: [String: Any], _ reply: @escaping Reply) throws {
         let (window, x, y) = try DebugCommands.target(args)
         let point = try DebugCommands.windowPoint(x, y, in: window)
-        let total = CGFloat((args["dx"] as? NSNumber)?.doubleValue ?? -200)
+        let dy = CGFloat((args["dy"] as? NSNumber)?.doubleValue ?? 0)
+        let dx = CGFloat((args["dx"] as? NSNumber)?.doubleValue ?? (dy == 0 ? -200 : 0))
         let count = max(1, args["steps"] as? Int ?? 10)
         let screen = window.convertPoint(toScreen: point)
         let location = CGPoint(x: screen.x, y: (NSScreen.screens.first?.frame.height ?? 0) - screen.y)
         var region: Any = NSNull()
-        func send(phase: Int64, dx: CGFloat) {
+        func send(phase: Int64, dx: CGFloat = 0, dy: CGFloat = 0) {
             guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                   wheel1: 0, wheel2: Int32(dx), wheel3: 0) else { return }
+                                   wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else { return }
             cg.location = location
             cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
             cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(dx))
             cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(dy))
+            cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy))
             // The window ID field; without it the NSEvent has no window and monitors skip it.
             // With it, AppKit reads the window-local location (top-left origin) instead.
             if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
@@ -457,9 +460,9 @@ enum DebugInput {
             }
             NSApp.sendEvent(event)
         }
-        var steps: [() -> Void] = [{ hover(point, in: window, mods: []) }, { send(phase: 1, dx: 0) }]
-        for _ in 0..<count { steps.append { send(phase: 2, dx: total / CGFloat(count)) } }
-        steps.append { send(phase: 4, dx: 0) }
+        var steps: [() -> Void] = [{ hover(point, in: window, mods: []) }, { send(phase: 1) }]
+        for _ in 0..<count { steps.append { send(phase: 2, dx: dx / CGFloat(count), dy: dy / CGFloat(count)) } }
+        steps.append { send(phase: 4) }
         play(steps, gap: 0.016) {
             var body = mouseReply(point, in: window)
             body["region"] = region
