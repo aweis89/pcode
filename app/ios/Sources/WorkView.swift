@@ -30,6 +30,7 @@ struct WorkLine: View {
             .buttonStyle(.plain)
             .disabled(work.steps.isEmpty)
             .accessibilityIdentifier("work")
+            .accessibilityLabel(work.summary.isEmpty ? work.title : "\(work.title), \(work.summary)")
             .accessibilityHint(work.steps.isEmpty ? "" : "Shows the steps")
             ForEach(work.inlineThoughts) { thought in
                 if thought.captions.isEmpty {
@@ -56,7 +57,7 @@ struct WorkingLine: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            RunningDot()
+            RunningDot().accessibilityHidden(true)
             Text(title).fontWeight(.medium)
         }
         .font(.footnote)

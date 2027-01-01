@@ -275,7 +275,7 @@ enum TranscriptItem: Identifiable, Equatable {
                 items.append(.answer(row))
             case "answer" where index == last:
                 // It may yet turn out to be progress, but it reads as the answer until then.
-                fold(isRunning: isWorking && !steps.isEmpty, isAnswering: true)
+                fold(isRunning: isWorking && (!steps.isEmpty || omitted > 0), isAnswering: true)
                 items.append(.answer(row))
                 return items + rows[(index + 1)...].map { .note($0) }
             case "note" where ["failed", "stopped", "warning"].contains(row.state):

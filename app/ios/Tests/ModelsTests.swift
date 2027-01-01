@@ -331,9 +331,11 @@ struct ModelsTests {
         #expect(work(rows + [row("t", "thinking", state: "running")])?.title == "Thinking")
         #expect(work(rows + [row("a", "tool", state: "running")])?.title == "Working")
         #expect(work(rows + [row("a", "tool", state: "done")])?.title == "Working")
+        #expect(work(rows + [row("a", "tool", state: "done"), row("t", "thinking", state: "running")])?.title == "Working")
         var trimmedPrompt = row("ask", "prompt")
         trimmedPrompt.omitted = 2
         #expect(work([trimmedPrompt])?.title == "Working")
+        #expect(work([trimmedPrompt, row("reply", "answer", state: "running", final: false)])?.title == "Answering")
         rows += [row("a", "tool", state: "done"), row("so far", "answer", final: false)]
         // Until a step follows it, it may be the answer.
         #expect(TranscriptItem.items(rows, isWorking: true).map(\.id) == ["ask", "work after ask", "so far"])
