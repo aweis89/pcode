@@ -157,6 +157,8 @@ struct Row: Decodable, Identifiable, Equatable {
     /// The files a finished answer shows. Nil when it shows none, and from a pcode that
     /// can't send them: only ask for what is listed here.
     var media: [MediaFile]?
+    /// The project's files that its words name, or that a step is about.
+    var sources: [SourceReference]? = nil
     /// The turn ID (`run_id`) this prompt or finished answer belongs to, for editing or forking.
     var turn: String? = nil
 }
@@ -340,7 +342,7 @@ enum ServerMessage: Decodable, Equatable {
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
         piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
         draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil,
-        options: StartOptions? = nil)
+        options: StartOptions? = nil, source: SourceInfo? = nil)
     case changes(session: String, Changes)
     case question(session: String, PendingQuestion?)
     case unknown
@@ -360,7 +362,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, spaces, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options
+        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options, source
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -435,7 +437,8 @@ enum ServerMessage: Decodable, Equatable {
                 draft: try values.decodeIfPresent(String.self, forKey: .draft),
                 profile: try values.decodeIfPresent(String.self, forKey: .profile),
                 profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles),
-                options: try values.decodeIfPresent(StartOptions.self, forKey: .options))
+                options: try values.decodeIfPresent(StartOptions.self, forKey: .options),
+                source: try values.decodeIfPresent(SourceInfo.self, forKey: .source))
         case "changes":
             var changes = try Changes(from: decoder)
             // From a pcode that says more than this app knows, the rest still counts.

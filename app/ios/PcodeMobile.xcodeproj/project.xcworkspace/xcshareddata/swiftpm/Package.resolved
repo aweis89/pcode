@@ -1,5 +1,5 @@
 {
-  "originHash" : "62af5afcc7917285c976abdb058f10498a94308492cf1fb2b3d293cf597d0abd",
+  "originHash" : "65adcac6dbd54aab8b412acc9750a4d42fa84b981bf76af8e13f037a7eeca4ce",
   "pins" : [
     {
       "identity" : "mermaidkit",
@@ -7,6 +7,33 @@
       "location" : "https://github.com/aweis89/MermaidKit",
       "state" : {
         "revision" : "2852472e4d8364473ec49c7951f49d6bb62aabe1"
+      }
+    },
+    {
+      "identity" : "runestone",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/simonbs/Runestone",
+      "state" : {
+        "revision" : "592434a103a4d1ab83e14f87ac6eef569dd7a99d",
+        "version" : "0.5.2"
+      }
+    },
+    {
+      "identity" : "tree-sitter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tree-sitter/tree-sitter",
+      "state" : {
+        "revision" : "98be227227af10cc7a269cb3ffb23686c0610b17",
+        "version" : "0.20.9"
+      }
+    },
+    {
+      "identity" : "treesitterlanguages",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/simonbs/TreeSitterLanguages",
+      "state" : {
+        "revision" : "15cf3a9ec3ab95e0d058b7df9f35619123c9e02d",
+        "version" : "0.1.10"
       }
     }
   ],

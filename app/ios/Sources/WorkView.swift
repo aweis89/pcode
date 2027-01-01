@@ -70,6 +70,7 @@ struct WorkingLine: View {
 /// Everything a turn did, in order.
 struct WorkSteps: View {
     let work: Work
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         List {
@@ -80,15 +81,13 @@ struct WorkSteps: View {
             ForEach(work.listed) { listed in
                 let step = listed.step
                 if step.kind == "tool" {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        StepMark(state: step.state)
-                        Text(step.name).lineLimit(4)
-                        if listed.times > 1 {
-                            Text("×\(listed.times)").foregroundStyle(.secondary).monospacedDigit()
-                                .accessibilityLabel("\(listed.times) times")
-                        }
+                    if let source = step.sources?.first {
+                        Button { openURL(source.url) } label: { toolRow(listed, opens: true) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the file")
+                    } else {
+                        toolRow(listed)
                     }
-                    .accessibilityElement(children: .combine)
                 } else if step.kind == "thinking" {
                     if let caption = step.thoughtCaption {
                         Text(caption).fontWeight(.medium).foregroundStyle(.secondary)
@@ -96,13 +95,31 @@ struct WorkSteps: View {
                         ThoughtCard(row: step)
                     }
                 } else {
-                    MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media)
+                    MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media, sources: step.sources)
                         .foregroundStyle(.secondary)
                 }
             }
             .font(.subheadline)
         }
         .listStyle(.plain)
+    }
+
+    private func toolRow(_ listed: Work.Listed, opens: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            StepMark(state: listed.step.state)
+            Text(listed.step.name).lineLimit(4)
+            if listed.times > 1 {
+                Text("×\(listed.times)").foregroundStyle(.secondary).monospacedDigit()
+                    .accessibilityLabel("\(listed.times) times")
+            }
+            if opens {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+        }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 }
 

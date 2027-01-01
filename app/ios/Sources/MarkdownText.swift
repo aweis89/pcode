@@ -9,10 +9,13 @@ struct MarkdownText: View, Equatable {
     var isStreaming = false
     /// What the Mac says of the files it shows (`Row.media`).
     var media: [MediaFile]?
+    /// The project's files its words name (`Row.sources`).
+    var sources: [SourceReference]?
     @State private var stream: AnswerStream?
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.isStreaming == b.isStreaming && a.markdown == b.markdown && a.media == b.media
+            && a.sources == b.sources
     }
 
     var body: some View {
@@ -23,6 +26,7 @@ struct MarkdownText: View, Equatable {
             }
             .textSelection(.enabled)
             .environment(\.answerFiles, AnswerFiles(media, isStreaming: isStreaming))
+            .environment(\.sourceLinks, SourceLinks(sources))
     }
 
     /// `codeFont` is a step below the text it is in: monospace looks larger at the same size.

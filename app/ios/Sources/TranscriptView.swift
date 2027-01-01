@@ -103,7 +103,7 @@ struct TranscriptView: View {
         // Keep the column in our own layout: a system inspector can dismiss itself
         // during rotation before the window has reported its new width.
         HStack(spacing: 0) {
-            conversation(items)
+            conversation(items).opensSources(of: session)
             if inspector.showsColumn {
                 Divider()
                 InspectorColumn(title: panelTitle(items), close: { inspector.close() }) { panelContent(items) }
@@ -492,6 +492,7 @@ struct TranscriptView: View {
             }
         case .work(let work):
             WorkSteps(work: current(work, in: items)).environment(\.quoteSource, .activity)
+                .opensSources(of: session)
         case nil: EmptyView()
         }
     }
@@ -745,7 +746,7 @@ private struct ItemView: View {
         case .work(let work): WorkLine(work: work) { open(work) }
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
-                MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media).equatable()
+                MarkdownText(markdown: row.text, isStreaming: row.state == "running", media: row.media, sources: row.sources).equatable()
                 if row.state != "running", row.final != false {
                     AnswerActions(
                         markdown: row.text,

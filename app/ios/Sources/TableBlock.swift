@@ -7,6 +7,7 @@ struct TableBlock: View, Equatable {
     /// More rows may still come.
     var isGrowing = false
     var offersChart = true
+    @Environment(\.sourceLinks) private var links
     @State private var chart: ChartSpec?
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .subheadline) private var wrappedWidth: CGFloat = 150
@@ -71,7 +72,7 @@ struct TableBlock: View, Equatable {
     private func cell(
         _ text: String, _ column: Int, _ layout: TableLayout, wrapping: Int?, isPinned: Bool
     ) -> some View {
-        let words = Text(Self.inline(text)).monospacedDigit()
+        let words = Text(linked(text)).monospacedDigit()
         if column == wrapping {
             words.fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: wrappedWidth, idealWidth: wrappedWidth, maxWidth: .infinity, alignment: .leading)
@@ -100,9 +101,9 @@ struct TableBlock: View, Equatable {
             ForEach(table.rows.indices, id: \.self) { row in
                 if row > 0 { Divider() }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(Self.inline(text(row, 0))).fontWeight(.semibold)
+                    Text(linked(text(row, 0))).fontWeight(.semibold)
                     ForEach(table.headers.indices.dropFirst().filter { !text(row, $0).isEmpty }, id: \.self) { column in
-                        Text("\(Text(Self.inline(table.headers[column] + ": ")).foregroundStyle(.secondary))\(Text(Self.inline(text(row, column))))")
+                        Text("\(Text(linked(table.headers[column] + ": ")).foregroundStyle(.secondary))\(Text(linked(text(row, column))))")
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -110,8 +111,8 @@ struct TableBlock: View, Equatable {
         }
     }
 
-    private static func inline(_ text: String) -> AttributedString {
-        MarkdownText.inline(text, codeFont: .footnote.monospaced())
+    private func linked(_ text: String) -> AttributedString {
+        links.applied(to: MarkdownText.inline(text, codeFont: .footnote.monospaced()))
     }
 
     private func text(_ row: Int, _ column: Int) -> String {

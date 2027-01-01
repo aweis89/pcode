@@ -57,6 +57,7 @@ final class Gateway {
         var profile: String?
         var profiles: [UsageProfile]?
         var options: StartOptions?
+        var source: SourceInfo?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -101,6 +102,9 @@ final class Gateway {
         var mark: String?
     }
     private static let copiesKept = 20
+    /// Files of the project opened lately, the last one at the end.
+    @ObservationIgnored private var sourceCopies: [(key: String, file: SourceFile)] = []
+    private static let sourceCopiesKept = 8
     /// Whether `transcript` is one of them, until the Mac has sent it.
     @ObservationIgnored private var isCopy = false
     /// Profiles on this Mac that usage can be read for, Default first. Empty for an older Mac.
@@ -1108,6 +1112,53 @@ final class Gateway {
         return .refused(MediaStore.stopped)
     }
 
+    /// The file of the project that the open session calls `path`, as it is now.
+    func source(_ path: String, in session: String) async -> Result<SourceFile, SourceProblem> {
+        let key = "\(key(session))|\(path)"
+        var kept = sourceCopies.first { $0.key == key }?.file
+        var data = Data(), stamp = kept?.info.stamp ?? "", restarts = 0
+        while !Task.isCancelled, transcript?.session == session {
+            if status == .failed(.refused) || status == .failed(.incompatible) { break }
+            guard status == .connected, isTranscriptCurrent else {
+                try? await Task.sleep(for: .milliseconds(300))
+                continue
+            }
+            let reply = await request([
+                "type": "source", "session": session, "path": path, "offset": data.count, "stamp": stamp,
+            ])
+            if reply.wasDropped {
+                try? await Task.sleep(for: .milliseconds(300))
+                continue
+            }
+            guard let info = reply.source else {
+                return .failure(SourceProblem(reply.error ?? "Your Mac did not send this file."))
+            }
+            if info.same == true, let file = kept {
+                return .success(keep(SourceFile(info: info, text: file.text), as: key))
+            }
+            guard info.changed != true, let piece = reply.piece, !piece.data.isEmpty || piece.total == 0 else {
+                // Being written to. Begin again, but not forever.
+                restarts += 1
+                guard restarts < 5 else { break }
+                (data, stamp, kept) = (Data(), "", nil)
+                continue
+            }
+            data += piece.data
+            stamp = info.stamp
+            if data.count >= piece.total {
+                return .success(keep(SourceFile(info: info, text: String(decoding: data, as: UTF8.self)), as: key))
+            }
+        }
+        return .failure(SourceProblem("Your Mac did not send this file."))
+    }
+
+    private func keep(_ file: SourceFile, as key: String) -> SourceFile {
+        sourceCopies.removeAll { $0.key == key }
+        sourceCopies.append((key, file))
+        if sourceCopies.count > Self.sourceCopiesKept { sourceCopies.removeFirst() }
+        return file
+    }
+
     /// A picture of a video, before it is here. Nil when there is none to have, or none now.
     private func poster(of file: MediaFile) async -> Data? {
         while !Task.isCancelled, let session = transcript?.session {
@@ -1720,13 +1771,13 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles, let options):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles, let options, let source):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
                 plans: plans, draft: draft?.isEmpty == false ? draft : nil,
-                profile: profile, profiles: profiles, options: options))
+                profile: profile, profiles: profiles, options: options, source: source))
         default:
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }

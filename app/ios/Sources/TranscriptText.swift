@@ -32,6 +32,7 @@ struct TranscriptText: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.picked = context.environment.quoteSelection
         context.coordinator.source = context.environment.quoteSource
+        context.coordinator.openURL = context.environment.openURL
         let limit = context.environment.lineLimit ?? 0
         if view.textContainer.maximumNumberOfLines != limit {
             view.textContainer.maximumNumberOfLines = limit
@@ -40,7 +41,8 @@ struct TranscriptText: UIViewRepresentable {
         view.textContainer.lineBreakMode = limit == 0 ? .byWordWrapping : .byTruncatingTail
         let isStep = context.environment.quoteSource == .activity
         let content = styled(
-            for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote)
+            for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote,
+            links: context.environment.sourceLinks)
         context.coordinator.apply(content, to: view, reveal: isGrowing && !context.environment.accessibilityReduceMotion)
     }
 
@@ -53,8 +55,9 @@ struct TranscriptText: UIViewRepresentable {
     }
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.
-    private func styled(for traits: UITraitCollection, isStep: Bool, subdued: Bool) -> NSAttributedString {
+    private func styled(for traits: UITraitCollection, isStep: Bool, subdued: Bool, links: SourceLinks) -> NSAttributedString {
         let base = UIFont.preferredFont(forTextStyle: isStep && style == .body ? .subheadline : style, compatibleWith: traits)
+        let text = links.applied(to: text)
         var result = text
         for run in text.runs {
             let intent = run.inlinePresentationIntent ?? []
@@ -86,6 +89,7 @@ struct TranscriptText: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
         var source = PromptQuote.Origin.reply
+        var openURL: OpenURLAction?
         private var naturalSize: CGSize?
         /// Heights by width, for the text there is now.
         private var heights: [CGFloat: CGFloat] = [:]
@@ -134,6 +138,21 @@ struct TranscriptText: UIViewRepresentable {
             let rounded = CGSize(width: ceil(size.width), height: ceil(size.height))
             naturalSize = rounded
             return rounded
+        }
+
+        func textView(
+            _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
+        ) -> UIAction? {
+            guard case .link(let url) = textItem.content, SourceReference(url: url) != nil else { return defaultAction }
+            return UIAction { [weak self] _ in self?.openURL?(url) }
+        }
+
+        func textView(
+            _ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            // Its address means nothing outside the app.
+            if case .link(let url) = textItem.content, SourceReference(url: url) != nil { return nil }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
 
         func textView(

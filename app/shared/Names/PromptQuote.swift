@@ -5,7 +5,7 @@ import Foundation
 struct PromptQuote: Equatable {
     /// What the text was selected from.
     enum Origin: Equatable, CaseIterable {
-        case reply, prompt, activity, mixed, memory
+        case reply, prompt, activity, mixed, memory, file
 
         /// How the model is told of it, without and with the prompt whose turn it is in.
         fileprivate var words: (alone: String, beforeTurn: String) {
@@ -15,6 +15,7 @@ struct PromptQuote: Equatable {
             case .activity: return ("your earlier work", "your work on")
             case .mixed: return ("earlier in this conversation", "the conversation from")
             case .memory: return ("the memories agents keep", "the memories agents keep, saved during")
+            case .file: return ("a file in the project", "a file in the project, opened during")
             }
         }
 
@@ -34,6 +35,7 @@ struct PromptQuote: Equatable {
             case .activity: return "From the work on" + (turnPrompt.isEmpty ? " an earlier message" : of)
             case .mixed: return "From the conversation" + of
             case .memory: return "From memory" + of
+            case .file: return "From a file" + of
             }
         }
     }

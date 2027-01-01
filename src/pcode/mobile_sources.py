@@ -7,10 +7,22 @@ A phone only gets files the open session names, in the session's own folders onc
 followed, and none that look like they hold a secret. As with the files an answer shows
 (`pcode.mobile_files`), it could do more by sending a message; this keeps a mistake here
 from turning into a way to read any file.
+
+A row's `sources` are each `text` in it that names one:
+
+    {"text": str, "path": str, "line": int, "end": int, "at": seconds}   # "line" and "end" when
+                                                        # it says; "at" is when it was said
+
+The phone asks for a `source` by that `path`, without a `stamp` or with the one of a copy it
+kept, then for the next piece once it has the one before. An answer's own `source` has "stamp",
+"name" (the path to show), "modified" (seconds), "moved" when its worktree is gone and this is
+the main checkout's, "same" when the copy still does, and "changed" when the file did since the
+piece before.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -34,6 +46,7 @@ from pcode.mobile_files import (
     stamp_of,
 )
 from pcode.mobile_sessions import Found
+from pcode.mobile_transcript import Transcript
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +56,8 @@ MAX_SOURCE_BYTES = 2_000_000
 MAX_REFERENCES = 100
 # A project with more is searched by whole path only.
 _MAX_INDEXED = 200_000
+# How long a conversation waits for its links.
+_FIND_SECONDS = 5.0
 
 # Nobody writes longer ones, and the time to search one grows with its square.
 _MAX_LINE = 2_000
@@ -183,8 +198,8 @@ def named_in(row: dict, target: tuple[str, int | None, int | None] | None) -> li
 
 
 class SourceFiles:
-    """The files the open session's conversation names. Its methods block, and can be called
-    from any thread."""
+    """The files the open session's conversation names. `find` and `answer` block, and can be
+    called from any thread."""
 
     def __init__(self, session: str, find: Callable[[str], Found]) -> None:
         self.session = session
@@ -192,6 +207,26 @@ class SourceFiles:
         self._names: set[str] = set()
         # Paths by their last part, of the folder they were listed in.
         self._index: tuple[Path, dict[str, list[str]]] | None = None
+
+    async def name(self, transcript: Transcript, rows: list[dict] | None = None) -> None:
+        """Say in each of `rows`, or all of them, which files its words name."""
+        rows = transcript.rows if rows is None else rows
+        named = [
+            (row["id"], found, transcript.times.get(row["id"]))
+            for row in rows
+            if "sources" not in row and (found := named_in(row, transcript.targets.get(row["id"])))
+        ]
+        if not named:
+            return
+        try:
+            sources = await asyncio.wait_for(asyncio.to_thread(self.find, named), _FIND_SECONDS)
+        except Exception:
+            # An odd name or a slow disk must not cost the phone the conversation.
+            logger.exception("Could not look for the files a conversation names")
+            return
+        for row in rows:
+            if row["id"] in sources:
+                row["sources"] = sources[row["id"]]
 
     def find(self, rows: Iterable[tuple[str, list[Reference], float | None]]) -> dict[str, list]:
         """The `sources` of each row that names any: those of its references that are files.
