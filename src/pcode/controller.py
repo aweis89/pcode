@@ -268,7 +268,10 @@ INTENTS = frozenset(
 # Terminals and Pcode.app send these names, so they stay when the code moves.
 QUERIES = {
     "session_overview": attrgetter("overview.rows"),
+    "start_aside": attrgetter("side_questions.start_thread"),
     "follow_up_aside": attrgetter("side_questions.follow_up"),
+    "cancel_aside": attrgetter("side_questions.cancel_thread"),
+    "cancel_turn": attrgetter("cancel_turn"),
     "check_bridge": attrgetter("side_questions.check_bridge"),
     "keep_thread": attrgetter("side_questions.keep_thread"),
     "navigate_tree": attrgetter("navigate_tree"),
@@ -1769,7 +1772,7 @@ class SessionController:
         if self._browser_hold is not None:
             self._browser_hold.release()  # As for a running command: it may be stuck.
 
-    def cancel(self) -> None:
+    def cancel(self, *, include_asides: bool = True) -> None:
         """Ctrl+C: clear the queue and stop what is running."""
         # Cleared here, once: the turn, failing as it stops, keeps what is sent since.
         self.turns.ask_to_stop(Stop.CTRL_C)
@@ -1811,10 +1814,15 @@ class SessionController:
             # way to the model, which would start a turn right after this stop.
             self.side_questions.cancel_summaries()
         # Nothing in the foreground: stop what runs beside it, each one saying so.
-        elif not (self.side_questions.cancel() + self.names.cancel_background_rename()):
-            # A command that ended the session cancels nothing the user ran.
-            if self.running:
-                self.view.cancelled()
+        elif include_asides:
+            if not (self.side_questions.cancel() + self.names.cancel_background_rename()):
+                # A command that ended the session cancels nothing the user ran.
+                if self.running:
+                    self.view.cancelled()
+
+    def cancel_turn(self) -> None:
+        """Stop the running turn without cancelling parallel side questions."""
+        self.cancel(include_asides=False)
 
     def stop_turn(self) -> None:
         """Stop the running turn, and the commands it waits on, as it ran out of time.

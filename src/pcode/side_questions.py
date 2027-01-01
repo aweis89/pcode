@@ -101,6 +101,25 @@ class SideQuestions:
         if isinstance(started, list) and started:
             await self._apply_request(await self.view.read_asides(thread=started[-1].thread))
 
+    async def start_thread(self, argument: str) -> str:
+        """Start a side thread from `argument` without opening a terminal's viewer.
+
+        Returns the new thread ID (the last one started if several models were named).
+        """
+        if self.controller.conductor_mode:
+            raise ValueError("/btw is not supported in Conductor.")
+        models, question = parse_models(argument)
+        if not question:
+            raise ValueError("Ask a side question first.")
+        if not self.controller.model:
+            raise ValueError("/btw needs a model; this is a local UI preview.")
+        if self.controller.startup_pending or self.controller.startup_error is not None:
+            raise ValueError("/btw is unavailable until the agent has started.")
+        for target in models:
+            self.controller.effort.check(target)
+        started = await self.start(question, models)
+        return started[-1].thread if started else ""
+
     async def start(self, question: str, models: list[SideTarget] | None = None) -> list[Aside]:
         """Run a side question in the background, on the context available now.
 
@@ -295,6 +314,14 @@ class SideQuestions:
         if stopped := self.asides.cancel():
             self.view.flash(f"Stopped {stopped} side question(s).")
         return stopped + self.cancel_summaries()
+
+    def cancel_thread(self, thread: str = "") -> int:
+        """Stop running side question(s) in `thread`, or all side questions if empty."""
+        if not thread:
+            return self.cancel()
+        if stopped := self.asides.cancel(thread):
+            self.view.flash("Stopped side question.")
+        return stopped
 
     def _send_waiting(self, thread: str, waiting: list[tuple[str, str]]) -> None:
         """Ask what was sent too late to join an answer, or was queued behind it.

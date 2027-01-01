@@ -856,7 +856,7 @@ struct ModelsTests {
                "manage_url": "https://chatgpt.com/#settings/Usage",
                "manage_hint": "Or run codex login for live meters"}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles, _) = message else {
+        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles, _, _) = message else {
             Issue.record("no plans"); return
         }
         #expect(plans.map(\.name) == ["Claude", "Grok", "ChatGPT"])
@@ -874,7 +874,7 @@ struct ModelsTests {
               {"provider": "openai-codex", "name": "ChatGPT", "at": 0, "error": "", "windows": [], "groups": [],
                "manage_url": "http://chatgpt.com/#settings/Usage", "manage_hint": "   "}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let badPlans?, _, _, _, _) = badLink else {
+        guard case .done(_, _, _, _, _, _, _, let badPlans?, _, _, _, _, _) = badLink else {
             Issue.record("no badLink plans"); return
         }
         #expect(badPlans.first?.manageURL == nil && badPlans.first?.manageHint == nil)
@@ -885,7 +885,7 @@ struct ModelsTests {
              "profiles": [{"id": "DEF", "name": "Default"}, {"id": "WORK", "name": "Work"}],
              "plans": []}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles, _) = withProfiles else {
+        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles, _, _) = withProfiles else {
             Issue.record("no profile payload"); return
         }
         #expect(emptyPlans.isEmpty && returnedProfile == "DEF")

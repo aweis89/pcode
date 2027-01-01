@@ -278,6 +278,26 @@ class AnswerFiles:
                 found.append((row, names))
         return found
 
+    def reset_rows(self) -> None:
+        """Allow main transcript rows to be scanned again without dropping side-thread files."""
+        self._seen = {key for key in self._seen if key.startswith("aside:")}
+
+    def aside_media_paths(self, aside: dict) -> list[str]:
+        """Register files shown in `aside` (pasted question images, settled answer media)
+        and return their ordered unique paths."""
+        names: list[str] = []
+        question = str(aside.get("question", ""))
+        if "/pcode/pastes/" in question:
+            from pcode.prompt_images import pasted_images
+
+            names.extend(pasted_images(question))
+        if aside.get("status") != "running":
+            names.extend(shown_files(str(aside.get("answer", ""))))
+        unique = list(dict.fromkeys(names))
+        if unique:
+            self._names.update(unique)
+        return unique
+
     def answer(self, message: dict) -> dict:
         """The piece of a file the phone's `message` asks for, or why it can't have it."""
         name, stamp = str(message.get("path", "")), str(message.get("stamp", ""))
