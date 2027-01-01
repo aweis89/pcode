@@ -343,10 +343,12 @@ struct RunningDot: View {
             if reduceMotion {
                 dot
             } else {
+                // Dip low enough that the fade reads clearly as live activity at a glance;
+                // Reduce Motion keeps the dot steady at full opacity above.
                 dot.phaseAnimator([false, true]) { content, dimmed in
-                    content.opacity(dimmed ? 0.75 : 1)
+                    content.opacity(dimmed ? 0.18 : 1)
                 } animation: { _ in
-                    .easeInOut(duration: 1.2)
+                    .easeInOut(duration: 0.85)
                 }
             }
         }
