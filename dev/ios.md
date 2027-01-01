@@ -254,10 +254,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   only. One with a later answer since (`Session.mark`) is waited for instead, as it would open at
   the old answer and then jump. "Updating" shows only once the Mac takes over a second.
 - **New Session shows what the Mac would start with** (`options` message, advertised as
-  `"options": true`): the context limit on that model and whether it is sandboxed
-  (`pcode.mobile_options`), which the sheet can change for that session only. The sandbox goes
-  to the host as a flag, so nothing runs before it is on. A model whose window isn't known has
-  no limit to set, as on the Mac.
+  `"options": true`): the context limit on that model (`pcode.mobile_options`), which the sheet
+  can change for that session only. A model whose window isn't known has no limit to set, as on
+  the Mac.
 - **Forking copies lock-free and works even while a turn is running** (`fork` message,
   advertised as `"fork": true` in `hello`). Finished answers carry their `turn` ID
   (`run_id`) so each response's `⋯` menu can fork right after that turn (`--fork-turn`);

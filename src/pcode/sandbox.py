@@ -104,9 +104,9 @@ def shell_sandboxed(config: dict) -> bool:
     return READ_ONLY or is_locked() or config.get("shell_sandbox", True) is not False
 
 
-def default_enabled(workspace: Path | None = None) -> bool:
+def default_enabled() -> bool:
     """Whether new sessions start sandboxed, from preferences (or legacy extensions_on)."""
-    prefs = load_preferences(workspace=workspace)
+    prefs = load_preferences()
     configured = prefs.get("sandbox")
     if configured == "on":
         return True

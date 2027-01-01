@@ -1943,8 +1943,7 @@ final class TranscriptEventReducer {
             settleActiveThinking(in: doc, reveal: reveal)
             if streamedTextInCurrentMessage {
                 // Deltas already carried this assistant message; settle the tail without duplicating.
-                streamedTextInCurrentMessage = false
-                doc.finishStreamingMessage(reveal: reveal)
+                finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             } else {
                 messageCounter += 1
                 doc.appendCompleteMessage(
@@ -1954,7 +1953,7 @@ final class TranscriptEventReducer {
         case .thinkingDelta(let delta):
             guard !delta.isEmpty else { return }
             if activeThinkingID == nil {
-                activeThinkingID = beginThinking(delta, in: doc)
+                activeThinkingID = beginThinking(delta, in: doc, reveal: reveal)
                 activeThinkingText = ""
                 // Only a block streaming in front of the user: a connect's catch-up replay
                 // is live but instant, so timing it would always say "1s".
@@ -1971,18 +1970,16 @@ final class TranscriptEventReducer {
                 reveal: reveal)
 
         case .thinking(let text, let elapsedSeconds):
-            let id: String
-            if let existing = activeThinkingID {
-                id = existing
-            } else {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                id = beginThinking(text, in: doc)
+            // An empty end marker must still release the open reveal ahead of the answer.
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                settleActiveThinking(in: doc, reveal: reveal)
+                return
             }
+            let id = activeThinkingID ?? beginThinking(text, in: doc, reveal: reveal)
             let measured = elapsedSeconds ?? activeThinkingStartedAt.map { Date().timeIntervalSince($0) }
             activeThinkingID = nil
             activeThinkingText = ""
             activeThinkingStartedAt = nil
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             upsertThinking(
                 id: id,
                 ThinkingPayload(text: text, isStreaming: false, elapsedSeconds: measured),
@@ -2865,9 +2862,12 @@ final class TranscriptEventReducer {
     }
 
     /// The row for a block of thinking starting with `text`: a new one, or the thought it carries on.
-    private func beginThinking(_ text: String, in doc: any TranscriptTarget) -> String {
+    private func beginThinking(_ text: String, in doc: any TranscriptTarget, reveal: Bool) -> String {
+        // A retry can abandon prose without a Message, leaving its reveal ahead of this one.
         activeThinkingBase = nil
-        if !streamedTextInCurrentMessage, let last = doc.rawItems.last {
+        if streamedTextInCurrentMessage {
+            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+        } else if let last = doc.rawItems.last {
             activeThinkingBase = last.thoughtContinued(by: text)
             if activeThinkingBase != nil { return last.id }
         }

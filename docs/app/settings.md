@@ -139,15 +139,15 @@ Click **Show QR Code**, then tap **Scan the Code** in the app or point your devi
 
 The list is a [To Do list](sessions.md#sidebar-views), shared with the Mac: a session stays until you mark it done, also after you've read it. Swipe left to mark one done, or tap **Mark Done** under the last answer or the checkmark at the top of an open conversation, which takes you back to the list for the next one. **Undo** shows for a few seconds. Done sessions wait in **Done** at the bottom, where a swipe left moves one back, and a new turn brings it back by itself.
 
-Swipe right to pin a session. Hold a row, or tap the title of the open conversation, for everything else, such as marking it unread or forking it. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
+Swipe right to pin a session. Swipe partway left to choose **Mark Read** or **Mark Unread** without marking it done. Hold a row, or tap the title of the open conversation, for other actions such as forking it. A blue pin means a reply is unread. Pinned sessions keep their pin while they're in **Needs You** or **Running**. A pencil means there's a draft on this device.
 
-Tap **Unread** above the list to see all unread replies, including pins. The folder menu narrows the list to one project. Tap a group heading to fold it. **Done** starts folded. Search looks inside folded groups.
+Tap **Unread** above the list to see all unread replies, including pins. The folder menu narrows the list to one project. Tap a group heading to fold it. **Done** starts folded. Tap the magnifying glass or pull down at the top of the list on iPhone to search, including inside folded groups. With a keyboard, use the up and down arrows in search to highlight a result without marking it read, then press Return to open it.
 
 The **⋯** menu above the list switches to **Status**, which files sessions by whether you've read them, as on the Mac. There, a swipe left marks a session read or unread. When you switch back to **To Do**, you can mark sessions done to start fresh. The menu's **Mark All Done** does the same at any time. Both leave the ones that [might still need you](sessions.md#sidebar-views) unticked, such as those with unmerged changes or a question. Pinned sessions, drafts and whatever needs you stay. The choice of view belongs to the device, and an older Pcode on your Mac offers only Status.
 
 A reply counts as read after it's been open for a second, so you can glance at a session without clearing its dot. A failure stays in **Needs You** while you read it. You can also clear or restore it on this device from the session menu. In **Running**, a hollow dot means the session's been quiet for a while. An hourglass means the turn ended but a command is still running.
 
-**New Session** also lets you set that session's [context limit](composer.md#context-limit) and turn its [sandbox](composer.md#live-full-access-sandbox-toggle) on or off. Both begin at your Mac's defaults for the project and model, which stay as they are.
+**New Session** also lets you set that session's [context limit](composer.md#context-limit). It begins at your Mac's default for the project and model, which stays as it is.
 
 On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff.
 

@@ -18,7 +18,7 @@ TUNE_SECONDS = 60.0
 
 
 async def start_options(project: str, model: str = "") -> dict:
-    """What a new session in `project` starts with: `{"sandbox": bool, "context": {...}}`.
+    """What a new session in `project` starts with: `{"context": {...}}`.
 
     `context` is the range of its context limit in tokens and the one it gets, or None
     when the size of the model's window isn't known. An empty `model` is the project's.
@@ -26,7 +26,6 @@ async def start_options(project: str, model: str = "") -> dict:
     from pcode.context_limit import default_limit, new_session_limit
     from pcode.model_metadata import refresh_context
     from pcode.preferences import MIN_AUTO_COMPACT_TOKENS
-    from pcode.sandbox import default_enabled
 
     # Windows are looked up in memory, and this process runs no model that would load them.
     await refresh_context("any")
@@ -41,7 +40,7 @@ async def start_options(project: str, model: str = "") -> dict:
                 "minimum": MIN_AUTO_COMPACT_TOKENS,
                 "maximum": window,
             }
-        return {"sandbox": default_enabled(workspace), "context": context}
+        return {"context": context}
 
     return await asyncio.to_thread(read)
 
@@ -70,20 +69,10 @@ def start_problem(message: dict) -> str:
     """Why the options of a phone's "start" can't be used, or ""."""
     from pcode.preferences import MIN_AUTO_COMPACT_TOKENS
 
-    limit, sandbox = message.get("context_limit"), message.get("sandbox")
+    limit = message.get("context_limit")
     if limit is not None and (type(limit) is not int or limit < MIN_AUTO_COMPACT_TOKENS):
         return "That is not a context limit pcode can use."
-    if sandbox is not None and not isinstance(sandbox, bool):
-        return "The sandbox can only be on or off."
     return ""
-
-
-def host_flags(message: dict) -> tuple[str, ...]:
-    """How the host of a phone's "start" is started, which must not run a moment without."""
-    sandbox = message.get("sandbox")
-    if sandbox is None:
-        return ()
-    return ("--sandbox",) if sandbox else ("--no-sandbox",)
 
 
 async def limit_context(entry: HostEntry, tokens: int) -> str:

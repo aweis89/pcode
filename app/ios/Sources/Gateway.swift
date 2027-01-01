@@ -1345,7 +1345,6 @@ final class Gateway {
                 "model": launch.choice.model, "effort": launch.choice.effort,
             ]
             if let limit = launch.settings.contextLimit { payload["context_limit"] = limit }
-            if let sandbox = launch.settings.sandbox { payload["sandbox"] = sandbox }
         case .fork(let target, _):
             let choice = ForkTarget.modelDelta(from: target.choice, to: launch.choice)
             payload = ["type": "fork", "session": key(target.session)]

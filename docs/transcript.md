@@ -147,7 +147,7 @@ Replies reach scrollback one finished Markdown block at a time. `paced_scrollbac
 - `typed`: types finished prose (paragraphs, lists, headings, quotes, thinking) onto a live row before committing it to scrollback, while code blocks, tables, rules, and tool output still roll in by row.
 - `off`: writes every finished block immediately.
 
-In Pcode.app, `typed` is the default and doesn't wait for the block to finish: paragraphs and lists type out as the model writes them, and scrolling keeps pace with the lines arriving. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts, tables, and code inside a list or quote appear once they are complete. A drawing or a Mermaid diagram can take the model a while to write, so a "Drawing…" row holds its place.
+In Pcode.app, `typed` is the default and doesn't wait for the block to finish: paragraphs, lists and live thoughts type out as the model writes them, and scrolling keeps pace with the lines arriving. A thought that's just a title over tool calls still appears as a heading. Code blocks fill in line by line as they are written, in both `typed` and `rows`; charts, tables, and code inside a list or quote appear once they are complete. A drawing or a Mermaid diagram can take the model a while to write, so a "Drawing…" row holds its place.
 
 On iPhone, new words in a paragraph or list appear gradually as they arrive. Scroll up to read at your own pace, then tap **Latest** to follow again. Turn on **Reduce Motion** in iOS Accessibility settings to show updates immediately instead.
 
@@ -155,7 +155,7 @@ On iPhone, new words in a paragraph or list appear gradually as they arrive. Scr
 
 When a fast model gets ahead, the text and scrolling speed up, so what is ready to show is on screen within about a second. These are simulated typical and longest delays for a reader following the reply, compared with printing each token as it arrives:
 
-| Model speed | For example (December 2026) | Prose, `typed` | Code, `typed` or `rows` | Prose, `rows` |
+| Model speed | For example (December 2026) | Streamed prose, `typed` | Code, `typed` or `rows` | Prose, `rows` |
 | --- | --- | --- | --- | --- |
 | 60 tokens/s | GPT-6.3 Astra, GPT-6.2 Sol | 0.3 s, up to 0.4 s | 0.5 s, up to 0.8 s | 1.9 s, up to 6.4 s |
 | 110 tokens/s | Claude Fable 5.2, Gemini 4 Neon | 0.3 s, up to 0.6 s | 0.9 s, up to 1.0 s | 1.3 s, up to 3.6 s |

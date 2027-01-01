@@ -8,7 +8,6 @@ struct StartOptions: Decodable, Equatable {
         let maximum: Int
     }
 
-    let sandbox: Bool
     /// Nil when the size of the model's window isn't known.
     let context: Context?
 }
@@ -16,38 +15,21 @@ struct StartOptions: Decodable, Equatable {
 /// What was changed of it, and so is the new session's own. Nil follows the default.
 struct StartSettings: Equatable {
     var contextLimit: Int?
-    var sandbox: Bool?
 
-    /// What to ask the Mac for. A sandbox that is on by default goes along too: a session must not
-    /// run without the one that was on screen. One that is off doesn't, so the Mac's own word
-    /// counts if it has been turned on since.
+    /// What to ask the Mac for. Without `options` only what was changed is known.
     func payload(_ options: StartOptions?) -> StartSettings {
-        StartSettings(
-            contextLimit: contextLimit.map { options?.context?.clamped($0) ?? $0 },
-            sandbox: sandbox ?? (options?.sandbox == true ? true : nil))
+        StartSettings(contextLimit: contextLimit.map { options?.context?.clamped($0) ?? $0 })
     }
 }
 
-/// The New Session form's rows for both.
+/// The New Session form's rows for them, if there is anything to set.
 struct StartSettingsSection: View {
     let options: StartOptions
     @Binding var settings: StartSettings
 
-    private var sandbox: Bool { settings.sandbox ?? options.sandbox }
-
     var body: some View {
-        Section("Settings") {
-            if let context = options.context { limit(context) }
-            Toggle(isOn: Binding { sandbox } set: { settings.sandbox = $0 == options.sandbox ? nil : $0 }) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sandbox")
-                    Text(sandbox
-                        ? "Writes only to the project, caches and temporary files. Can't read credential files."
-                        : "Commands and file changes have full access to your Mac.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("sandbox")
+        if let context = options.context {
+            Section("Settings") { limit(context) }
         }
     }
 

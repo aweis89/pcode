@@ -34,7 +34,7 @@ struct SidebarHeader: View {
                 .foregroundStyle(titleColor)
             Text(count, format: .number)
                 .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(titleColor)
+                .foregroundStyle(Color.primary.opacity(0.58))
             if group == .pinned, unread > 0 {
                 HStack(spacing: 3) {
                     Circle().frame(width: 6, height: 6)
@@ -46,7 +46,7 @@ struct SidebarHeader: View {
             if toggle != nil {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.58))
                     .rotationEffect(.degrees(isFolded ? 0 : 90))
             }
         }
@@ -64,7 +64,7 @@ struct SidebarHeader: View {
         switch group {
         case .needs: SessionGroupTint.needsText(for: scheme)
         case .unread: SessionGroupTint.unreadText(for: scheme)
-        case .pinned, .todo, .running, .read, .done: .secondary
+        case .pinned, .todo, .running, .read, .done: Color.primary.opacity(0.78)
         }
     }
 }
@@ -85,6 +85,8 @@ struct SessionRow: View {
     let isUnread: Bool
     let isPinned: Bool
     let isLive: Bool
+    let showProject: Bool
+    let compactWidth: Bool
     @Environment(Gateway.self) private var gateway
     @Environment(\.colorScheme) private var scheme
     private var model: String { ModelShorthand.name(session.model) }
@@ -96,15 +98,15 @@ struct SessionRow: View {
     private var isEmphasized: Bool { isUnread || group == .needs }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if !isPutAway {
-                StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed,
-                          hasQuestion: question != nil, questionSettled: questionSettled,
-                          isLive: isLive, activity: session.activity)
-            }
+        let titleFont: Font = compactWidth ? .body : .callout
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            StateMark(group: group, isUnread: isUnread, hasFailed: hasFailed,
+                      hasQuestion: question != nil, questionSettled: questionSettled,
+                      isLive: isLive, activity: session.activity)
+                .accessibilityHidden(isPutAway)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title)
-                    .font(isEmphasized ? .callout.weight(.semibold) : .callout)
+                    .font(isEmphasized ? titleFont.weight(.semibold) : titleFont)
                     .foregroundStyle(titleColor)
                     .lineLimit(2)
                 if let question, !isPutAway {
@@ -117,8 +119,10 @@ struct SessionRow: View {
                             .accessibilityLabel("Forked")
                     }
                     // Only the project gives way when the line is full.
-                    Text(session.project)
-                    if !model.isEmpty { Text("· \(model)").layoutPriority(1) }
+                    if showProject { Text(session.project).truncationMode(.middle) }
+                    if !model.isEmpty {
+                        Text(showProject ? "· \(model)" : model).layoutPriority(1)
+                    }
                     Spacer(minLength: 8)
                     DraftMark(session: session.id)
                     if isPinned, group != .pinned {
@@ -127,8 +131,11 @@ struct SessionRow: View {
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("Pinned")
                     }
-                    Text(session.updatedAt, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(isEmphasized ? .caption.weight(.semibold) : .caption)
+                    TimelineView(.periodic(from: session.updatedAt, by: 60)) { tick in
+                        Text(Sidebar.age(since: session.updatedAt, now: tick.date))
+                            .accessibilityLabel(Text(session.updatedAt, style: .relative))
+                    }
+                        .font(isEmphasized ? .caption.weight(.medium) : .caption)
                         .foregroundStyle(timeColor)
                         .monospacedDigit()
                         .layoutPriority(1)
@@ -138,7 +145,7 @@ struct SessionRow: View {
                 .lineLimit(1)
             }
         }
-        .opacity(isLive ? 1 : 0.55)
+        .opacity(isLive ? 1 : 0.78)
         .animation(.easeInOut(duration: 0.25), value: isLive)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isPutAway ? group.title : "")
@@ -149,14 +156,14 @@ struct SessionRow: View {
     }
 
     private var metadataColor: Color {
-        isEmphasized ? Color.primary.opacity(scheme == .dark ? 0.65 : 0.6) : .secondary
+        Color.primary.opacity(0.64)
     }
 
     private var timeColor: Color {
         if isUnread { return SessionGroupTint.unreadText(for: scheme) }
         switch group {
         case .needs: return hasFailed ? .red : SessionGroupTint.needsText(for: scheme)
-        case .pinned, .todo, .unread, .running, .read, .done: return .secondary
+        case .pinned, .todo, .unread, .running, .read, .done: return metadataColor
         }
     }
 }
@@ -267,7 +274,7 @@ private struct StateMark: View {
         switch group {
         case .pinned: isUnread ? .accentColor : .secondary
         case .needs: hasFailed ? .red
-            : questionSettled ? .clear : hasQuestion ? .accentColor : .orange
+            : questionSettled ? .clear : SessionGroupTint.needsText(for: scheme)
         case .todo: isUnread ? .accentColor : .clear
         case .unread: .accentColor
         case .running: isSpinning ? .clear : isCommand && isLive ? RunningDot.ink(for: scheme) : .secondary
@@ -390,27 +397,45 @@ struct SidebarFilterBar<More: View>: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                chip(isOn: project != nil) {
+                HStack(spacing: 5) {
                     Image(systemName: "folder")
-                    Text(project?.name ?? "All").lineLimit(1).truncationMode(.middle)
+                    if let project {
+                        Text(project.name).lineLimit(1).truncationMode(.middle)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            Text("All Projects").fixedSize()
+                            Text("All")
+                        }
+                    }
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold))
                 }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(project == nil ? Color.primary : SessionGroupTint.unreadText(for: scheme))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("Project")
             .accessibilityValue(project?.name ?? "All Projects")
             .accessibilityIdentifier("project-filter")
+            Spacer(minLength: 0)
             Button { unreadOnly.toggle() } label: {
-                chip(isOn: unreadOnly) {
+                HStack(spacing: 5) {
                     Text("Unread")
                     if unread > 0 { Text(unread, format: .number).monospacedDigit() }
                 }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(unreadOnly ? SessionGroupTint.unreadText(for: scheme) : .primary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 30)
+                .background(unreadOnly ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .layoutPriority(1)
             .accessibilityLabel("Unread Only")
             .accessibilityValue(unread == 1 ? "1 unread session" : "\(unread) unread sessions")
             .accessibilityAddTraits(unreadOnly ? .isSelected : [])
             .accessibilityIdentifier("unread-filter")
-            Spacer(minLength: 0)
             Menu { more } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 44, height: 44)
@@ -422,19 +447,9 @@ struct SidebarFilterBar<More: View>: View {
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .padding(.leading, 16)
-        .padding(.trailing, 8)
-    }
-
-    private func chip(isOn: Bool, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 4, content: content)
-            .font(.subheadline.weight(isOn ? .semibold : .regular))
-            .foregroundStyle(isOn ? SessionGroupTint.unreadText(for: scheme) : .primary)
-            .padding(.horizontal, 11)
-            .frame(minHeight: 32)
-            .background(isOn ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary),
-                        in: Capsule())
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+        .padding(.trailing, 4)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

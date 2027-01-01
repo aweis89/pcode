@@ -99,11 +99,17 @@ struct SessionListView: View {
     @State private var search = ""
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
+    @State private var highlighted: String?
+    @State private var browsedAway = false
     @State private var isStarting = false
     @State private var isShowingUsage = false
     @State private var forkTarget: ForkTarget?
     /// One that didn't start, to change in the sheet it came from.
     @State private var editedLaunch: Launch?
+
+    private var sidebarColor: Color {
+        scheme == .dark ? Color(red: 0.095, green: 0.105, blue: 0.125) : Color(.systemBackground)
+    }
 
     var body: some View {
         let sections = self.sections
@@ -127,17 +133,35 @@ struct SessionListView: View {
                                 unread: section.sessions.count(where: gateway.isUnread),
                                 isFolded: isFolded(section.group),
                                 toggle: canFold(section.group) ? { toggleFold(section.group) } : nil)
+                            .overlay(alignment: .top) {
+                                if section.id != sections.first?.id { Divider() }
+                            }
+                            .padding(.horizontal, 16)
+                            .background(sidebarColor)
+                            .listRowInsets(EdgeInsets())
                         }
+                        .listSectionSeparator(.hidden)
                     }
                 }
-                .listStyle(.insetGrouped)
-                .listSectionSpacing(4)
+                .listStyle(.plain)
+                // The rounded selection already identifies the open row; blue means unread.
+                .focusEffectDisabled()
+                .navigationLinkIndicatorVisibility(.hidden)
+                .scrollContentBackground(.hidden)
+                .background(sidebarColor)
+                .listSectionSpacing(0)
                 .environment(\.defaultMinListRowHeight, 44)
                 .environment(\.defaultMinListHeaderHeight, 32)
-                .contentMargins(.top, 4, for: .scrollContent)
+                .contentMargins(.top, 0, for: .scrollContent)
                 .scrollDismissesKeyboard(.immediately)
-                // The selected row is filled. A blue ring around it as well reads as unread.
-                .focusEffectDisabled()
+                .onScrollPhaseChange { old, _, context in
+                    if old == .interacting { browsedAway = true }
+                    let geometry = context.geometry
+                    if old == .interacting, sizeClass == .compact, !isSearching,
+                       geometry.contentOffset.y + geometry.contentInsets.top < -65 {
+                        beginSearch()
+                    }
+                }
                 .onChange(of: reveal) { _, id in
                     guard let id else { return }
                     withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo(id) }
@@ -146,71 +170,50 @@ struct SessionListView: View {
             }
             .overlay { emptyState(isFiltered: sections.isEmpty) }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !gateway.sessions.isEmpty { filterBar }
+                VStack(spacing: 0) {
+                    toolbar
+                    if !gateway.sessions.isEmpty { filterBar }
+                }
+                .background(sidebarColor)
             }
-            // Only the back button and VoiceOver need the title: this is the app's first page.
             .navigationTitle("Sessions")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(removing: isSearching ? nil : .title)
-            .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 350)
-            .toolbar {
-                if isSearching {
-                    ToolbarItem(placement: .principal) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                            TextField("Title or project", text: $search)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .submitLabel(.search)
-                                .focused($searchFocused)
-                                .onAppear { searchFocused = true }
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(.quaternary, in: Capsule())
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Close Search", systemImage: "xmark") {
-                            search = ""
-                            isSearching = false
-                        }
-                    }
-                } else {
-                    ToolbarItem(placement: .topBarLeading) { computers }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New Session", systemImage: "square.and.pencil") { isStarting = true }
-                            .disabled(!canStart)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Search", systemImage: "magnifyingglass") { isSearching = true }
-                    }
-                    // An iPad's sidebar has no room for it, and would put Search in a menu.
-                    if gateway.hasUsage, sizeClass == .compact {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
-                        }
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 270, ideal: 312, max: 350)
             .sheet(isPresented: Binding { store.isShowingComputers } set: { store.isShowingComputers = $0 }) {
                 MachinesView()
             }
         } detail: {
-            if let selection {
-                // Once the Mac has made one, its name takes over from the launch's. The screen stays.
-                TranscriptView(
-                    session: gateway.name(of: selection), roomForInspector: wide,
-                    onOpen: { self.selection = $0 }, onEdit: { editedLaunch = $0 })
-                    .id(selection)
-            } else {
-                ContentUnavailableView {
-                    Label("Select a session", systemImage: "text.bubble")
-                } actions: {
-                    Button("Show Sessions") { visibility = .all }
-                        .buttonStyle(.bordered)
-                    if canStart {
-                        Button("New Session") { isStarting = true }
-                            .buttonStyle(.borderedProminent)
+            Group {
+                if let selection {
+                    // Once the Mac has made one, its name takes over from the launch's. The screen stays.
+                    TranscriptView(
+                        session: gateway.name(of: selection), roomForInspector: wide,
+                        onOpen: { self.selection = $0 }, onEdit: { editedLaunch = $0 })
+                        .id(selection)
+                } else {
+                    ContentUnavailableView {
+                        Label("Select a session", systemImage: "text.bubble")
+                    } actions: {
+                        if visibility == .detailOnly {
+                            Button("Show Sessions") { visibility = .all }
+                                .buttonStyle(.bordered)
+                        }
+                        if canStart {
+                            Button("New Session") { isStarting = true }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+            }
+            .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                if sizeClass == .regular {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Toggle Sidebar", systemImage: "sidebar.left") {
+                            withAnimation { visibility = visibility == .detailOnly ? .all : .detailOnly }
+                        }
                     }
                 }
             }
@@ -224,6 +227,9 @@ struct SessionListView: View {
             if overlays { makeWay() } else if madeWay { visibility = .all }
             if !overlays { madeWay = false }
         }
+        .onChange(of: hasHighlight(in: sections)) { _, present in
+            if !present { highlighted = nil }
+        }
         // Not at first, with none: another window can have one open.
         .onChange(of: selection) {
             gateway.show(selection)
@@ -234,7 +240,7 @@ struct SessionListView: View {
             lastRead = id
             // Once the dwell moves the row to Read, keep it in reach. Don't scroll
             // on subsequent refreshes or while the list covers the conversation.
-            if !overlays { reveal = id }
+            if !overlays && !browsedAway { reveal = id }
         }
         .overlay(alignment: .top) {
             if let notice {
@@ -332,6 +338,25 @@ struct SessionListView: View {
         searchFocused = true
     }
 
+    private func hasHighlight(in sections: [SessionSection]) -> Bool {
+        guard let highlighted else { return false }
+        return sections.contains { section in rows(in: section).contains { $0.id == highlighted } }
+    }
+
+    /// Preview a search hit without opening it (and marking it read) until Return.
+    private func highlight(_ forward: Bool) -> KeyPress.Result {
+        let ids = sections.flatMap { rows(in: $0) }.map(\.id)
+        highlighted = Sidebar.neighbour(in: ids, of: highlighted, forward: forward) ?? ids.first
+        reveal = highlighted
+        return .handled
+    }
+
+    private func closeSearch() {
+        highlighted = nil
+        search = ""
+        isSearching = false
+    }
+
     /// The next row on screen. What is folded away is skipped.
     private func move(_ forward: Bool) {
         step(forward, through: sections.flatMap { rows(in: $0) })
@@ -375,6 +400,8 @@ struct SessionListView: View {
 
     /// Another session was opened, or none is open now.
     private func opened() {
+        browsedAway = false
+        highlighted = nil
         guard let selection else { return kept = nil }
         let id = gateway.key(selection)
         orderBefore = sections.flatMap(\.sessions).map(\.id)
@@ -507,7 +534,9 @@ struct SessionListView: View {
 
     private func row(_ launch: Launch) -> some View {
         NavigationLink(value: launch.id) { LaunchRow(launch: launch) }
-            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+            .listRowInsets(rowInsets)
+            .listRowSeparator(.hidden)
+            .listRowBackground(sidebarColor)
             .swipeActions(edge: .trailing) {
                 if launch.problem != nil {
                     Button("Discard", systemImage: "trash", role: .destructive) {
@@ -524,15 +553,20 @@ struct SessionListView: View {
         return NavigationLink(value: session.id) {
             SessionRow(
                 session: session, group: group, isUnread: gateway.isUnread(session),
-                isPinned: pinned, isLive: gateway.isListCurrent)
+                isPinned: pinned, isLive: gateway.isListCurrent,
+                showProject: project == nil, compactWidth: sizeClass == .compact)
         }
-        .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+        .listRowInsets(rowInsets)
+        .listRowSeparator(.hidden)
         .listRowBackground(rowBackground(
-            for: group, selected: openName.map(session.isNamed) == true, hasFailed: session.state == "failed"))
+            for: group, selected: highlighted.map { $0 == session.id }
+                ?? (sizeClass == .regular && openName.map(session.isNamed) == true),
+            hasFailed: session.state == "failed"))
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if gateway.listsToDo {
                 DoneButton(session: session).tint(gateway.isDone(session) ? .gray : .green)
-            } else if let unread = gateway.unreadTarget(session) {
+            }
+            if let unread = gateway.unreadTarget(session) {
                 Button(unread ? "Mark Unread" : "Mark Read",
                        systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
                     .tint(.blue)
@@ -588,7 +622,7 @@ struct SessionListView: View {
                 Button(unread ? "Mark Open Session as Unread" : "Mark Open Session as Read",
                        systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
             }
-            if gateway.hasUsage, sizeClass != .compact {
+            if gateway.hasUsage {
                 Divider()
                 Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
             }
@@ -617,8 +651,7 @@ struct SessionListView: View {
             }
         } else if isFiltered {
             SidebarEmptyState(search: query, project: project, unreadOnly: unreadOnly) {
-                search = ""
-                isSearching = false
+                closeSearch()
                 project = nil
                 unreadOnly = false
                 kept = nil
@@ -626,31 +659,103 @@ struct SessionListView: View {
         }
     }
 
+    private var rowInsets: EdgeInsets {
+        let vertical: CGFloat = sizeClass == .compact ? 9 : 6
+        return EdgeInsets(top: vertical, leading: 12, bottom: vertical, trailing: 16)
+    }
+
     private func rowBackground(for group: SessionGroup, selected: Bool, hasFailed: Bool) -> some View {
-        Color(.secondarySystemGroupedBackground)
-            .overlay {
-                if group == .needs {
-                    (hasFailed ? Color.red : Color.orange).opacity(scheme == .dark ? 0.15 : 0.10)
+        sidebarColor.overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 11)
+                    .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08))
+                    .padding(.horizontal, 6)
+            } else if group == .needs {
+                (hasFailed ? Color.red : .orange).opacity(0.07)
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 0) {
+            if isSearching {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Title or project", text: $search)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .focused($searchFocused)
+                        .onAppear { searchFocused = true }
+                        .onChange(of: search) { highlighted = nil }
+                        .onChange(of: project) { highlighted = nil }
+                        .onChange(of: unreadOnly) { highlighted = nil }
+                        .onKeyPress(.downArrow) { highlight(true) }
+                        .onKeyPress(.upArrow) { highlight(false) }
+                        .onKeyPress(.escape) { closeSearch(); return .handled }
+                        .onSubmit {
+                            guard let highlighted, hasHighlight(in: sections) else { return }
+                            selection = highlighted
+                            self.highlighted = nil
+                            searchFocused = false
+                        }
                 }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 40)
+                .background(.quaternary, in: Capsule())
+                .padding(.leading, 8)
+                Button(action: closeSearch) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Close Search")
+            } else {
+                computers
+                Text("Sessions")
+                    .font(.title3.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 6)
+                Spacer(minLength: 0)
+                if gateway.sessions.isEmpty && gateway.hasUsage {
+                    Button { isShowingUsage = true } label: {
+                        Image(systemName: "gauge.medium").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Usage")
+                }
+                Button(action: beginSearch) {
+                    Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Search")
+                Button { isStarting = true } label: {
+                    Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("New Session")
+                .disabled(!canStart)
             }
-            .overlay {
-                // Neutral: blue says unread.
-                if selected { Color.primary.opacity(scheme == .dark ? 0.16 : 0.10) }
-            }
+        }
+        .font(.title3)
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 52)
     }
 
     /// The computer this list is from and whether it is live. Opens the others.
     private var computers: some View {
         Button { store.isShowingComputers = true } label: {
-            HStack(spacing: 5) {
-                if let server = store.selected {
-                    if sizeClass == .compact { Image(systemName: "desktopcomputer") }
-                    Text(server.monogram).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    MachineMark(state: gateway.state(of: server))
-                }
-                if sizeClass == .compact {
-                    Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                }
+            if let server = store.selected {
+                Text(server.monogram)
+                    .font(.footnote.weight(.semibold)).lineLimit(1)
+                    .frame(width: 34, height: 34)
+                    .background(.quaternary, in: Circle())
+                    .overlay(alignment: .bottomTrailing) {
+                        MachineMark(state: gateway.state(of: server))
+                            .background(sidebarColor, in: Circle())
+                            .offset(x: 2, y: 1)
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
         }
         .accessibilityIdentifier("Connection")
