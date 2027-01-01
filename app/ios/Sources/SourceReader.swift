@@ -309,6 +309,9 @@ final class SourceTextView: UIView, UITextViewDelegate {
         source?.range(of: lines).map { (text.text as NSString).substring(with: $0) }
     }
 
+    /// Where the first line in view starts.
+    fileprivate var firstInView: Int? { topLine.flatMap { source?.range(of: $0...$0)?.location } }
+
     private var topLine: Int? {
         let y = text.contentOffset.y + text.contentInset.top + 12
         return text.closestPosition(to: CGPoint(x: Self.inset.left + 1, y: y)).flatMap {
@@ -450,7 +453,13 @@ final class SearchedSource: NSObject, @MainActor UITextSearching, UIFindInteract
     }
 
     var supportsTextReplacement: Bool { false }
-    var selectedTextRange: UITextRange? { text?.selectedTextRange }
+    /// Where it starts from: what is selected, or else the first line in view.
+    var selectedTextRange: UITextRange? {
+        guard let text, text.selectedRange.length == 0 else { return text?.selectedTextRange }
+        guard let start = view?.firstInView, let place = text.position(from: text.beginningOfDocument, offset: start)
+        else { return nil }
+        return text.textRange(from: place, to: place)
+    }
 
     func compare(_ found: UITextRange, toRange: UITextRange, document: AnyHashable??) -> ComparisonResult {
         text?.compare(found.start, to: toRange.start) ?? .orderedSame

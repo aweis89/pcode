@@ -225,6 +225,11 @@ import UIKit
         #expect(view.sideways.contentOffset.x == 0 && view.shownLines().first?.line == 1)
 
         let searched = SearchedSource(view: view)
+        view.show(places[1], animated: false)
+        let from = try #require(searched.selectedTextRange)
+        let offset = view.text.offset(from: view.text.beginningOfDocument, to: from.start)
+        #expect(offset > places[0].location && offset <= places[1].location)
+        view.show(places[0], animated: false)
         let start = view.text.beginningOfDocument
         let end = try #require(view.text.position(from: start, offset: 6))
         let range = try #require(view.text.textRange(from: start, to: end))
