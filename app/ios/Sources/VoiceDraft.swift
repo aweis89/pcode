@@ -64,10 +64,11 @@ final class VoiceDraft {
     func record(draft: Binding<String>? = nil, make: (SpeechEvents) -> SpeechTranscribing) async {
         let id = generation
         interruptedDraft = draft
+        // From the start: locking the phone would end a first-use model download.
+        awake = KeepAwake()
         let events = SpeechEvents(
             listening: { [weak self] open in
                 guard let self, self.generation == id, self.phase != .finishing else { return }
-                if open, self.awake == nil { self.awake = KeepAwake() }
                 self.phase = open ? .listening : .preparing
             }, text: { [weak self] final, tail in
                 guard let self, self.generation == id else { return }

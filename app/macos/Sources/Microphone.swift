@@ -17,12 +17,16 @@ actor Microphone {
         let proc: AudioDeviceIOProcID
     }
 
-    private struct Listener {
+    private struct Property: Hashable {
         let object: AudioObjectID
         let selector: AudioObjectPropertySelector
-        let scope: AudioObjectPropertyScope
-        let block: AudioObjectPropertyListenerBlock
     }
+
+    /// Listeners stay for good and tell whichever microphone is open. Removing one doesn't
+    /// work from Swift: each call wraps the closure in a new block, and Core Audio reports
+    /// success without finding it. Used only on `queue`, like `current`.
+    nonisolated(unsafe) private static var listening = Set<Property>()
+    nonisolated(unsafe) private static weak var current: Microphone?
 
     /// How often audio is delivered, which is also how often the input level moves.
     private static let buffersPerSecond = 40.0
@@ -33,7 +37,6 @@ actor Microphone {
     private let audioQueue = DispatchQueue(label: "pcode.microphone.audio", qos: .userInteractive)
     private var recording: Recording?
     private var format: AVAudioFormat?
-    private var listeners = [Listener]()
     private var stopped = false
 
     /// `onAudio` gets mono buffers it may keep, off the main thread. `onLost` means the
@@ -46,44 +49,36 @@ actor Microphone {
     deinit {
         // A device left running keeps the microphone on.
         if let recording { Self.close(recording) }
-        for listener in listeners { Self.remove(listener) }
     }
 
     /// Returns the format `onAudio` gets. It can change later, with the device's sample rate.
     func start() throws -> AVAudioFormat {
         guard !stopped else { throw CancellationError() }
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        guard let device: AudioDeviceID = Self.read(system, kAudioHardwarePropertyDefaultInputDevice, 0),
-            device != kAudioObjectUnknown
-        else { throw SpeechEngine.Failure.noMicrophone }
-        let format = try open(device)
-        listen(to: system, kAudioHardwarePropertyDefaultInputDevice) { await $0.lost() }
-        listen(to: device, kAudioDevicePropertyDeviceIsAlive) { await $0.lost() }
-        listen(to: device, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput) {
-            await $0.reopen(device)
-        }
-        return format
+        guard let device = Self.defaultDevice else { throw SpeechEngine.Failure.noMicrophone }
+        Self.current = self
+        Self.listen(to: AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
+        Self.listen(to: device, kAudioDevicePropertyDeviceIsAlive)
+        Self.listen(to: device, kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput)
+        return try open(device)
     }
 
     /// Everything heard has been handed over once this returns.
     func stop() {
         stopped = true
-        for listener in listeners { Self.remove(listener) }
-        listeners = []
         closeDevice()
     }
 
-    private func lost() {
-        guard !stopped else { return }
+    /// Another device became the default, this one went away, or its sample rate moved (a
+    /// headset can settle on another once its microphone is on).
+    private func deviceChanged() {
+        guard !stopped, let device = recording?.device else { return }
+        if Self.defaultDevice == device, let now = try? Self.inputFormat(of: device) {
+            if now == format { return }
+            closeDevice()
+            if (try? open(device)) != nil { return }
+        }
         stop()
         onLost()
-    }
-
-    /// A headset can settle on another sample rate once its microphone is on.
-    private func reopen(_ device: AudioDeviceID) {
-        guard !stopped, let now = try? Self.inputFormat(of: device), now != format else { return }
-        closeDevice()
-        if (try? open(device)) == nil { lost() }
     }
 
     private func open(_ device: AudioDeviceID) throws -> AVAudioFormat {
@@ -150,23 +145,22 @@ actor Microphone {
 
     // MARK: Core Audio properties
 
-    private func listen(
-        to object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
-        _ changed: @escaping @Sendable (Microphone) async -> Void
-    ) {
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self else { return }
-            Task { await changed(self) }
-        }
-        var address = Self.address(selector, scope)
-        guard AudioObjectAddPropertyListenerBlock(object, &address, Self.queue, block) == noErr else { return }
-        listeners.append(Listener(object: object, selector: selector, scope: scope, block: block))
+    private static var defaultDevice: AudioDeviceID? {
+        let device: AudioDeviceID? = read(
+            AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, kAudioObjectUnknown)
+        return device == kAudioObjectUnknown ? nil : device
     }
 
-    private static func remove(_ listener: Listener) {
-        var address = address(listener.selector, listener.scope)
-        AudioObjectRemovePropertyListenerBlock(listener.object, &address, queue, listener.block)
+    private static func listen(
+        to object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) {
+        guard listening.insert(Property(object: object, selector: selector)).inserted else { return }
+        var address = address(selector, scope)
+        AudioObjectAddPropertyListenerBlock(object, &address, queue) { _, _ in
+            guard let current else { return }
+            Task { await current.deviceChanged() }
+        }
     }
 
     private static func address(
@@ -175,7 +169,7 @@ actor Microphone {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
 
-    private static func read<Value>(
+    private static func read<Value: BitwiseCopyable>(
         _ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ empty: Value,
         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) -> Value? {

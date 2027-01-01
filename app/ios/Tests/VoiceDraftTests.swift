@@ -83,6 +83,16 @@ struct VoiceDraftTests {
         #expect(text == "Original first second")
     }
 
+    @Test func staysAwakeBeforeListening() async {
+        let voice = VoiceDraft()
+        await voice.record { events in
+            #expect(UIApplication.shared.isIdleTimerDisabled)
+            #expect(!voice.listening)
+            return Recorder(events)
+        }
+        voice.cancel()
+    }
+
     @Test func partialWordsNeedReview() async {
         let voice = VoiceDraft()
         await voice.record { events in

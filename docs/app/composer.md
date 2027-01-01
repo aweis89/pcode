@@ -131,7 +131,7 @@ On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** i
 
 On iPhone, Pcode reduces background noise while you dictate.
 
-Pcode keeps your iPhone awake while its microphone is listening. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
+Pcode keeps your iPhone awake while you dictate. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
 
 Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
 
