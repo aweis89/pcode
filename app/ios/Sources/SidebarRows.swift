@@ -330,8 +330,6 @@ struct RunningDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
-    private var ink: Color { Self.ink(for: scheme) }
-
     static func ink(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.60, green: 0.54, blue: 0.97)
@@ -339,34 +337,130 @@ struct RunningDot: View {
     }
 
     var body: some View {
-        Group {
-            if reduceMotion {
-                dot
-            } else {
-                // Dip low enough that the fade reads clearly as live activity at a glance;
-                // Reduce Motion keeps the dot steady at full opacity above.
-                dot.phaseAnimator([false, true]) { content, dimmed in
-                    content.opacity(dimmed ? 0.18 : 1)
-                } animation: { _ in
-                    .easeInOut(duration: 0.85)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        // The pulse animates whatever else changes inside it, so a window being resized
-        // sent the dot drifting after its line. Moves now happen out here instead.
-        .geometryGroup()
-        .accessibilityElement()
-        .accessibilityLabel("Running")
+        // Out-of-process Core Animation opacity pulse capped to 20 Hz so ProMotion drops out of
+        // 120 Hz and the app process does no per-frame work while sessions are running.
+        PulsingDot(size: size, quiet: quiet, scheme: scheme, pulses: !reduceMotion)
+            .frame(width: size, height: size)
+            .accessibilityElement()
+            .accessibilityLabel("Running")
+    }
+}
+
+private struct PulsingDot: UIViewRepresentable {
+    let size: CGFloat
+    let quiet: Bool
+    let scheme: ColorScheme
+    let pulses: Bool
+
+    func makeUIView(context: Context) -> PulsingDotView {
+        let view = PulsingDotView()
+        view.configure(diameter: size * 0.6, quiet: quiet, scheme: scheme, pulses: pulses)
+        return view
     }
 
-    @ViewBuilder private var dot: some View {
-        let diameter = size * 0.6
+    func updateUIView(_ view: PulsingDotView, context: Context) {
+        view.configure(diameter: size * 0.6, quiet: quiet, scheme: scheme, pulses: pulses)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PulsingDotView, context: Context) -> CGSize? {
+        CGSize(width: size, height: size)
+    }
+}
+
+final class PulsingDotView: UIView {
+    static let pulseKey = "runningDotPulse"
+    static let strokeWidth: CGFloat = 1.5
+    static let frameRateRange = CAFrameRateRange(minimum: 10, maximum: 24, preferred: 20)
+
+    private let dotLayer = CAShapeLayer()
+    private var diameter: CGFloat = 0
+    private var quiet = false
+    private var scheme: ColorScheme?
+    private var pulses = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        layer.addSublayer(dotLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(diameter: CGFloat, quiet: Bool, scheme: ColorScheme, pulses: Bool) {
+        let appearanceChanged = self.diameter != diameter || self.quiet != quiet || self.scheme != scheme
+        self.diameter = diameter
+        self.quiet = quiet
+        self.scheme = scheme
+        self.pulses = pulses
+
+        if appearanceChanged { applyAppearance() }
+        syncAnimation()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyGeometry()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { applyGeometry() }
+        syncAnimation()
+    }
+
+    private func applyGeometry() {
+        let side = max(diameter, 0)
+        let origin = CGPoint(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if traitCollection.displayScale > 0 { dotLayer.contentsScale = traitCollection.displayScale }
+        dotLayer.frame = CGRect(origin: origin, size: CGSize(width: side, height: side))
+        let inset = quiet ? min(Self.strokeWidth / 2, side / 2) : 0
+        dotLayer.path = UIBezierPath(ovalIn: dotLayer.bounds.insetBy(dx: inset, dy: inset)).cgPath
+        CATransaction.commit()
+    }
+
+    private func applyAppearance() {
+        let cgColor = UIColor(RunningDot.ink(for: scheme ?? .light)).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if quiet {
-            Circle().strokeBorder(ink, lineWidth: 1.5)
-                .frame(width: diameter, height: diameter)
+            dotLayer.fillColor = nil
+            dotLayer.strokeColor = cgColor
+            dotLayer.lineWidth = Self.strokeWidth
         } else {
-            Circle().fill(ink).frame(width: diameter, height: diameter)
+            dotLayer.fillColor = cgColor
+            dotLayer.strokeColor = nil
+            dotLayer.lineWidth = 0
+        }
+        CATransaction.commit()
+        applyGeometry()
+    }
+
+    private func syncAnimation() {
+        if pulses, window != nil {
+            if dotLayer.animation(forKey: Self.pulseKey) == nil {
+                // Dip low enough that the fade reads clearly as live activity at a glance;
+                // Reduce Motion keeps the dot steady at full opacity below.
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0
+                pulse.toValue = 0.18
+                pulse.duration = 0.85
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pulse.isRemovedOnCompletion = false
+                pulse.preferredFrameRateRange = Self.frameRateRange
+                dotLayer.add(pulse, forKey: Self.pulseKey)
+            }
+        } else {
+            dotLayer.removeAnimation(forKey: Self.pulseKey)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dotLayer.opacity = 1
+            CATransaction.commit()
         }
     }
 }

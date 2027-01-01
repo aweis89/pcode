@@ -187,7 +187,7 @@ final class ServerStore {
     /// environment, so there is nothing to type.
     static func launched() -> ServerStore {
         let store = ServerStore()
-        #if DEBUG
+        // Only `simctl` and `devicectl` can pass launch environment variables on iOS.
         if let link = ProcessInfo.processInfo.environment["PCODE_MOBILE_LINK"],
            let server = URL(string: link).flatMap(Server.init(link:)) {
             #if targetEnvironment(simulator)
@@ -199,7 +199,6 @@ final class ServerStore {
             _ = store.add(server)
             #endif
         }
-        #endif
         return store
     }
 

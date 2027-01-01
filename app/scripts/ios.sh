@@ -11,6 +11,7 @@
 #
 # PCODE_IOS_DEVICE names the simulator (default: a booted iPhone, else the first one)
 # or a single iPhone/iPad (default: all reachable paired devices). PCODE_IOS_TEAM is the signing team (default: the only one in Xcode).
+# PCODE_IOS_CONFIG sets the build configuration for `device` (default: Release; set Debug when debugging on device).
 # PCODE_MOBILE_URL is the address the app gets (ws://HOST:PORT) in place of the usual one,
 # and PCODE_MOBILE_OPEN a session id to open.
 set -eu
@@ -82,12 +83,17 @@ for _, _, name, udid in sorted(found.values()):
     *[!A-Z0-9]*) echo "Xcode has several teams. Set PCODE_IOS_TEAM to one of:" $team >&2; exit 1 ;;
     esac
     [ -z "${PCODE_MOBILE_OPEN:-}" ] || export DEVICECTL_CHILD_PCODE_MOBILE_OPEN="$PCODE_MOBILE_OPEN"
+    config=${PCODE_IOS_CONFIG:-Release}
+    case $config in
+    Debug|Release) ;;
+    *) echo "PCODE_IOS_CONFIG must be Debug or Release (got $config)." >&2; exit 2 ;;
+    esac
     count=$(wc -l < "$targets" | tr -d ' ')
     failed=0
     tab=$(printf '\t')
     while IFS="$tab" read -r phone name <&3; do
         [ "$count" -le 1 ] || printf '==> %s (%s)\n' "$name" "$phone"
-        if ! xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -quiet \
+        if ! xcodebuild -project PcodeMobile.xcodeproj -scheme PcodeMobile -configuration "$config" -quiet \
             -destination "platform=iOS,id=$phone" -derivedDataPath "$derived" \
             -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build; then
             printf 'Build failed for %s (%s).\n' "$name" "$phone" >&2
@@ -95,7 +101,7 @@ for _, _, name, udid in sorted(found.values()):
             continue
         fi
         if ! xcrun devicectl device install app --device "$phone" \
-            "$derived/Build/Products/Debug-iphoneos/PcodeMobile.app"; then
+            "$derived/Build/Products/${config}-iphoneos/PcodeMobile.app"; then
             printf 'Install failed for %s (%s).\n' "$name" "$phone" >&2
             failed=1
             continue

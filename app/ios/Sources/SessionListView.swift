@@ -340,14 +340,12 @@ struct SessionListView: View {
                 beginSearch()
             }
         }
-        #if DEBUG
-        // Opens a session with no tap, for screenshots from `simctl`.
+        // Opens a session with no tap, from `simctl` or `devicectl`.
         .onChange(of: gateway.sessions.isEmpty) {
             if let id = ProcessInfo.processInfo.environment["PCODE_MOBILE_OPEN"], selection == nil {
                 selection = id
             }
         }
-        #endif
     }
 
     private var canStart: Bool { gateway.status == .connected && !gateway.projects.isEmpty }

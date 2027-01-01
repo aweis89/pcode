@@ -45,6 +45,63 @@ struct RunningDotTests {
         #expect(farthest < 2, "\(farthest) pt from its place")
     }
 
+    @Test
+    func pulseUsesCoreAnimationWithCappedFrameRateAndStopsOffscreenOrWithReduceMotion() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let root = try #require(window.rootViewController?.view)
+
+        let dot = PulsingDotView(frame: CGRect(x: 0, y: 0, width: 14, height: 14))
+        dot.configure(diameter: 8.4, quiet: false, scheme: .dark, pulses: true)
+        let shape = try #require(dot.layer.sublayers?.first as? CAShapeLayer)
+        // Not in a window yet: no animation attached while offscreen.
+        #expect(shape.animation(forKey: PulsingDotView.pulseKey) == nil)
+
+        root.addSubview(dot)
+        dot.layoutIfNeeded()
+        let anim = try #require(shape.animation(forKey: PulsingDotView.pulseKey) as? CABasicAnimation)
+        #expect(anim.keyPath == "opacity")
+        #expect(anim.autoreverses)
+        #expect(anim.repeatCount == .infinity)
+        #expect(!anim.isRemovedOnCompletion)
+        #expect(anim.preferredFrameRateRange.maximum <= 24)
+        #expect(anim.preferredFrameRateRange.preferred == 20)
+
+        // Switching to Reduce Motion stops the pulse and restores full opacity.
+        dot.configure(diameter: 8.4, quiet: false, scheme: .dark, pulses: false)
+        #expect(shape.animation(forKey: PulsingDotView.pulseKey) == nil)
+        #expect(shape.opacity == 1)
+
+        // Re-enabling starts it again; detaching from the window stops it.
+        dot.configure(diameter: 8.4, quiet: false, scheme: .dark, pulses: true)
+        #expect(shape.animation(forKey: PulsingDotView.pulseKey) != nil)
+        dot.removeFromSuperview()
+        #expect(shape.animation(forKey: PulsingDotView.pulseKey) == nil)
+    }
+
+    @Test
+    func quietModeDrawsHollowCircleAndActiveDrawsSolid() throws {
+        let dot = PulsingDotView(frame: CGRect(x: 0, y: 0, width: 14, height: 14))
+        let shape = try #require(dot.layer.sublayers?.first as? CAShapeLayer)
+
+        dot.configure(diameter: 8.4, quiet: false, scheme: .light, pulses: false)
+        dot.layoutIfNeeded()
+        #expect(shape.fillColor != nil)
+        #expect(shape.strokeColor == nil)
+        #expect(shape.lineWidth == 0)
+        #expect(shape.path != nil)
+
+        dot.configure(diameter: 8.4, quiet: true, scheme: .dark, pulses: false)
+        dot.layoutIfNeeded()
+        #expect(shape.fillColor == nil)
+        #expect(shape.strokeColor != nil)
+        #expect(shape.lineWidth == PulsingDotView.strokeWidth)
+        #expect(shape.path != nil)
+    }
+
     /// The innermost small layers: the neighbour and the dot are all there is.
     private static func marks(in layer: CALayer) -> [CALayer] {
         let inner = (layer.sublayers ?? []).flatMap { marks(in: $0) }
