@@ -7,6 +7,31 @@ extension TranscriptItem {
         guard case .tool(let call, _) = payload else { return [] }
         return call.questions
     }
+
+    /// Something the reader sent, rather than a schedule or a finished job. Their answers can
+    /// carry a source: the phone they came from.
+    var isReadersMessage: Bool {
+        guard case .prompt(_, let text, false) = payload else { return false }
+        return promptSource.isEmpty || AnsweredQuestion.parse(text) != nil
+    }
+}
+
+extension [TranscriptItem] {
+    /// The reader's answers to the questions in row `index`, including batches delivered on
+    /// later turns, and the row that ends them: the next card, a normal message or the end.
+    func replies(toQuestionsAt index: Int) -> (answers: [AnsweredQuestion], end: Int) {
+        var answers: [AnsweredQuestion] = []
+        for (row, item) in zip(indices, self).dropFirst(index + 1) {
+            if !item.inlineQuestions.isEmpty { return (answers, row) }
+            guard case .prompt(_, let text, false) = item.payload else { continue }
+            if let batch = AnsweredQuestion.parse(text) {
+                answers += batch
+            } else if item.promptSource.isEmpty {
+                return (answers, row)
+            }
+        }
+        return (answers, count)
+    }
 }
 
 /// The card lives on the tool row. Only its location, not a second copy of the
@@ -175,20 +200,7 @@ extension TranscriptDocumentView {
         appliedStates.removeValue(forKey: id)
     }
 
-    /// Replay the user's actual answers, including batches delivered on later turns.
-    func answers(after index: Int) -> [AnsweredQuestion] {
-        var replies: [AnsweredQuestion] = []
-        for item in items.dropFirst(index + 1) {
-            if !item.inlineQuestions.isEmpty { break }
-            guard case .prompt(_, let text, false) = item.payload else { continue }
-            if let batch = AnsweredQuestion.parse(text) {
-                replies += batch
-            } else if item.promptSource.isEmpty {
-                break // A normal text reply closes this group.
-            }
-        }
-        return replies
-    }
+    func answers(after index: Int) -> [AnsweredQuestion] { items.replies(toQuestionsAt: index).answers }
 }
 
 private struct QuestionHistory: View {

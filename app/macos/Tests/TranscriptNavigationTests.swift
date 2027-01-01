@@ -430,4 +430,88 @@ import Testing
         marks.keyDown(with: try keyEvent("\u{1b}", code: 53, in: win))
         #expect(marks.focusedIndex == nil && !marks.isOpen)
     }
+
+    // MARK: Questions in the list
+
+    private func ask(_ id: String, _ questions: String...) -> TranscriptItem {
+        var call = PeekToolCall(id: 1, name: "ask_user", detail: "", failed: false, elapsedSeconds: 1, command: "")
+        call.questions = questions.map { AskedQuestion($0) }
+        return TranscriptItem(id: id, payload: .tool(call, isExpanded: false))
+    }
+
+    private func said(_ id: String, _ text: String, source: String = "") -> TranscriptItem {
+        TranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), promptSource: source)
+    }
+
+    private func answered(_ id: String, _ questions: String..., source: String = "") -> TranscriptItem {
+        said(id, AnsweredQuestion.format(questions.map { AnsweredQuestion(question: $0, picked: ["Yes"]) }), source: source)
+    }
+
+    private func states(_ items: [TranscriptItem]) -> [TranscriptMark.QuestionState] {
+        TranscriptMark.marks(in: items).compactMap { if case .question(let state) = $0.kind { state } else { nil } }
+    }
+
+    @Test func aQuestionIsOpenUntilItIsAnsweredOrPassedOver() {
+        let card = ask("q", "Save?", "Where?")
+        #expect(states([card]) == [.open, .open])
+        #expect(states([card, answered("a", "Where?")]) == [.open, .answered])
+        #expect(states([card, answered("a", "Where?"), answered("b", "Save?")]) == [.answered, .answered])
+        #expect(states([card, answered("a", "Save?", source: "phone")]) == [.answered, .open])
+        // "Use your judgment" is an answer.
+        let skip = AnsweredQuestion.format([AnsweredQuestion(question: "Save?", skipped: true)])
+        #expect(states([card, said("s", skip)]) == [.answered, .open])
+        // Writing something else takes the card down; a schedule doesn't.
+        #expect(states([card, answered("a", "Save?"), said("p", "Never mind")]) == [.answered, .passed])
+        #expect(states([card, said("p", "Check the build", source: "schedule")]) == [.open, .open])
+        // A later card leaves an earlier one open until the reader writes.
+        let next = ask("q2", "Ship?")
+        #expect(states([card, next]) == [.open, .open, .open])
+        #expect(states([card, next, answered("a", "Ship?")]) == [.passed, .passed, .answered])
+    }
+
+    @Test func aReplyDoesNotRepeatTheQuestionsListedAboveIt() {
+        let reply = answered("a", "Save?", "Where?")
+        #expect(TranscriptMark.marks(in: [ask("q", "Save?", "Where?"), reply]).map(\.text) == ["Save?", "Where?", "Yes, Yes"])
+        // Without the card, the reply is all there is to say what was asked.
+        #expect(TranscriptMark.marks(in: [reply]).first?.text.contains("Save?") == true)
+    }
+
+    @Test func anOpenQuestionGetsADashWhereverTheReaderIs() {
+        let prompts = (0..<20).map { said("p\($0)", "\($0)") }
+        var outline = TranscriptOutline(marks: TranscriptMark.marks(in: prompts + [ask("q", "Save?", "Where?")]))
+        // One for the card, though the list has both questions.
+        #expect(outline.marks.count == 22 && outline.stops.count == 21)
+        outline.current = 20
+        let end = outline.window(limit: 7)
+        #expect(end.filter { outline.flagsQuestion($0, in: end) } == [20])
+        // Out of the pill's sight, the dash nearest to it says so.
+        outline.current = 0
+        let start = outline.window(limit: 7)
+        #expect(start.filter { outline.flagsQuestion($0, in: start) } == [6])
+        let done = TranscriptOutline(marks: TranscriptMark.marks(in: prompts + [ask("q", "Save?"), answered("a", "Save?")]))
+        #expect(done.stops.count == 21 && !done.stops.contains { done.marks[$0].kind != .prompt })
+    }
+
+    @Test func pickingAQuestionGoesToItsCardAndAnsweringKeepsTheFocus() throws {
+        let rows = turns(6) + [ask("q", "Save?", "Where?")] + turns(12).suffix(18)
+        let (_, scroll) = window(rows)
+        let marks = scroll.marks
+        let index = try #require(marks.shown.marks.firstIndex { $0.text == "Where?" })
+        marks.onPick(marks.shown.marks[index])
+        let doc = scroll.transcriptDocumentView
+        let y = try #require(doc.rowTop("q"))
+        #expect(scroll.contentView.bounds.intersects(CGRect(x: 0, y: y, width: 10, height: 10)))
+
+        let asked = turns(6) + [ask("q", "Save?", "Where?")]
+        doc.setItems(asked, pinToBottom: false)
+        marks.refresh()
+        let open = try #require(marks.shown.marks.lastIndex { $0.isOpenQuestion })
+        #expect(marks.focusMark(at: open))
+        let child = try #require(marks.accessibilityFocusedUIElement as? TranscriptMarkAccessibilityElement)
+        #expect(child.accessibilityLabel() == "Open question: Where?")
+        doc.setItems(asked + [answered("a", "Save?", "Where?")], pinToBottom: false)
+        marks.refresh()
+        #expect(marks.focusedIndex == open)
+        #expect(marks.shown.marks[open].accessibilityLabel == "Answered question: Where?")
+    }
 }

@@ -2,38 +2,84 @@ import AppKit
 
 /// Something in a long transcript worth going back to.
 struct TranscriptMark: Equatable {
-    enum Kind { case prompt, picture, failure }
+    enum Kind: Equatable { case prompt, question(QuestionState), picture, failure }
+
+    /// What became of a question the agent asked with `ask_user`.
+    enum QuestionState {
+        case open, answered
+        /// The reader wrote something else instead of answering, which takes the question down.
+        case passed
+    }
+
+    /// A mark whatever its text or state is now.
+    struct ID: Hashable {
+        let rowID: String
+        let part: Int
+    }
 
     let kind: Kind
     /// The row it is in.
     let rowID: String
+    /// Which of its row's marks it is: one card can ask several questions.
+    var part = 0
     let text: String
+
+    var id: ID { ID(rowID: rowID, part: part) }
+    var isOpenQuestion: Bool { kind == .question(.open) }
 
     /// What `items` have to offer, in order. Only what the reader can see counts: a failure
     /// folded away with finished work was dealt with.
     static func marks(in items: [TranscriptItem]) -> [TranscriptMark] {
-        items.compactMap { item in
-            switch item.payload {
-            case .prompt(_, let text, false) where item.promptSource.isEmpty:
-                return TranscriptMark(kind: .prompt, rowID: item.id, text: line(PromptImages.excerpt(text)))
-            case .prose(let markdown, let definitions, _, _, _, _)
-                where TranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions) > 0:
-                return TranscriptMark(kind: .picture, rowID: item.id, text: "Picture")
-            case .codeBlock:
-                switch item.figure {
-                case .chart(let spec): return TranscriptMark(
-                    kind: .picture, rowID: item.id, text: spec.title.isEmpty ? "Chart" : spec.title)
-                case .drawing(let drawing): return TranscriptMark(kind: .picture, rowID: item.id, text: line(drawing.title ?? "Drawing"))
-                case .comparison(let spec): return TranscriptMark(
-                    kind: .picture, rowID: item.id, text: spec.isPair ? "Before and after" : "Comparison (\(spec.sides.count))")
-                default: return nil
-                }
-            case .note(let text, .error):
-                return TranscriptMark(kind: .failure, rowID: item.id, text: line(text))
-            case .status(.failed):
-                return TranscriptMark(kind: .failure, rowID: item.id, text: "The turn failed")
+        let lastMessage = items.lastIndex(where: \.isReadersMessage) ?? -1
+        let asked = Set(items.flatMap(\.inlineQuestions).map(\.question))
+        return items.indices.flatMap { index -> [TranscriptMark] in
+            let item = items[index]
+            if item.inlineQuestions.isEmpty { return mark(for: item, asked: asked).map { [$0] } ?? [] }
+            return questions(at: index, in: items, lastMessage: lastMessage)
+        }
+    }
+
+    private static func questions(at index: Int, in items: [TranscriptItem], lastMessage: Int) -> [TranscriptMark] {
+        let asked = items[index].inlineQuestions
+        let replies = items.replies(toQuestionsAt: index)
+        let unanswered: QuestionState = lastMessage >= replies.end ? .passed : .open
+        return zip(asked, InlineQuestions.matched(replies.answers, to: asked)).enumerated().map { part, pair in
+            TranscriptMark(
+                kind: .question(pair.1 == nil ? unanswered : .answered), rowID: items[index].id, part: part,
+                text: line(pair.0.question))
+        }
+    }
+
+    /// A reply that repeats questions among those `asked`, which the list has already, as just
+    /// its answers.
+    private static func answers(in text: String, asked: Set<String>) -> String? {
+        guard !asked.isEmpty, let batch = AnsweredQuestion.parse(text),
+              batch.allSatisfy({ asked.contains($0.question) }) else { return nil }
+        return batch.map(\.plainAnswer).joined(separator: ", ")
+    }
+
+    private static func mark(for item: TranscriptItem, asked: Set<String>) -> TranscriptMark? {
+        switch item.payload {
+        case .prompt(_, let text, false) where item.promptSource.isEmpty:
+            return TranscriptMark(
+                kind: .prompt, rowID: item.id, text: line(answers(in: text, asked: asked) ?? PromptImages.excerpt(text)))
+        case .prose(let markdown, let definitions, _, _, _, _)
+            where TranscriptMarkdown.localImageCount(markdown, referenceDefinitions: definitions) > 0:
+            return TranscriptMark(kind: .picture, rowID: item.id, text: "Picture")
+        case .codeBlock:
+            switch item.figure {
+            case .chart(let spec): return TranscriptMark(
+                kind: .picture, rowID: item.id, text: spec.title.isEmpty ? "Chart" : spec.title)
+            case .drawing(let drawing): return TranscriptMark(kind: .picture, rowID: item.id, text: line(drawing.title ?? "Drawing"))
+            case .comparison(let spec): return TranscriptMark(
+                kind: .picture, rowID: item.id, text: spec.isPair ? "Before and after" : "Comparison (\(spec.sides.count))")
             default: return nil
             }
+        case .note(let text, .error):
+            return TranscriptMark(kind: .failure, rowID: item.id, text: line(text))
+        case .status(.failed):
+            return TranscriptMark(kind: .failure, rowID: item.id, text: "The turn failed")
+        default: return nil
         }
     }
 
@@ -41,6 +87,9 @@ struct TranscriptMark: Equatable {
     var symbol: String? {
         switch kind {
         case .prompt: return nil
+        case .question(.open): return "questionmark.circle.fill"
+        case .question(.answered): return "checkmark"
+        case .question(.passed): return "bubble.left"
         case .picture: return "photo"
         case .failure: return "exclamationmark.triangle"
         }
@@ -49,6 +98,9 @@ struct TranscriptMark: Equatable {
     var accessibilityKindLabel: String {
         switch kind {
         case .prompt: return "Prompt"
+        case .question(.open): return "Open question"
+        case .question(.answered): return "Answered question"
+        case .question(.passed): return "Question passed over"
         case .picture: return "Picture"
         case .failure: return "Failure"
         }
@@ -66,8 +118,8 @@ struct TranscriptMark: Equatable {
 /// What a transcript has to go to, and where the reader is among it.
 struct TranscriptOutline: Equatable {
     var marks: [TranscriptMark] = []
-    /// The marks the pill has a dash for, as indices into `marks`: the prompts, or everything
-    /// where there are too few prompts to tell places apart.
+    /// The marks the pill has a dash for, as indices into `marks`: the prompts and each card
+    /// with an open question, or everything where there are too few prompts to tell places apart.
     var stops: [Int] = []
     /// The one being read, as an index into `stops`.
     var current: Int?
@@ -79,8 +131,22 @@ struct TranscriptOutline: Equatable {
 
     init(marks: [TranscriptMark]) {
         self.marks = marks
-        let prompts = marks.indices.filter { marks[$0].kind == .prompt }
-        stops = prompts.count > 1 ? prompts : Array(marks.indices)
+        guard marks.count(where: { $0.kind == .prompt }) > 1 else {
+            stops = Array(marks.indices)
+            return
+        }
+        var asking: Set<String> = []
+        stops = marks.indices.filter {
+            marks[$0].kind == .prompt || (marks[$0].isOpenQuestion && asking.insert(marks[$0].rowID).inserted)
+        }
+    }
+
+    /// Whether `stop`'s dash says a question is open: its own, or one past the end of the dashes
+    /// drawn in `window` that it is the nearest to.
+    func flagsQuestion(_ stop: Int, in window: Range<Int>) -> Bool {
+        let lower = stop == window.lowerBound ? 0 : stop
+        let upper = stop == window.upperBound - 1 ? stops.count - 1 : stop
+        return stops[lower...upper].contains { marks[$0].isOpenQuestion }
     }
 
     /// The stops drawn when there are more than `limit`: those around the current one.
@@ -131,8 +197,9 @@ final class TranscriptMarkAccessibilityElement: NSAccessibilityElement {
 }
 
 /// A small pill on the transcript's right edge with a dash for each prompt, the one being read
-/// in bold. Pointing at it, or giving it keyboard focus, opens a card listing the prompts,
-/// pictures and failures; clicking one or pressing Return goes there.
+/// in bold, and a colored one for an open question. Pointing at it, or giving it keyboard focus,
+/// opens a card listing the prompts, questions, pictures and failures; clicking one or pressing
+/// Return goes there.
 final class TranscriptMarksView: NSView {
     /// Everything there is to go to. Asked when the rows change.
     var outline: () -> TranscriptOutline = { .init() }
@@ -218,17 +285,16 @@ final class TranscriptMarksView: NSView {
     private func show(_ updated: TranscriptOutline) {
         guard updated != shown else { return }
         let marksChanged = updated.marks != shown.marks
-        let isSameList = updated.marks.starts(with: shown.marks)
-        let focused = focusedIndex.map { shown.marks[$0] }
+        // An answer changes how a question looks, not what is listed.
+        let isSameList = updated.marks.lazy.map(\.id).starts(with: shown.marks.lazy.map(\.id))
+        let focused = focusedIndex.map { shown.marks[$0].id }
         shown = updated
         pill.outline = updated
         card.list.outline = updated
         guard marksChanged else { return }
         accessibilityElementsCache = []
         // The same mark, wherever it is now: its text may have changed too.
-        focusedIndex = focused.flatMap { old in
-            updated.marks.firstIndex { $0.rowID == old.rowID && $0.kind == old.kind }
-        }
+        focusedIndex = focused.flatMap { old in updated.marks.firstIndex { $0.id == old } }
         hoveredIndex = nil
         update()
         arrange()
@@ -416,7 +482,7 @@ final class TranscriptMarksView: NSView {
 
     override func isAccessibilityElement() -> Bool { !shown.marks.isEmpty }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { "Prompts in this conversation" }
+    override func accessibilityLabel() -> String? { "Prompts and questions in this conversation" }
 
     override func accessibilityChildren() -> [Any]? {
         if accessibilityElementsCache.count != shown.marks.count {
@@ -476,11 +542,14 @@ private final class MarkPill: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let theme else { return }
-        for (place, stop) in outline.window(limit: Self.maxDashes).enumerated() {
+        let window = outline.window(limit: Self.maxDashes)
+        for (place, stop) in window.enumerated() {
             let isCurrent = stop == outline.current
             let size = CGSize(width: isCurrent ? 10 : 6, height: 2)
             let y = Self.padding + CGFloat(place) * Self.pitch
-            theme.foreground.withAlphaComponent(isCurrent ? 1 : 0.28).setFill()
+            let color = outline.flagsQuestion(stop, in: window)
+                ? theme.palette.color(.attention) : theme.foreground.withAlphaComponent(isCurrent ? 1 : 0.28)
+            color.setFill()
             NSBezierPath(
                 roundedRect: CGRect(
                     x: bounds.midX - size.width / 2, y: y - size.height / 2, width: size.width, height: size.height),
@@ -563,9 +632,12 @@ private final class MarkCard: NSView {
 private final class MarkList: NSView {
     static let rowHeight: CGFloat = 30
     private static let paddingX: CGFloat = 10
-    /// Pictures and failures sit under the prompt they belong to, after a symbol.
+    /// Questions, pictures and failures sit under the prompt they belong to, after a symbol.
     private static let symbolSide: CGFloat = 20
     private static let font = NSFont.systemFont(ofSize: 13)
+    private static let openFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+
+    private static func font(for mark: TranscriptMark) -> NSFont { mark.isOpenQuestion ? openFont : font }
 
     var theme: TranscriptTheme? { didSet { needsDisplay = true } }
     var outline = TranscriptOutline() {
@@ -583,7 +655,7 @@ private final class MarkList: NSView {
     var naturalWidth: CGFloat {
         if let measuredWidth { return measuredWidth }
         let width = outline.marks.map { mark in
-            ceil((mark.text as NSString).size(withAttributes: [.font: Self.font]).width)
+            ceil((mark.text as NSString).size(withAttributes: [.font: Self.font(for: mark)]).width)
                 + (mark.symbol == nil ? 0 : Self.symbolSide)
         }.max() ?? 0
         measuredWidth = width + Self.paddingX * 2 + 2
@@ -617,21 +689,30 @@ private final class MarkList: NSView {
                 x: Self.paddingX, y: row.minY + ((row.height - textHeight) / 2).rounded(),
                 width: row.width - Self.paddingX * 2, height: textHeight)
             if let symbol = mark.symbol {
-                drawSymbol(symbol, color: mark.kind == .failure ? theme.palette.color(.error) : theme.secondaryForeground,
+                drawSymbol(symbol, colors: symbolColors(mark, theme),
                            in: CGRect(x: text.minX, y: row.minY, width: Self.symbolSide, height: row.height))
                 text.origin.x += Self.symbolSide
                 text.size.width -= Self.symbolSide
             }
             (mark.text as NSString).draw(with: text, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
-                .font: Self.font, .paragraphStyle: style,
-                .foregroundColor: mark.kind == .prompt ? theme.foreground : theme.secondaryForeground,
+                .font: Self.font(for: mark), .paragraphStyle: style,
+                .foregroundColor: mark.kind == .prompt || mark.isOpenQuestion ? theme.foreground : theme.secondaryForeground,
             ])
         }
     }
 
-    private func drawSymbol(_ name: String, color: NSColor, in rect: CGRect) {
+    private func symbolColors(_ mark: TranscriptMark, _ theme: TranscriptTheme) -> [NSColor] {
+        switch mark.kind {
+        case .failure: return [theme.palette.color(.error)]
+        // The ?, then the disc it is on.
+        case .question(.open): return [theme.floatingFill, theme.palette.color(.attention)]
+        case .prompt, .question, .picture: return [theme.secondaryForeground]
+        }
+    }
+
+    private func drawSymbol(_ name: String, colors: [NSColor], in rect: CGRect) {
         let look = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-            .applying(.init(paletteColors: [color]))
+            .applying(.init(paletteColors: colors))
         guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(look) else { return }
         image.draw(
