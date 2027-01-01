@@ -272,6 +272,21 @@ struct ModelsTests {
         #expect(open(rows + [Row(id: "u", kind: "thinking", text: "**Ch", state: "running")]) == ["u"])
         // Blocks of thinking in a row are read as one thought.
         #expect(open(rows + [row("u", "thinking", state: "done"), row("v", "thinking", state: "running")]) == ["u", "v"])
+        // One that opens with a title starts anew, and so does prose after a title.
+        func thought(_ id: String, _ text: String) -> Row { Row(id: id, kind: "thinking", text: text, state: "done") }
+        #expect(open(rows + [thought("u", "**Plan**\n\nBody"), thought("v", "**Next**\n\nBody")]) == ["v"])
+        #expect(open(rows + [thought("u", "**Plan**"), thought("v", "Prose")]) == ["v"])
+        // Blank text says nothing.
+        #expect(open(rows + [thought("u", "\n"), Row(id: "v", kind: "answer", text: "\n\n", final: false)]) == ["t"])
+    }
+
+    @Test func aWarningDoesNotMoveAnOpenThoughtAboveAnEarlierAnswer() {
+        let rows = [row("ask", "prompt"), row("a", "tool", state: "done"), row("m", "answer", final: true),
+                    row("t", "thinking", state: "done"), row("b", "tool", state: "running"),
+                    row("retry", "note", state: "warning")]
+        let live = TranscriptItem.items(rows, isWorking: true).map(\.id)
+        #expect(live.prefix(5) == ["ask", "work after ask", "m", "work after m", "retry"])
+        #expect(TranscriptItem.items(rows, isWorking: false).map(\.id) == ["ask", "work after ask", "m", "retry"])
     }
 
     @Test func aLongConversationIsLaidOutFromItsLatestTurns() {

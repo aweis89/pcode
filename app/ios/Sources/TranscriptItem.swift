@@ -203,14 +203,21 @@ enum TranscriptItem: Identifiable, Equatable {
 
     /// The thoughts that stay open when thinking collapses on its own: the latest, over the
     /// calls it led to, until another thought, a message or the end of the turn. As on the Mac
-    /// (`movesOnFromThought`), where blocks of thinking in a row are one thought.
+    /// (`movesOnFromThought`), where prose thought in several blocks is one thought
+    /// (`thoughtContinued`) and a title starts another.
     private static func awakeThoughts(in rows: [Row]) -> Set<String> {
         var awake: Set<String> = []
+        var joinsEarlier = true
         for row in rows.reversed() {
+            // Blank text, or a title without words yet, doesn't take the last thought's place.
+            if row.kind == "thinking" || row.kind == "answer",
+               row.text.allSatisfy(\.isWhitespace) || row.kind == "thinking" && row.thoughtCaption == "" { continue }
             switch row.kind {
             case "thinking":
-                // A title without words yet has nothing to take the place of the last thought.
-                if row.thoughtCaption != "" { awake.insert(row.id) }
+                let isTitle = row.thoughtCaption != nil
+                guard awake.isEmpty || joinsEarlier && !isTitle else { return awake }
+                awake.insert(row.id)
+                joinsEarlier = !isTitle && row.text.first { !$0.isWhitespace }.map { !"*_#".contains($0) } == true
             case "prompt", "answer": return awake
             case "note" where ["failed", "stopped"].contains(row.state): return awake
             default: if !awake.isEmpty { return awake }
@@ -240,7 +247,8 @@ enum TranscriptItem: Identifiable, Equatable {
                 return
             }
             // Steps after the answer they belong to join the ones before it.
-            if joins, !isRunning, case .answer(let answer) = items.last,
+            // Not while a thought among them is open: it would move above that answer.
+            if joins, !isRunning, !steps.contains(where: { awake.contains($0.id) }), case .answer(let answer) = items.last,
                answer.final == true, items.count > 1, case .work(var work) = items[items.count - 2] {
                 work.steps += steps
                 items[items.count - 2] = .work(work)
