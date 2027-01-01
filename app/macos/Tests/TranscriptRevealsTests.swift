@@ -49,7 +49,11 @@ struct TranscriptRevealsTests {
         doc.reveals.paceMode = .typed
         let reducer = TranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        // A retried request can start thinking before the previous text gets a Message.
+        reducer.apply(.textDelta("A draft with a final word"), reveal: true)
         reducer.apply(.thinkingDelta("Checking the first part"), reveal: true)
+        #expect(doc.liveTurn.message == nil)
+        #expect(doc.items.contains { $0.kind == .prose && $0.plainText.contains("final word") })
         let id = try #require(doc.items.first(where: \.isStreamingThought)?.id)
         let card = try #require(doc.subviews.compactMap { $0 as? ThinkingCardView }.first)
         #expect(card.primaryTextView?.inkSweepFrontier != nil)
