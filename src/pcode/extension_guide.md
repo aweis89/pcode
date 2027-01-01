@@ -227,7 +227,8 @@ banner instead. Use it for one short sentence nobody needs to read again, and
 `pcode.ui.request_reload()` asks for `/reload` once the terminal is idle, for a
 command that changes what `setup` contributes (see the bundled `browser.py`,
 whose `/browser` adds tools). Mid-turn it waits for the turn to end, so
-the running turn keeps the tools it started with. It raises `ValueError` without
+the running turn keeps the tools it started with, and the user is told so unless
+you pass `quiet=True`. It raises `ValueError` without
 a live model session, so call it before changing state. State that must survive the reload cannot live in the
 extension module, which is re-imported.
 

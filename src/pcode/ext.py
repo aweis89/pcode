@@ -133,7 +133,7 @@ class ExtensionUI:
     def __init__(
         self,
         notify: Notify | None = None,
-        request_reload: Callable[[], None] | None = None,
+        request_reload: Callable[..., None] | None = None,
         browser_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
         confirm: Callable[[str, str, str, str, str], Awaitable[bool]] | None = None,
         workspace_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
@@ -163,17 +163,17 @@ class ExtensionUI:
         if self._notify is not None:
             self._notify(str(text), FLASH)
 
-    def request_reload(self) -> None:
+    def request_reload(self, *, quiet: bool = False) -> None:
         """Ask for `/reload` once the terminal is idle.
 
         For an extension whose contributions depend on state a command just
         changed: `setup` runs again and the agent is rebuilt around the same
         conversation. Called mid-turn, it waits for the turn to end, so the
-        current turn keeps the old tools. Raises `ValueError` without a live
-        model session.
+        current turn keeps the old tools; the user is told so unless `quiet`.
+        Raises `ValueError` without a live model session.
         """
         if self._request_reload is not None:
-            self._request_reload()
+            self._request_reload(**({"quiet": True} if quiet else {}))
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         """Send a browser action to the attached Pcode.app."""

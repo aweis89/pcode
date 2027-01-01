@@ -326,6 +326,38 @@ struct ComposerTests {
         #expect(session.pendingApproval?.id == ordinary)
     }
 
+    /// Each button answers for itself, and a question the agent gave up on goes away
+    /// without touching the one shown after it.
+    @Test @MainActor func aBrowserRequestReportsThePick() throws {
+        let session = ComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PromptHistory(drafts: nil))
+        defer { session.stop() }
+        var replies: [String] = []
+        func ask(_ id: String) {
+            session.askForBrowser(id: id, reason: "look\u{202e}") {
+                replies.append($0["choice"] as? String ?? "none given")
+            }
+        }
+        for (choice, reply) in [
+            (PendingApproval.Choice.accept, "live"), (.alternative, "own"), (.decline, "none"), (.cancel, "none given"),
+        ] {
+            ask("a")
+            let card = try #require(session.pendingApproval)
+            #expect(card.detail == "What for: look\\u{202e}")
+            session.resolveApproval(choice, id: card.id)
+            #expect(replies.last == reply)
+        }
+        ask("b")
+        let card = try #require(session.pendingApproval).id
+        ask("c")  // Never replaces the one shown.
+        #expect(replies.last == "none given" && session.pendingApproval?.id == card)
+        session.endBrowserRequest(id: "a")
+        #expect(session.pendingApproval?.id == card)
+        session.endBrowserRequest(id: "b")
+        #expect(session.pendingApproval == nil && replies.count == 6)
+    }
+
     /// The host sends the reason as prose and the command separately, so the card can show
     /// the command verbatim in monospace; older hosts omit `code` and still get a card.
     @Test @MainActor func confirmCarriesTheCommandSeparatelyFromTheReason() throws {

@@ -1196,9 +1196,8 @@ class HostView:
                 "error": "The browser requires an attached Pcode.app window.",
             }
         last_error = "The browser requires Pcode.app."
-        wait_ctx = (
-            self._host.awaiting_user() if action in {"live_request"} else contextlib.nullcontext()
-        )
+        asks = action in {"live_request", "ask"}
+        wait_ctx = self._host.awaiting_user() if asks else contextlib.nullcontext()
         with wait_ctx:
             for client in candidates:
                 try:

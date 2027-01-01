@@ -499,6 +499,9 @@ struct ApprovalCard: View {
                     NoticeActionButton(title: "Cancel") { choose(.cancel) }
                 }
                 NoticeActionButton(title: approval.denyLabel) { choose(.decline) }
+                if let alternative = approval.alternativeLabel {
+                    NoticeActionButton(title: alternative) { choose(.alternative) }
+                }
                 if let always = approval.alwaysLabel {
                     NoticeActionButton(title: always) { choose(.always) }
                 }

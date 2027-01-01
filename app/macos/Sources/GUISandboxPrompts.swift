@@ -13,7 +13,7 @@ extension GUISandboxSession {
                 allow: "Allow for This Session", always: app.bundleID == nil ? nil : "Always Allow", deny: "Don't Allow"
             ) { choice in
                 switch choice {
-                case .accept: decide(.session)
+                case .accept, .alternative: decide(.session)
                 case .always: decide(.always)
                 case .decline: decide(.no)
                 case .cancel: decide(nil)  // Dismissed or replaced, not refused.
@@ -28,7 +28,7 @@ extension GUISandboxSession {
                 allow: "Open System Settings", deny: "Not Now"
             ) { choice in
                 switch choice {
-                case .accept, .always: decide(true)
+                case .accept, .always, .alternative: decide(true)
                 case .decline: decide(false)
                 case .cancel: decide(nil)
                 }

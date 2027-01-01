@@ -7,11 +7,15 @@ around it, and a fake page stands in for the launched browser.
 import asyncio
 import os
 import socket
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 import pcode.browser as browser_state
@@ -41,14 +45,24 @@ def browser_extension(workspace, ui=None):
     return loaded, extension
 
 
-def test_off_by_default_contributes_only_the_command(tmp_path):
+def test_off_by_default_offers_a_deferred_browser(tmp_path):
     loaded, extension = browser_extension(tmp_path)
-    assert extension.capabilities == []
-    assert extension.subagents == []
+    (capability, *_) = extension.capabilities
+    assert (capability.id, capability.defer_loading) == ("browser", True)
+    assert extension.subagents == loaded.subagents == []
     assert [c.name for c in extension.commands] == ["/browser"]
-    assert extension.summary() == "/browser"
-    assert loaded.subagents == []
     assert len(extension.closers) == 1
+
+
+def test_offering_a_browser_does_not_import_playwright(tmp_path):
+    """Every session offers it, and the import takes about 0.4 s."""
+    script = (
+        "import sys; from pathlib import Path; from pcode.ext import load_extensions\n"
+        "loaded = load_extensions(Path(sys.argv[1]))\n"
+        "assert any(c.id == 'browser' for c in loaded.capabilities)\n"
+        "assert 'playwright' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -835,8 +849,6 @@ def test_extension_closers_run_on_exit():
 
 def test_subagent_reaches_delegate_task(tmp_path, monkeypatch):
     """The generic plumbing: any extension can add a delegate beside the worker."""
-    from pydantic_ai import Agent
-
     from pcode.ext import ExtensionAPI
 
     monkeypatch.delenv("EXA_API_KEY", raising=False)
@@ -1334,3 +1346,193 @@ def test_harness_browser_internals_still_exist():
         "governed_by_navigation"
         in inspect.signature(PlaywrightBrowserToolset._in_operation).parameters
     )
+
+
+class _LiveBrowser:
+    """Stands in for the hidden Chrome and its relay."""
+
+    agent_url = "http://127.0.0.1:1"
+    running = introduced = True
+    reopened = False
+    viewers = (object(),)
+
+    def __init__(self, workspace, error=None):
+        self.ensure = AsyncMock(return_value=False, side_effect=error)
+        self.close = AsyncMock()
+
+
+class _App:
+    """Pcode.app answering `browser_action`, and what the session's UI was told."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.actions = []
+        self.reloads = []
+        self.notices = []
+        self.ui = ExtensionUI(
+            lambda text, level: self.notices.append((level, text)),
+            lambda **kwargs: self.reloads.append(kwargs),
+            browser_action=self.act,
+        )
+
+    async def act(self, action, params):
+        self.actions.append((action, params))
+        if action != "ask":
+            return {"ok": True}
+        answer = self.answers.pop(0)
+        return await answer() if callable(answer) else answer
+
+
+def _run_offered(tmp_path, app, *calls):
+    """An agent loading the offered browser and making `calls`, all in one turn."""
+    _, extension = browser_extension(tmp_path, app.ui)
+    steps = [("load_capability", {"id": "browser"}), *calls]
+    results = []
+
+    def respond(messages, info):
+        results.extend(
+            part.content
+            for part in messages[-1].parts
+            if getattr(part, "part_kind", "") == "tool-return"
+        )
+        if not steps:
+            return ModelResponse([TextPart("done")])
+        return ModelResponse([ToolCallPart(*steps.pop(0))])
+
+    async def scenario():
+        agent = Agent(capabilities=extension.capabilities)
+        await agent.run("hi", model=FunctionModel(respond))
+        await asyncio.sleep(0)  # For what was spawned.
+
+    asyncio.run(scenario())
+    return results[1:]
+
+
+REQUEST = ("browser_request", {"reason": "check the page"})
+NAVIGATE = ("navigate", {"url": "https://example.com"})
+
+
+@pytest.fixture
+def navigated(fresh_state, monkeypatch):
+    """The URLs the session's own toolset was sent to, with no browser behind it."""
+    urls = []
+    opened = BrowserState.open
+
+    def open_(self):
+        toolset = opened(self)
+
+        async def navigate(url, timeout_ms=None):
+            urls.append(url)
+            return f"at {url}"
+
+        toolset.tools["navigate"].function = navigate
+        toolset.tools["navigate"].function_schema.function = navigate
+        return toolset
+
+    monkeypatch.setattr(BrowserState, "open", open_)
+    monkeypatch.setattr(BrowserState, "arm", AsyncMock())
+    return urls
+
+
+def test_the_users_pick_works_in_the_same_turn(tmp_path, fresh_state, monkeypatch, navigated):
+    monkeypatch.setattr("pcode.live_browser.LiveBrowser", _LiveBrowser)
+    app = _App({"ok": True, "choice": "live"})
+    before, granted, page, again = _run_offered(tmp_path, app, NAVIGATE, REQUEST, NAVIGATE, REQUEST)
+    assert "`browser_request` asks the user" in before
+    assert granted.startswith("The browser is on, live in Pcode.app")
+    assert "browser_request_human" in granted  # How to use the one they picked.
+    assert page == "at https://example.com" and navigated == ["https://example.com"]
+    assert again.startswith("The browser is on, live")  # And didn't ask twice.
+    (ask,) = [params for action, params in app.actions if action == "ask"]
+    assert ask["reason"] == "check the page"
+    assert fresh_state.enabled and fresh_state.live is not None
+    assert app.reloads == [{"quiet": True}]
+
+
+def test_picking_their_own_browser_attaches_to_it(tmp_path, fresh_state, monkeypatch, navigated):
+    monkeypatch.setenv("PCODE_BROWSER_CDP_URL", "http://127.0.0.1:9222")
+    app = _App({"ok": True, "choice": "own"})
+    granted, page = _run_offered(tmp_path, app, REQUEST, NAVIGATE)
+    assert "attached to yours" in granted and "user's own Chrome" in granted
+    assert page == "at https://example.com"
+    assert fresh_state.attached and fresh_state.live is None
+    assert [level for level, _ in app.notices] == ["warning"]
+
+
+def test_their_own_browser_without_remote_debugging(tmp_path, fresh_state, monkeypatch):
+    monkeypatch.setattr(browser_state, "running_chrome_url", lambda: None)
+    app = _App({"ok": True, "choice": "own"})
+    _, extension = browser_extension(tmp_path, app.ui)
+    request = extension.capabilities[0].get_toolset().toolsets[0].tools["browser_request"]
+    monkeypatch.setitem(
+        request.function.__globals__, "show_remote_debugging_toggle", lambda: "Edge"
+    )
+    reply = asyncio.run(request.function(SimpleNamespace(), "look"))
+    assert "opened the page with the switch in Edge" in reply
+    assert not fresh_state.enabled and not fresh_state.attach and app.reloads == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ({"ok": True, "choice": "none"}, "chose not to give you a browser"),
+        ({"ok": False, "error": "The browser requires Pcode.app."}, "could not be asked"),
+    ],
+)
+def test_without_a_pick_nothing_opens(tmp_path, fresh_state, answer, said):
+    app = _App(answer)
+    refused, page = _run_offered(tmp_path, app, REQUEST, NAVIGATE)
+    assert said in refused and "No browser is open" in page
+    assert not fresh_state.enabled and fresh_state.session is None and app.reloads == []
+
+
+def test_a_browser_that_fails_to_open_leaves_nothing_behind(
+    tmp_path, fresh_state, monkeypatch, navigated
+):
+    made = []
+
+    def broken(workspace):
+        made.append(_LiveBrowser(workspace, RuntimeError("no Chrome found")))
+        return made[0]
+
+    monkeypatch.setattr("pcode.live_browser.LiveBrowser", broken)
+    app = _App({"ok": True, "choice": "live"})
+    (failed,) = _run_offered(tmp_path, app, REQUEST)
+    assert failed == "The browser could not be opened: no Chrome found"
+    assert not fresh_state.enabled and fresh_state.session is fresh_state.live is None
+    made[0].close.assert_awaited_once()
+
+
+def test_one_they_opened_while_asked_is_used(tmp_path, fresh_state, monkeypatch, navigated):
+    async def opened_from_the_title_bar():
+        fresh_state.live = _LiveBrowser(tmp_path)
+        fresh_state.open()
+        fresh_state.enabled = True
+        return {"ok": True, "choice": "own"}
+
+    app = _App(opened_from_the_title_bar)
+    (granted,) = _run_offered(tmp_path, app, REQUEST)
+    assert "live in Pcode.app" in granted and not fresh_state.attach and app.reloads == []
+
+
+def test_a_message_or_the_clis_limit_takes_the_question_down(tmp_path, fresh_state, monkeypatch):
+    async def never():
+        await asyncio.Event().wait()
+
+    for model, steered, said in [(None, True, "A message arrived"), ("cli", False, "not answered")]:
+        app = _App(never)
+        _, extension = browser_extension(tmp_path, app.ui)
+        request = extension.capabilities[0].get_toolset().toolsets[0].tools["browser_request"]
+        names = request.function.__globals__
+        monkeypatch.setitem(names, "runs_own_loop", lambda model: model == "cli")
+        monkeypatch.setitem(names, "MAX_WAIT_SECONDS", 0.05)
+        monkeypatch.setattr("pcode.steering.steering_pending", lambda ctx: steered and app.actions)
+
+        async def scenario(request=request, model=model):
+            reply = await request.function(SimpleNamespace(model=model), "look")
+            await asyncio.sleep(0.01)
+            return reply
+
+        assert said in asyncio.run(scenario())
+        (ask, end) = app.actions
+        assert end == ("ask_end", {"id": ask[1]["id"]})
