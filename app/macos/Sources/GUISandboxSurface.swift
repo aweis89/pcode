@@ -53,7 +53,7 @@ struct GUIStageLayout: Equatable {
 enum GUIStageOutline: Equatable {
     case idle, agent, recording, held
 
-    /// Holding the apps ends a recording. One under way outranks the agent, which the toolbar names.
+    /// Holding the apps ends a recording. One under way outranks the agent, since only the agent records.
     static func resolve(held: Bool, recording: Bool, userDriving: Bool, agentActive: Bool) -> Self {
         if held { return .held }
         if recording { return .recording }
