@@ -238,6 +238,17 @@ import Testing
         #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond.", "**Checking pins**", "Third."])
     }
 
+    /// Folded, a short list fits the preview, but only opening it shows it as a list.
+    @Test func aFoldedListOpensAgain() {
+        reducer.apply(.thinking(text: "- one\n- two", elapsedSeconds: 2), reveal: false)
+        note()
+        #expect(card?.look == .folded)
+        #expect(card?.isExpandable == true)
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .open)
+        #expect(card?.isExpandable == true)
+    }
+
     /// Opening a thought only adds lines: the ones in the preview stay where they are, and
     /// neither the clock nor "Thinking" becoming "Thought" rewraps the text.
     @Test func openingAThoughtLeavesItsFirstLinesInPlace() throws {
@@ -257,6 +268,10 @@ import Testing
         #expect(lines(.folded, ThinkingPayload(text: Self.long, elapsedSeconds: 6)) == open)
         #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 9)) == open)
         #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 10)) == open)
+        // Past a minute it makes more room once, not with each tick.
+        let minute = lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 61))
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 88)) == minute)
+        #expect(lines(.open, ThinkingPayload(text: Self.long, elapsedSeconds: 754)) == minute)
         // A list goes under the label, settled or not.
         for streaming in [false, true] {
             let list = lines(.live, ThinkingPayload(text: "- one\n- two", isStreaming: streaming, elapsedSeconds: 6))

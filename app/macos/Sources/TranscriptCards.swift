@@ -1005,9 +1005,10 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let labelTextHeight = label.configure(attributedText: labelText, width: labelWidth)
         let textWidth = max(1, width - Self.textX - Self.leadingInset)
         // Room for the widest usual label, so the text being read doesn't rewrap as the clock
-        // gains a digit or "Thinking" becomes "Thought".
+        // gains a digit or "Thinking" becomes "Thought". It gets more room once, at a minute.
         let widest = Self.labelText(
-            for: ThinkingPayload(text: "", isStreaming: true, elapsedSeconds: 44), typography: typography, theme: theme)
+            for: ThinkingPayload(text: "", isStreaming: true, elapsedSeconds: (thinking.elapsedSeconds ?? 0) < 59.5 ? 44 : 44 * 60 + 44),
+            typography: typography, theme: theme)
         let runIn = max(labelWidth, ceil(widest.size().width) + 1) + Self.labelGap
         // Folded, even a list runs on as one paragraph.
         let runsIn = look == .folded || !Self.opensWithBlock(thinking.text)
@@ -1023,10 +1024,12 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         let labelHeight = typography.lineHeight(scale: header.lineScale)
         let textY = runsIn ? top : top + labelHeight
         let previewHeight = CGFloat(Self.maxFoldedLines) * typography.lineHeight(scale: Self.bodyScale)
+        // Folding runs paragraphs and list items together, even ones the preview has room for.
+        let losesLines = Self.plainText(of: attributedText).contains(where: \.isNewline)
         isExpandable = look == .folded
             // One the reader folded opens again, even if the preview shows all of it.
-            ? lastPreviewLine != nil || !foldsByItself
-            : !thinking.isStreaming && textY - top + fullHeight > previewHeight + 1
+            ? lastPreviewLine != nil || losesLines || !foldsByItself
+            : !thinking.isStreaming && (losesLines || fullHeight > previewHeight + 1)
         textView.frame = CGRect(x: Self.textX, y: textY, width: textWidth, height: textHeight)
         if let lastPreviewLine { textView.fadeEnd(ofLine: lastPreviewLine) }
         let baseline = (runsIn ? header.firstBaseline(of: textView) : nil)
@@ -1034,7 +1037,8 @@ final class ThinkingCardView: NSView, TranscriptRowHosting {
         label.frame = CGRect(
             x: Self.textX, y: (baseline - (label.firstLineBaseline() ?? 0)).rounded(),
             width: labelWidth, height: labelTextHeight)
-        let height = textY + textHeight + top
+        // No words yet still leaves the label its line.
+        let height = max(textY + textHeight, top + labelHeight) + top
 
         let midY = baseline - header.opticalRise(header.labelFont(typography))
         glyphView.frame = header.glyphFrame(midY: midY, within: height).offsetBy(dx: -header.hang, dy: 0)

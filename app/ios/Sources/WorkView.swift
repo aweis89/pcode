@@ -188,7 +188,7 @@ private struct ThoughtTitles: View {
 /// A written-out thought: small grey text that runs on from its label, as on the Mac
 /// (`ThinkingCardView`).
 private struct ThoughtCard: View {
-    private static let labelGap: CGFloat = 8
+    private static let labelGap: CGFloat = 5
 
     let row: Row
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -198,24 +198,26 @@ private struct ThoughtCard: View {
         return ([name] + (row.seconds.map { [Work.duration($0)] } ?? [])).joined(separator: " ")
     }
 
-    /// What the text makes room for: at least a settled label, so it doesn't rewrap
+    /// What the text makes room for: at least the widest usual label, so it doesn't rewrap
     /// when "Thinking" becomes "Thought 6s".
     private var labelWidth: CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
         let size = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize
         let font = UIFont.systemFont(ofSize: size, weight: .medium)
-        return ["Thought 4s", label].map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
+        return ["Thought 44s", label].map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
     }
 
-    /// A list, a quote or code goes under the label.
-    private var opensWithText: Bool {
+    /// A list, a quote or code goes under the label, and so does any text at the largest sizes,
+    /// where the label leaves no room for a word.
+    private var runsIn: Bool {
+        if typeSize.isAccessibilitySize { return false }
         let opening = row.text.trimmingCharacters(in: .newlines).components(separatedBy: "\n\n")[0]
         guard case .text = MarkdownBlock.parse(opening, isStreaming: row.state == "running").first else { return false }
         return true
     }
 
     var body: some View {
-        let runsIn = opensWithText
+        let runsIn = runsIn
         let layout = runsIn ? AnyLayout(ZStackLayout(alignment: .topLeading)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
         layout {
             Text(label).fontWeight(.medium).foregroundStyle(.secondary)
