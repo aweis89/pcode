@@ -572,7 +572,8 @@ class SessionConnection:
             return
         self._transit = None
         self._cancel_successor = False
-        command = launch.come_back(session_id) if launch.come_back is not None else ""
+        # Before a first prompt nothing was saved, and its host is gone.
+        command = launch.come_back(session_id) if launch.come_back and session_id else ""
         self.transcript.warning(failure + (f" Come back to it with: {command}" if command else ""))
         self._release_typed()
         self.terminal.redraw()
