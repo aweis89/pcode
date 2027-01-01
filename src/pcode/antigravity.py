@@ -74,6 +74,7 @@ from pydantic_ai.usage import RequestUsage
 
 from pcode import claude_notices
 from pcode.acp_backend import AcpBackend
+from pcode.bridged_events import MCP_WRAPPER, unwrapped_call
 from pcode.outside.own import record as record_own
 from pcode.review_policy import known_instruction
 from pcode.secret_redaction import redact_value
@@ -2871,6 +2872,7 @@ class AcpStream(StreamedResponse):
         call_id = str(update.get("toolCallId") or "")
         if not call_id:
             return
+        update = unwrapped_call(update)
         state = self.tools.setdefault(call_id, _ToolState())
         if self.session is not None and call_id in self.session.daemon_tools:
             state.is_daemon = True
@@ -2898,6 +2900,9 @@ class AcpStream(StreamedResponse):
         if state.title and "title" not in args:
             args["title"] = state.title
         has_input = isinstance(raw_input, dict) and bool(raw_input)
+        if known is None and not has_input and status not in {"completed", "failed"}:
+            if update.get("name") == MCP_WRAPPER:
+                return  # Which tool it calls is in the arguments, still to come.
         # The first report may carry no arguments yet (only a title); a later one fills them in.
         if not was_terminal and (known is None or (call_id not in self.call_inputs and has_input)):
             name = known[0] if known else str(update.get("name") or update.get("kind") or "tool")

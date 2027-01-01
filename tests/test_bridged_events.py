@@ -16,7 +16,7 @@ from test_antigravity import fake_agy, mcp_prompt, run  # noqa: F401
 
 from pcode import antigravity_tools, tool_pictures
 from pcode.antigravity import AcpModel
-from pcode.bridged_events import BridgedCalls, bridged_name
+from pcode.bridged_events import BridgedCalls, bridged_name, unwrapped_call
 from pcode.claude_sdk.workspace import CWD_SETTING
 from pcode.ext import ExtensionAPI, ExtensionUI
 from pcode.runtime import ToolStarted, ToolSummary
@@ -68,22 +68,66 @@ def test_only_an_own_loop_clis_pcode_tools_are_bridged_reports():
     assert bridged_name(other) == ""
 
 
-def test_each_bridged_call_hides_one_report_with_its_own_outcome():
+def bridge_ran(calls, call_id, outcome="success", name="job_output"):
+    calls.started(ToolCallPart(name, {}, tool_call_id=call_id))
+    calls.finished(ToolReturnPart(name, "", tool_call_id=call_id, outcome=outcome))
+
+
+def test_each_bridged_call_hides_one_report():
     calls = BridgedCalls()
-    for call_id, outcome in (("a", "success"), ("b", "failed")):
-        calls.started(ToolCallPart("job_output", {}, tool_call_id=call_id))
-        calls.finished(ToolReturnPart("job_output", "", tool_call_id=call_id, outcome=outcome))
+    bridge_ran(calls, "a")
+    bridge_ran(calls, "b", "failed")
     assert not calls.repeats(native("read_session"))
     assert calls.repeats(native("job_output", "failed"))
-    assert not calls.repeats(native("job_output", "failed"))  # Refused before the bridge.
     assert calls.repeats(native("job_output"))
-    assert not calls.repeats(native("job_output"))
+    assert not calls.repeats(native("job_output", "failed"))  # Refused before the bridge.
 
 
-def test_a_report_of_a_call_still_unwinding_is_a_repeat():
+def test_a_timeout_reported_first_hides_no_later_refusal():
     calls = BridgedCalls()
     calls.started(ToolCallPart("job_output", {}, tool_call_id="a"))
     assert calls.repeats(native("job_output", "failed"))
+    calls.finished(ToolReturnPart("job_output", "", tool_call_id="a", outcome="interrupted"))
+    assert not calls.repeats(native("job_output", "failed"))
+
+
+def test_a_call_that_finished_as_the_cli_timed_out_is_a_repeat():
+    calls = BridgedCalls()
+    bridge_ran(calls, "a")
+    assert calls.repeats(native("job_output", "failed"))
+    assert not calls.repeats(native("job_output"))
+
+
+def unwrapped(server):
+    raw = {"ServerName": server, "ToolName": "lookup", "Arguments": {"key": "x"}}
+    return unwrapped_call({"name": "call_mcp_tool", "rawInput": raw})
+
+
+def test_only_pcodes_own_tools_are_unwrapped():
+    ours = unwrapped("pcode")
+    assert (ours["name"], ours["rawInput"]) == ("mcp_pcode_lookup", {"key": "x"})
+    other = unwrapped("github")
+    assert other["name"] == "call_mcp_tool" and other["rawInput"]["ToolName"] == "lookup"
+
+
+@pytest.mark.parametrize("wrapped", ["now", "late"])
+def test_a_tool_called_through_agys_wrapper_shows_once(fake_agy, tmp_path, wrapped):  # noqa: F811
+    def lookup(key: str) -> str:
+        """Look up."""
+        return f"found {key}"
+
+    call = {"name": "lookup", "arguments": {"key": "x"}, "wrapped": wrapped}
+    capabilities = extension(tmp_path, lookup).capabilities()
+    started, settled = run(stream(tmp_path, "MCP " + json.dumps(call), *capabilities))
+    assert (started.name, settled.name) == ("lookup", "lookup")
+    assert json.loads(started.arguments) == {"key": "x"}
+
+
+@pytest.mark.parametrize("wrapped", ["now", "late"])
+def test_a_refused_call_through_agys_wrapper_keeps_its_row(fake_agy, tmp_path, wrapped):  # noqa: F811
+    call = {"name": "nope", "arguments": {"key": "x"}, "wrapped": wrapped}
+    started, settled = run(stream(tmp_path, "MCP " + json.dumps(call)))
+    assert started.name == settled.name == "mcp_pcode_nope" and settled.failed
 
 
 def test_ask_user_shows_once_under_the_id_its_question_is_saved_with(

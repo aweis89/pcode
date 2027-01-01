@@ -498,6 +498,7 @@ async def stream_child_activity(_ctx, events):
     detached: dict[str, tuple[str, dict, float]] = {}
     settled_detached: set[str] = set()
     bridged = BridgedCalls()
+    bridged_reports: dict[str, tuple[str, dict, float]] = {}
     phase = ""
     from pcode.ext import user_extension_tool_names
 
@@ -715,12 +716,14 @@ async def stream_child_activity(_ctx, events):
             activity = "Working" if tools else "Waiting for model"
         elif isinstance(event, PartEndEvent) and isinstance(event.part, NativeToolCallPart):
             part = event.part
-            if bridged_name(part):
-                continue  # `BridgedToolStarted` carries the real call.
             try:
                 args = part.args_as_dict()
             except TypeError, ValueError:
                 args = {}
+            if bridged_name(part):
+                # `BridgedToolStarted` carries the real call; kept in case none comes.
+                bridged_reports[part.tool_call_id] = (part.tool_name, args, monotonic())
+                continue
             tools[part.tool_call_id] = (part.tool_name, args, monotonic())
             agent, task = assignment(part.tool_name, args)
             child_command = invocation(part.tool_name, args)
@@ -755,9 +758,10 @@ async def stream_child_activity(_ctx, events):
             activity = "Working"
         elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolReturnPart):
             part = event.part
+            report = bridged_reports.pop(part.tool_call_id, (part.tool_name, {}, monotonic()))
             if bridged_name(part) and bridged.repeats(part):
                 continue
-            name, args, started = tools.pop(part.tool_call_id, (part.tool_name, {}, monotonic()))
+            name, args, started = tools.pop(part.tool_call_id, report)
             provider = part.provider_name or ""
             detail, failed = native_result_detail(name, args, part.content, part.outcome, provider)
             projected = native_result_projection(part.content, provider)

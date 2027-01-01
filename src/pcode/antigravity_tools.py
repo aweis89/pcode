@@ -48,7 +48,7 @@ import tempfile
 import time
 import weakref
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -585,8 +585,6 @@ def _revealed(manager: Any, name: str) -> Any:
     outright, so the call runs through a copy whose definition is undeferred;
     validation, capability hooks and the toolset call are otherwise unchanged.
     """
-    from dataclasses import replace
-
     tool = (manager.tools or {}).get(name)
     if tool is None or manager.ctx is None or manager.ctx.is_tool_available(tool.tool_def):
         return manager
@@ -1066,8 +1064,6 @@ class ToolBridge:
         arguments = dict(arguments)
         if name == "delegate_task":
             arguments = _delegation_arguments(arguments)
-        elif name in bridged_shell.NARROWED:
-            arguments = bridged_shell.narrow_arguments(name, arguments)
         call = ToolCallPart(name, arguments, tool_call_id=f"agy_{uuid4().hex}")
         await _emit_bridged(ctx, BridgedToolStarted(call=call))
         try:
@@ -1101,6 +1097,9 @@ class ToolBridge:
 
     async def _handle(self, manager: Any, call: ToolCallPart, arrived: float) -> Any:
         """Run `call`, a sequential tool's after the ones that arrived before it."""
+        if call.tool_name in bridged_shell.NARROWED:
+            arguments = bridged_shell.narrow_arguments(call.tool_name, call.args_as_dict())
+            call = replace(call, args=arguments)
 
         async def handle() -> Any:
             # Unwrapped: a refused call is agy's to retry, not a charge against
