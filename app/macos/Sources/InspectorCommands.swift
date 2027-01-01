@@ -1187,29 +1187,6 @@ extension InspectorActivityView {
     }
 
     @ViewBuilder
-    func commandStatusIcon(for status: InspectorCommandItem.Status) -> some View {
-        switch status {
-        case .running:
-            ProgressView()
-                .controlSize(.mini)
-                .tint(.pcodeRunning)
-                .frame(width: 13, height: 13)
-        case .succeeded:
-            EmptyView()
-        case .exitedNonZero:
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.pcodeAttention)
-                .frame(width: 13, height: 13)
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.pcodeError)
-                .frame(width: 13, height: 13)
-        }
-    }
-
-    @ViewBuilder
     func commandElapsedLabel(for item: InspectorCommandItem) -> some View {
         let prominence = ActivityRowProminence.forCommand(
             status: item.status, elapsedSeconds: item.elapsedSeconds)
@@ -1252,7 +1229,6 @@ extension InspectorActivityView {
             : InspectorCommandsStore.formattedArguments(
                 item.arguments, unwrapMCPCall: item.isMCPProxyCall
             )
-        let showStatusPill = item.status != .succeeded || item.isBackgroundJob || item.jobID != nil
         let isFollowingTail = followingTailCommandIDs.contains(item.id)
         let followBinding = Binding<Bool>(
             get: { followingTailCommandIDs.contains(item.id) },
@@ -1305,6 +1281,7 @@ extension InspectorActivityView {
                         }
                         .buttonStyle(.plain)
                         .help("Copy command")
+                        .modifier(ActivitySecondaryAction())
                         .accessibilityLabel("Copy command")
                     }
                 } else if !item.isShell && !formattedArgs.isEmpty {
@@ -1315,10 +1292,10 @@ extension InspectorActivityView {
                     )
                 }
 
-                HStack(spacing: 5) {
-                    if showStatusPill {
-                        statusPill(for: item)
-                    }
+                HStack(spacing: 10) {
+                    Text(item.isShell ? "Output" : "Result")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
 
                     if let jobID = item.jobID, !jobID.isEmpty {
                         ActivityChip(text: jobID)
@@ -1332,8 +1309,9 @@ extension InspectorActivityView {
                         Label("Wrap", systemImage: "text.word.spacing")
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
-                    .tint(state.wrapCommandOutput ? .accentColor : nil)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(state.wrapCommandOutput ? Color.accentColor : .secondary)
+                    .accessibilityValue(state.wrapCommandOutput ? "On" : "Off")
                     .controlSize(.mini)
                     .help(state.wrapCommandOutput ? "Disable line wrapping" : "Wrap long output lines")
 
@@ -1345,7 +1323,7 @@ extension InspectorActivityView {
                             Label("Tail", systemImage: "arrow.down.to.line")
                                 .font(.system(size: 10.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderless)
                         .controlSize(.mini)
                         .help("Resume auto-scrolling output")
                     }
@@ -1357,7 +1335,7 @@ extension InspectorActivityView {
                             Label("Kill", systemImage: "stop.circle.fill")
                                 .font(.system(size: 10.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderless)
                         .tint(.pcodeError)
                         .controlSize(.mini)
                         .help("Stop running background job")
@@ -1376,9 +1354,10 @@ extension InspectorActivityView {
                             Label(isCommandCopied ? "Copied" : "Copy Cmd", systemImage: isCommandCopied ? "checkmark" : "terminal")
                                 .font(.system(size: 10.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderless)
                         .controlSize(.mini)
                         .help("Copy command")
+                        .modifier(ActivitySecondaryAction())
                     }
 
                     Button {
@@ -1396,10 +1375,11 @@ extension InspectorActivityView {
                         )
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                     .controlSize(.mini)
                     .disabled(rawOutput.isEmpty)
                     .help(item.isShell ? "Copy command output" : "Copy tool result")
+                    .modifier(ActivitySecondaryAction())
 
                     Button {
                         actions.insertIntoComposer(Self.promptReference(for: item))
@@ -1407,9 +1387,10 @@ extension InspectorActivityView {
                         Label("Reference", systemImage: "text.insert")
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                     .controlSize(.mini)
                     .help(item.isShell ? "Reference command and output in prompt" : "Reference tool call and output in prompt")
+                    .modifier(ActivitySecondaryAction())
 
                     Button {
                         actions.revealInTranscript(item.id)
@@ -1423,11 +1404,14 @@ extension InspectorActivityView {
                     .buttonStyle(.plain)
                     .help("Show in Transcript")
                     .accessibilityLabel("Show in Transcript")
+                    .modifier(ActivitySecondaryAction())
                 }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color.primary.opacity(isDark ? 0.03 : 0.025))
 
             Divider()
 
@@ -1767,43 +1751,6 @@ extension InspectorActivityView {
             }
         }
         return min(commandOutputMaxHeight, CGFloat(lines) * lineHeight + verticalInset)
-    }
-
-    func statusPill(for item: InspectorCommandItem) -> some View {
-        let label: String
-        let color: Color
-        switch item.status {
-        case .running:
-            label = item.isBackgroundJob ? "Background · Running" : "Running"
-            color = .accentColor
-        case .succeeded:
-            label = item.isBackgroundJob ? "Background · Done" : "Succeeded"
-            color = .pcodeSuccess
-        case .exitedNonZero:
-            if let code = item.exitCode {
-                label = "Exit \(code)"
-            } else {
-                label = "Exited non-zero"
-            }
-            color = .pcodeAttention
-        case .failed:
-            if let code = item.exitCode {
-                label = "Failed · Exit \(code)"
-            } else {
-                label = "Failed"
-            }
-            color = .pcodeError
-        }
-
-        return Text(label)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                Capsule()
-                    .fill(color.opacity(isDark ? 0.2 : 0.12))
-            )
     }
 }
 

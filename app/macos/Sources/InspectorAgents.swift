@@ -1551,17 +1551,12 @@ extension InspectorActivityView {
                 isSelected: selectedEntryID == ActivityEntry.id(agent: agent.id),
                 isExpanded: isExpanded,
                 isFirst: isFirst,
-                tint: ActivityRowProminence.forAgent(status: agent.status).tint,
                 rails: rails
             ) {
                 agentHeaderRow(agent, row: row, isExpanded: isExpanded)
             } detail: {
                 VStack(alignment: .leading, spacing: 10) {
                     agentMetaLine(agent)
-                    if let presentation = AgentModelPresentation.parse(agent.model) {
-                        AgentModelBadge(presentation: presentation)
-                    }
-
                     let cleanTitle = Self.cleanAgentTitle(for: agent)
                     let trimmedPrompt = agent.taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmedPrompt.isEmpty && trimmedPrompt != cleanTitle {
@@ -1576,7 +1571,7 @@ extension InspectorActivityView {
                         pendingQuestionBanner(agent: agent, question: question)
                     }
 
-                    if let openWorker = actions.openWorker {
+                    if let openWorker = actions.openWorker, agent.isActive {
                         workerHistoryActions(agent, open: openWorker)
                     } else if agent.isActive {
                         // Terminal panes have no native transcript or composer to switch to.
@@ -1592,6 +1587,7 @@ extension InspectorActivityView {
                     }
 
                     if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Divider().opacity(0.5)
                         reportSection(agent: agent)
                     } else if agent.isActive && !agent.hasLiveOutput && agent.nestedCalls.isEmpty
                         && row.descendantCount == 0 && agent.livePlan.isEmpty
@@ -1707,7 +1703,14 @@ extension InspectorActivityView {
             prominence: prominence,
             accessory: subtreeChip,
             status: { statusIndicator(for: agent.status) },
-            trailing: { elapsedLabel(for: agent) },
+            trailing: {
+                switch agent.status {
+                case .failed, .incomplete, .cancelled:
+                    ActivityNote(text: Self.statusLabel(for: agent.status).lowercased())
+                default: EmptyView()
+                }
+                elapsedLabel(for: agent)
+            },
             action: {
                 withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) {
                     selectedEntryID = ActivityEntry.id(agent: agent.id)
@@ -1750,7 +1753,7 @@ extension InspectorActivityView {
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 10)
-                    Text("Prompt")
+                    Text("Assignment")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
@@ -1765,11 +1768,7 @@ extension InspectorActivityView {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
-                    )
+                    .padding(.leading, 15)
             }
         }
     }
@@ -1787,7 +1786,7 @@ extension InspectorActivityView {
                     HStack(alignment: .top, spacing: 5) {
                         Text(PlanProgress.glyph(item.status))
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(status == .completed ? .pcodeSuccess : (status == .inProgress ? Color.pcodeRunning : .secondary))
+                            .foregroundStyle(status == .inProgress ? Color.pcodeRunning : .secondary)
                             .frame(width: 12, alignment: .center)
                         Text(PlanProgress.title(item))
                             .font(.system(size: 11))
@@ -1798,12 +1797,7 @@ extension InspectorActivityView {
                     .padding(.leading, CGFloat(min(entry.depth, 3)) * 10)
                 }
             }
-            .padding(7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
-            )
+            .padding(.leading, 15)
         }
     }
 
@@ -1815,7 +1809,6 @@ extension InspectorActivityView {
         let calls = agent.nestedCalls
         let failedCount = calls.filter(\.failed).count
         let breakdown = Self.toolCallBreakdown(calls)
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -1829,9 +1822,9 @@ extension InspectorActivityView {
                         .foregroundStyle(.secondary)
                         .frame(width: 10)
 
-                    Text(calls.isEmpty ? "Activity" : "\(calls.count) tool \(calls.count == 1 ? "call" : "calls")")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
+                    Text("Activity")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
 
                     if !breakdown.isEmpty {
                         Text("· \(breakdown)")
@@ -1844,14 +1837,10 @@ extension InspectorActivityView {
                     Spacer(minLength: 4)
 
                     if failedCount > 0 {
-                        Text("\(failedCount) failed")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.pcodeError)
+                        ActivityNote(text: "\(failedCount) failed")
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(shape.fill(Color.primary.opacity(isDark ? 0.06 : 0.04)))
+                .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1867,9 +1856,6 @@ extension InspectorActivityView {
                         actions.openSource(path, startLine, endLine)
                     })
                     .padding(.vertical, 4)
-                    .background(shape.fill(Color.primary.opacity(isDark ? 0.03 : 0.02)))
-                    .overlay(shape.stroke(Color.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 1))
-                    .clipShape(shape)
             }
         }
         .onAppear {
@@ -1888,36 +1874,27 @@ extension InspectorActivityView {
             foreground: foregroundColor ?? .labelColor)
     }
 
-    /// Status in words and what the agent has done so far, at the top of its detail.
     func agentMetaLine(_ agent: InspectorAgentItem) -> some View {
-        HStack(spacing: 8) {
-            statusBadgeText(for: agent.status)
-            if let id = agent.workerID, !id.isEmpty { ActivityChip(text: id) }
-
-            if !agent.nestedCalls.isEmpty {
-                Label("\(agent.nestedCalls.count)", systemImage: "wrench.and.screwdriver")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .labelStyle(.titleAndIcon)
-                    .accessibilityLabel("\(agent.nestedCalls.count) tool calls")
-            }
-
-            if let tokens = agent.tokens, tokens > 0 {
-                Text(Self.formatTokenCount(tokens))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-
-            if let branch = agent.branch, !branch.isEmpty {
-                Text(branch)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
+        let count = agent.nestedCalls.count
+        let metadata = [
+            agent.workerID, agent.model,
+            count > 0 ? "\(count) \(count == 1 ? "tool" : "tools")" : nil,
+            agent.tokens.flatMap { $0 > 0 ? Self.formatTokenCount($0) : nil }, agent.branch,
+        ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 6) {
+            Text(metadata.isEmpty ? Self.statusLabel(for: agent.status) : metadata)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(metadata)
             Spacer(minLength: 4)
-
+            if let open = actions.openWorker, !agent.isActive {
+                Button("Full transcript") { open(agent.id) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
             Button {
                 actions.revealInTranscript(agent.id)
             } label: {
@@ -1930,6 +1907,7 @@ extension InspectorActivityView {
             .buttonStyle(.plain)
             .help("Show in Transcript")
             .accessibilityLabel("Show in Transcript")
+            .modifier(ActivitySecondaryAction())
         }
     }
 
@@ -1965,33 +1943,8 @@ extension InspectorActivityView {
                 .font(.system(size: 12.5))
                 .foregroundStyle(.pcodeAttention)
                 .frame(width: 14, height: 14)
-        case .completed:
-            EmptyView()
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.pcodeError)
-                .frame(width: 14, height: 14)
-        case .cancelled, .incomplete:
-            Image(systemName: "slash.circle")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 14, height: 14)
+        default: EmptyView()
         }
-    }
-
-    func statusBadgeText(for status: InspectorAgentItem.Status) -> some View {
-        let color: Color
-        switch status {
-        case .running: color = .pcodeRunning
-        case .waiting: color = .pcodeAttention
-        case .completed: color = .pcodeSuccess
-        case .failed: color = .pcodeError
-        case .cancelled, .incomplete: color = .secondary
-        }
-        return Text(Self.statusLabel(for: status))
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(color)
     }
 
     @ViewBuilder
@@ -2260,22 +2213,11 @@ extension InspectorActivityView {
     }
 
     func errorBanner(_ error: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.pcodeError)
-                .padding(.top, 1)
-            Text(error)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.pcodeError)
-                .textSelection(.enabled)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.pcodeError.opacity(isDark ? 0.16 : 0.08))
-        )
+        Text(error)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Nested Tool Calls
@@ -2363,6 +2305,7 @@ extension InspectorActivityView {
                 }
                 .buttonStyle(.borderless)
                 .help("Copy full Markdown report")
+                .modifier(ActivitySecondaryAction())
             }
 
             VStack(alignment: .leading, spacing: 0) {
@@ -2387,7 +2330,7 @@ extension InspectorActivityView {
                     // isolated worker's branch has the same layout).
                     pathBaseDirectories: sessionDirectory.map { [$0] } ?? []
                 )
-                    .padding(9)
+                    .padding(.vertical, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if slice.isTruncated || canCollapse {
@@ -2435,15 +2378,6 @@ extension InspectorActivityView {
                     .background(Color.primary.opacity(isDark ? 0.03 : 0.02))
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(Color.primary.opacity(isDark ? 0.1 : 0.08), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .task(id: spill?.handle) {
             guard let handle = spill?.handle,
@@ -2587,80 +2521,6 @@ struct AgentModelPresentation: Equatable, Sendable {
         case "chain": return .chain
         default: return .other
         }
-    }
-}
-
-/// Two-tone split pill (`[Provider | model]`) making a sub-agent's provider and model
-/// immediately scannable in the Activity / Sub-agents panel.
-struct AgentModelBadge: View {
-    let presentation: AgentModelPresentation
-    var isQuiet: Bool = false
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private static let cornerRadius: CGFloat = 4.5
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let tint = presentation.palette.tint(isDark: isDark)
-        let hasProvider = presentation.providerLabel != nil
-        let borderShape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-        let leadingShape = UnevenRoundedRectangle(
-            topLeadingRadius: Self.cornerRadius,
-            bottomLeadingRadius: Self.cornerRadius,
-            bottomTrailingRadius: 0,
-            topTrailingRadius: 0,
-            style: .continuous
-        )
-        let trailingShape = UnevenRoundedRectangle(
-            topLeadingRadius: hasProvider ? 0 : Self.cornerRadius,
-            bottomLeadingRadius: hasProvider ? 0 : Self.cornerRadius,
-            bottomTrailingRadius: Self.cornerRadius,
-            topTrailingRadius: Self.cornerRadius,
-            style: .continuous
-        )
-
-        HStack(spacing: 0) {
-            if let providerLabel = presentation.providerLabel {
-                Text(providerLabel)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(leadingShape.fill(tint.opacity(isDark ? 0.22 : 0.14)))
-                    .fixedSize()
-
-                Rectangle()
-                    .fill(tint.opacity(isDark ? 0.28 : 0.20))
-                    .frame(width: 0.5)
-            }
-
-            Text(presentation.modelName)
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(isQuiet ? Color.primary.opacity(0.75) : Color.primary.opacity(0.92))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(
-                    trailingShape.fill(
-                        hasProvider
-                            ? tint.opacity(isDark ? 0.08 : 0.045)
-                            : Color.primary.opacity(isDark ? 0.09 : 0.06)
-                    )
-                )
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .overlay(
-            borderShape.stroke(
-                hasProvider
-                    ? tint.opacity(isDark ? 0.30 : 0.22)
-                    : Color.primary.opacity(isDark ? 0.14 : 0.10),
-                lineWidth: 0.5
-            )
-        )
-        .opacity(isQuiet ? 0.88 : 1.0)
-        .help(presentation.rawSpec)
     }
 }
 

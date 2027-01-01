@@ -302,6 +302,23 @@ struct InspectorPlanAndWrapTests {
         #expect(P.toggleAction(inline: .activity, inlineExpanded: true) == .collapseInline)
     }
 
+    @Test @MainActor func completePlanFoldsOnlyWhenLeftAlone() {
+        let state = InspectorState()
+        state.updatePlanDisclosure(complete: true, interacting: true)
+        #expect(state.isPlanExpanded)
+        state.updatePlanDisclosure(complete: true, interacting: false)
+        #expect(!state.isPlanExpanded)
+        state.revealInlinePlan()
+        state.updatePlanDisclosure(complete: true, interacting: false)
+        #expect(state.isPlanExpanded)
+        state.updatePlanDisclosure(complete: false, interacting: false)
+        #expect(state.isPlanExpanded)
+        state.isPlanExpanded = false
+        state.isPlanExpanded = true
+        state.updatePlanDisclosure(complete: true, interacting: false)
+        #expect(state.isPlanExpanded)
+    }
+
     @Test @MainActor func inspectorStateTracksTheVisibleInlinePlan() {
         let state = InspectorState()
         state.isOpen = true

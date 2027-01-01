@@ -718,6 +718,13 @@ struct InspectorCommandItem: Identifiable, Equatable, Sendable {
 
     var isShell: Bool { toolKind == .shell }
 
+    /// A nonzero exit is useful for filtering, not necessarily an error.
+    var failureNote: String? {
+        guard status == .failed || status == .exitedNonZero else { return nil }
+        if let code = exitCode, code != 0 { return "exit \(code)" }
+        return status == .failed ? "failed" : "nonzero"
+    }
+
     private var unwrappedToolName: String {
         InspectorCommandsStore.unwrapAntigravityBridgeName(toolName)
     }
@@ -1132,8 +1139,22 @@ final class InspectorState: ObservableObject {
 
     @Published var activityFilter: ActivityFilter = .all
     @Published var activityToolFilter: ActivityToolFilter = .all
-    /// Whether the pinned Plan section shows its steps or only its one-line header.
-    @Published var isPlanExpanded: Bool = true
+    /// Disclosure choices survive tab switches, but belong to this session only.
+    @Published var expandedActivityTurns: [Int: Bool] = [:]
+    @Published private var planExpansionChoice: Bool?
+    @Published private var planAutoFolded = false
+
+    var isPlanExpanded: Bool {
+        get { planExpansionChoice ?? !planAutoFolded }
+        set { planExpansionChoice = newValue }
+    }
+
+    func updatePlanDisclosure(complete: Bool, interacting: Bool) {
+        // Don't pull the list out from under the pointer as its last step finishes.
+        if complete && interacting { return }
+        if planAutoFolded && !complete { planExpansionChoice = nil }
+        if planAutoFolded != complete { planAutoFolded = complete }
+    }
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
 
