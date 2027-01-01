@@ -109,7 +109,7 @@ struct QuestionTests {
           ]
         }
         """#
-        guard case .sessions(let sessions) = try Self.decode(sessionsJSON) else {
+        guard case .sessions(let sessions, _) = try Self.decode(sessionsJSON) else {
             Issue.record("Expected .sessions message")
             return
         }

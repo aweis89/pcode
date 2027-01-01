@@ -235,6 +235,7 @@ struct SessionListView: View {
             gateway.show(selection)
             opened()
         }
+        .onChange(of: openInProject) { _, id in if id != nil { revealOpenSpace() } }
         .onChange(of: openReadSession, initial: true) { _, id in
             guard let id else { return }
             lastRead = id
@@ -273,7 +274,8 @@ struct SessionListView: View {
         }
         // Another session was opened: the bar would cover its message field.
         .onChange(of: selection) { if selection != nil { markedDone = nil } }
-        .environment(\.setSessionDone, SetSessionDoneAction(action: setDone))
+        .environment(\.setSessionDone, SetSessionAction(action: setDone))
+        .environment(\.setSessionPinned, SetSessionAction(action: setPinned))
         .focusedSceneValue(\.sessions, SessionActions(
             start: { isStarting = true }, canStart: canStart, search: beginSearch, move: move,
             moveUnread: moveUnread, marksUnread: openSession.flatMap(gateway.unreadTarget), toggleUnread: toggleUnread,
@@ -367,7 +369,7 @@ struct SessionListView: View {
         let sessions = sections.flatMap(\.sessions)
         let unread = Set(sessions.filter(gateway.isUnread).map(\.id))
         guard !step(forward, through: sessions, where: unread.contains) else { return }
-        let place = !query.isEmpty ? " in this search" : project.map { " in \($0.name)" } ?? ""
+        let place = !query.isEmpty ? " in this search" : (project?.name ?? gateway.space?.name).map { " in \($0)" } ?? ""
         notice = Notice(text: "Nothing \(openIsUnread ? "else " : "")unread\(place)")
         AccessibilityNotification.Announcement(notice?.text ?? "").post()
     }
@@ -443,6 +445,10 @@ struct SessionListView: View {
         report(sent)
     }
 
+    private func setPinned(_ session: Session, _ pinned: Bool) {
+        report(withAnimation(reduceMotion ? nil : .default) { gateway.setPinned(pinned, for: session) })
+    }
+
     private func undoDone(_ marked: MarkedDone) {
         markedDone = nil
         let sent = withAnimation(reduceMotion ? nil : .default) { gateway.setDone(false, for: [marked.session]) }
@@ -485,6 +491,24 @@ struct SessionListView: View {
         report(withAnimation(reduceMotion ? nil : .default) { gateway.setDone(true, for: sessions) })
     }
 
+    private func show(_ space: Space?) {
+        guard space != gateway.space else { return }
+        withAnimation(reduceMotion ? nil : .default) { gateway.space = space }
+        kept = nil
+        highlighted = nil
+        if let project, !inSpace.contains(where: { SidebarProject($0) == project }) { self.project = nil }
+    }
+
+    /// The open session once its project is known. A new one goes by its host's folder until then.
+    private var openInProject: String? { openSession.flatMap { $0.isUnsaved ? nil : $0.id } }
+
+    /// Go where the session just opened is listed, as the Mac does. Choosing another Space
+    /// afterwards leaves it open.
+    private func revealOpenSpace() {
+        guard let session = openSession, let space = gateway.space, !space.includes(session) else { return }
+        show(gateway.spaces.first { $0.includes(session) })
+    }
+
     private func show(_ view: SidebarView) {
         guard view != gateway.sidebarView else { return }
         withAnimation(reduceMotion ? nil : .default) { gateway.sidebarView = view }
@@ -498,9 +522,14 @@ struct SessionListView: View {
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var inSpace: [Session] {
+        guard let space = gateway.space else { return gateway.sessions }
+        return gateway.sessions.filter(space.includes)
+    }
+
     private var inProject: [Session] {
-        guard let project else { return gateway.sessions }
-        return gateway.sessions.filter { SidebarProject($0) == project }
+        guard let project else { return inSpace }
+        return inSpace.filter { SidebarProject($0) == project }
     }
 
     /// The sessions the filters and the search match, separated by status group.
@@ -575,7 +604,7 @@ struct SessionListView: View {
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if gateway.syncsPins, gateway.status == .connected, session.host != session.id {
                 Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
-                    withAnimation { gateway.setPinned(!pinned, for: session) }
+                    setPinned(session, !pinned)
                 }
                 .tint(pinned ? .gray : .orange)
             }
@@ -601,7 +630,7 @@ struct SessionListView: View {
 
     private var filterBar: some View {
         SidebarFilterBar(
-            projects: SidebarProject.all(in: gateway.sessions),
+            projects: SidebarProject.all(in: inSpace),
             unread: inProject.count(where: gateway.isUnread),
             project: $project,
             unreadOnly: Binding { unreadOnly } set: { unreadOnly = $0; kept = nil }
@@ -650,7 +679,14 @@ struct SessionListView: View {
                 EmptyView()
             }
         } else if isFiltered {
-            SidebarEmptyState(search: query, project: project, unreadOnly: unreadOnly) {
+            let isOnlySpace = gateway.space != nil && project == nil && !unreadOnly
+            SidebarEmptyState(
+                search: query, place: project?.name ?? gateway.space?.name, unreadOnly: unreadOnly,
+                showAllTitle: isOnlySpace
+                    ? (query.isEmpty ? "Show All Spaces" : "Search All Spaces") : "Show All Sessions"
+            ) {
+                // What was searched for may be in another Space. Otherwise the choice of one stays.
+                guard !isOnlySpace else { return show(Space?.none) }
                 closeSearch()
                 project = nil
                 unreadOnly = false
@@ -710,12 +746,16 @@ struct SessionListView: View {
                 .accessibilityLabel("Close Search")
             } else {
                 computers
-                Text("Sessions")
-                    .font(.title3.bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 6)
+                if gateway.spaces.isEmpty {
+                    Text("Sessions")
+                        .font(.title3.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.leading, 6)
+                } else {
+                    SpacePicker(choose: show)
+                }
                 Spacer(minLength: 0)
                 if gateway.sessions.isEmpty && gateway.hasUsage {
                     Button { isShowingUsage = true } label: {

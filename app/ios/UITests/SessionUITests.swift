@@ -245,6 +245,48 @@ final class SessionUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, "A draft")
     }
 
+    /// Needs a server whose app has two Spaces with different sessions.
+    func testChoosingASpaceNarrowsTheList() throws {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let picker = app.buttons["space-picker"]
+        try XCTSkipUnless(picker.exists, "The Mac has no Spaces to choose between")
+        func titles() -> [String] {
+            app.descendants(matching: .any).matching(identifier: "session").allElementsBoundByIndex.map(\.label)
+        }
+        func choose(_ index: Int) -> String {
+            picker.tap()
+            let items = app.collectionViews.buttons
+            XCTAssertTrue(items.element(boundBy: index).waitForExistence(timeout: 5))
+            attach("space menu \(index)")
+            items.element(boundBy: index).tap()
+            Thread.sleep(forTimeInterval: 1)
+            attach("space \(index)")
+            return picker.value as? String ?? ""
+        }
+        XCTAssertTrue(choose(0).hasPrefix("All Spaces"))
+        let all = titles()
+        let first = choose(1)
+        let inFirst = titles()
+        XCTAssertNotEqual(inFirst, all)
+        let second = choose(2)
+        XCTAssertNotEqual(first, second)
+        XCTAssertNotEqual(titles(), all)
+        XCTAssertNotEqual(titles(), inFirst)
+
+        app.terminate()
+        app.launchEnvironment = [:]  // The link works once.
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        XCTAssertEqual(picker.value as? String, second, "remembered")
+        app.buttons["New Session"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        attach("new session in a space")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(choose(0).hasPrefix("All Spaces"))
+    }
+
     func testSearchSessions() {
         app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
         app.launch()

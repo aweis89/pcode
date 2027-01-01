@@ -144,6 +144,18 @@ final class Gateway {
         didSet { defaults.set(sidebarView.rawValue, forKey: Self.sidebarViewKey) }
     }
     private static let sidebarViewKey = "sidebarView"
+    /// The Mac's Spaces, in its order. Empty when it has none to choose between.
+    private(set) var spaces: [Space] = []
+    /// The Space chosen on this device for each computer. This Mac's own can be another one.
+    private var chosenSpaces: [String: String] {
+        didSet { defaults.set(chosenSpaces, forKey: Self.chosenSpacesKey) }
+    }
+    private static let chosenSpacesKey = "chosenSpaces"
+    /// The Space the list is narrowed to, or nil for all of them. One deleted on the Mac is nil too.
+    var space: Space? {
+        get { server.flatMap { chosenSpaces[$0.id.uuidString] }.flatMap { id in spaces.first { $0.id == id } } }
+        set { if let server { chosenSpaces[server.id.uuidString] = newValue?.id } }
+    }
     /// Whether the list is what is left to do. An older Mac only has Status.
     var listsToDo: Bool { syncsDone && sidebarView == .todo }
     /// Unsent text by session, kept while other screens show and after a session ends.
@@ -256,6 +268,7 @@ final class Gateway {
         self.defaults = defaults
         self.seen = defaults.dictionary(forKey: "seenTurns") as? [String: String] ?? [:]
         self.sidebarView = defaults.string(forKey: Self.sidebarViewKey).flatMap(SidebarView.init) ?? .todo
+        self.chosenSpaces = defaults.dictionary(forKey: Self.chosenSpacesKey) as? [String: String] ?? [:]
         self.phoneKey = phoneKey
         media.fetch = { [weak self] file, offset in
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
@@ -370,6 +383,7 @@ final class Gateway {
         disconnect()
         leaveReading()
         sessions = []
+        spaces = []
         projects = []
         models = []
         frequentModels = []
@@ -608,18 +622,20 @@ final class Gateway {
         }
     }
 
-    func setPinned(_ pinned: Bool, for session: Session) {
-        guard syncsPins, status == .connected else { return }
-        guard isPinned(session) != pinned else { return }
+    /// Pin `session`, or unpin it. Gives why it failed, or nil.
+    @discardableResult
+    func setPinned(_ pinned: Bool, for session: Session) -> Task<String?, Never> {
+        guard syncsPins, isPinned(session) != pinned else { return Task { nil } }
         let tag = UUID()
         pendingPinned[session.id] = PendingToggle(value: pinned, tag: tag)
         deliveries += 1
-        Task {
+        return Task {
             defer { delivered() }
-            _ = await request(["type": "pin", "session": session.id, "pinned": pinned])
+            let reply = await request(["type": "pin", "session": session.id, "pinned": pinned])
             if pendingPinned[session.id]?.tag == tag {
                 pendingPinned.removeValue(forKey: session.id)
             }
+            return reply.error
         }
     }
 
@@ -1660,9 +1676,10 @@ final class Gateway {
             if let server { machines.heard(from: server.id) }
             // Back after a drop: the Mac no longer knows what was open.
             if let session = transcript?.session { open(session) }
-        case .sessions(let sessions):
+        case .sessions(let sessions, let spaces):
             let watched = sessionOnScreen.map { (session: $0, wasUnread: hasUnread($0)) }
             self.sessions = sessions
+            self.spaces = spaces
             isListCurrent = true
             // One opened as it started went by its host, and now has an ID of its own.
             for session in sessions {

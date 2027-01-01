@@ -26,8 +26,10 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "questions": true,                                 # and pushes/dismisses `ask_user` questions
      "options": true,                                   # and an "options"
      "addresses": [url]}                                # where else it is, the best first
-    {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
-                                                        # `pcode.mobile_sessions`
+    {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}],
+     "spaces": [{"id", "name", "icon", "color"}]}       # `pcode.mobile_sessions`, and the
+                                                        # Spaces that a session's "spaces" name
+                                                        # (`pcode.mobile_spaces`)
     {"type": "transcript", "session": id, "rows": [...], "truncated": bool}
     {"type": "rows", "session": id, "rows": [...],      # new rows, or changed ones by id
      "appended": {id: str}}                             # and what to add to the text of
@@ -575,7 +577,7 @@ class _Connection:
         self._acting: dict[str, asyncio.Task] = {}
         self._syncing: asyncio.Task | None = None
         self._sessions_lock = asyncio.Lock()
-        self._sent_sessions: list[dict] | None = None
+        self._sent_sessions: tuple[list[dict], list[dict]] | None = None
         self._models: list[dict] = []
         self._uploads = Uploads()
         # Files shown by the open session, which are all the phone may ask for.
@@ -928,10 +930,10 @@ class _Connection:
 
     async def _push_sessions(self) -> None:
         async with self._sessions_lock:
-            rows = await asyncio.to_thread(self._index.rows)
-            if rows != self._sent_sessions:
-                await self.send(type="sessions", sessions=rows)
-                self._sent_sessions = rows
+            rows, spaces = listing = await asyncio.to_thread(self._index.listing)
+            if listing != self._sent_sessions:
+                await self.send(type="sessions", sessions=rows, spaces=spaces)
+                self._sent_sessions = listing
 
     async def _watch_sessions(self) -> None:
         while True:

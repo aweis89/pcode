@@ -14,15 +14,18 @@ extension Gateway {
     }
 }
 
-/// Mark a session done or to do, and leave it when it was open and is done.
-struct SetSessionDoneAction {
+/// Turn something about a session on or off.
+struct SetSessionAction {
     var action: (Session, Bool) -> Void = { _, _ in }
 
-    func callAsFunction(_ session: Session, _ done: Bool) { action(session, done) }
+    func callAsFunction(_ session: Session, _ on: Bool) { action(session, on) }
 }
 
 extension EnvironmentValues {
-    @Entry var setSessionDone = SetSessionDoneAction()
+    /// Mark a session done or to do, and leave it when it was open and is done.
+    @Entry var setSessionDone = SetSessionAction()
+    /// Pin a session or unpin it, and say so when that fails.
+    @Entry var setSessionPinned = SetSessionAction()
 }
 
 /// Mark a session done, or put it back in To Do. Nothing while that can't be decided.
@@ -43,6 +46,7 @@ struct DoneButton: View {
 struct SessionActionsMenu: View {
     let row: Session
     @Environment(Gateway.self) private var gateway
+    @Environment(\.setSessionPinned) private var setPinned
 
     var body: some View {
         let connected = gateway.status == .connected
@@ -50,7 +54,7 @@ struct SessionActionsMenu: View {
         if gateway.syncsPins, connected, row.host != row.id {
             let pinned = gateway.isPinned(row)
             Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
-                gateway.setPinned(!pinned, for: row)
+                setPinned(row, !pinned)
             }
         }
         if row.state == "failed", row.group == "needs" {

@@ -307,7 +307,7 @@ struct ModelsTests {
     }
 
     @Test func aSessionIsKnownByItsIDAndItsHosts() throws {
-        guard case .sessions(let sessions) = try decode("""
+        guard case .sessions(let sessions, _) = try decode("""
             {"type": "sessions", "sessions": [
              {"id": "s1", "host": "aaaa1111", "title": "t", "project": "p", "model": "m",
               "state": "idle", "group": "read", "mark": "2:complete", "unseen": false, "updated": 1},
@@ -967,7 +967,7 @@ struct ModelsTests {
                       {"id": "r1", "kind": "answer", "text": "hello", "state": "done", "final": true, "turn": "t1"}]}
             """))
         #expect(transcript.rows[1].turn == "t1")
-        guard case .sessions(let sessions) = try decode("""
+        guard case .sessions(let sessions, _) = try decode("""
             {"type": "sessions", "sessions": [
              {"id": "s2", "title": "Forked", "project": "p", "model": "m", "state": "idle",
               "unseen": false, "updated": 1, "forked_from": "s1"}]}

@@ -456,8 +456,10 @@ struct SidebarFilterBar<More: View>: View {
 /// Why no session is listed, and the way back.
 struct SidebarEmptyState: View {
     let search: String
-    let project: SidebarProject?
+    /// The project or Space the list is narrowed to.
+    let place: String?
     let unreadOnly: Bool
+    let showAllTitle: String
     let showAll: () -> Void
 
     var body: some View {
@@ -470,9 +472,9 @@ struct SidebarEmptyState: View {
                 Label("No Sessions", systemImage: "folder")
             }
         } description: {
-            if let project { Text("In \(project.name)") }
+            if let place { Text("In \(place)") }
         } actions: {
-            Button("Show All Sessions", action: showAll)
+            Button(showAllTitle, action: showAll)
                 .buttonStyle(.bordered)
                 .controlSize(.large)
         }

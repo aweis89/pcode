@@ -39,10 +39,13 @@ struct Session: Decodable, Identifiable, Hashable {
     var projectPath: String? = nil
     /// An open `ask_user` question waiting on the user, if any. Nil from an older pcode.
     var question: PendingQuestion? = nil
+    /// The IDs of the Mac's Spaces its project is in. Nil until that is known, and from an
+    /// older pcode.
+    var spaces: [String]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, title, project, model, state, unseen, updated, host, group, mark, pinned, done, quiet, held
-        case activity, branch, question
+        case activity, branch, question, spaces
         case doneAt = "done_at"
         case forkedFrom = "forked_from"
         case projectPath = "project_path"
@@ -260,7 +263,8 @@ enum ServerMessage: Decodable, Equatable {
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
         doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
         posters: Bool = false, options: Bool = false, addresses: [String] = [])
-    case sessions([Session])
+    /// `spaces` is what they can be narrowed to, empty when that makes no difference.
+    case sessions([Session], spaces: [Space] = [])
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
     case model(session: String, choice: ModelChoice)
@@ -295,7 +299,7 @@ enum ServerMessage: Decodable, Equatable {
     }
 
     private enum Key: String, CodingKey {
-        case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
+        case type, version, sessions, spaces, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options
         case readSync = "read_sync"
@@ -324,7 +328,9 @@ enum ServerMessage: Decodable, Equatable {
                 options: try values.decodeIfPresent(Bool.self, forKey: .options) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
-            self = .sessions(try values.decode([Session].self, forKey: .sessions))
+            self = .sessions(
+                try values.decode([Session].self, forKey: .sessions),
+                spaces: try values.decodeIfPresent([Space].self, forKey: .spaces) ?? [])
         case "projects":
             self = .projects(try values.decode([Project].self, forKey: .projects))
         case "models":

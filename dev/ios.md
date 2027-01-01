@@ -289,6 +289,11 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   (`_Done.has`, the same rules as `SessionDone.isDone`; the app also shares which work needs the user), so the phone needs none of them. The
   other view is Status, with Unread and Read, and is all there is with a pcode that doesn't say
   `done_sync`.
+- **Spaces are read from the file Pcode.app saves them in** (`mobile_spaces.py`), not shared through one
+  like `app-pinned.json`: it is written on every change, and this works with the app closed. Each session
+  says which Spaces its project is in, by the same rules as `ProjectScope.includesProject`, so change both
+  together. A phone narrows the list itself and keeps its own choice for each computer. Without that, pins
+  of every Space showed on the phone and looked as if they didn't sync.
 - **What is unread comes from Pcode.app** (`app-unread.json` in the state directory, written by
   `ReadStateStore`). A host's `unseen` flag only says that nobody was attached when it finished,
   and the app is attached to every session it has open. The flag still counts for what finished

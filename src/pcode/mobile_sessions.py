@@ -26,6 +26,7 @@ from pcode import session_changes
 from pcode.closing_question import session_ends_asking
 from pcode.host_protocol import HostEntry, list_hosts, list_stopped
 from pcode.mobile_changes import unfinished
+from pcode.mobile_spaces import SpaceIndex
 from pcode.notifications import (
     ATTENTION_KINDS,
     AskedQuestion,
@@ -330,6 +331,7 @@ class SessionIndex:
         self._is_asking = False
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
+        self._spaces = SpaceIndex()
 
     def _infos(self) -> dict[str, SessionInfo]:
         """Every saved session. There can be thousands, so one is read when it changes."""
@@ -360,9 +362,16 @@ class SessionIndex:
         self._session_of.update({host.id: host.session_id for host in hosts if host.session_id})
         return hosts
 
+    def listing(self) -> tuple[list[dict], list[dict]]:
+        """The sessions to list, and the Spaces of Pcode.app that they can be narrowed to."""
+        rows = self.rows()
+        with self._lock:
+            return rows, self._spaces.rows()
+
     def rows(self) -> list[dict]:
         """The sessions to list, in the order of Pcode.app within each group (`_place`)."""
         with self._lock:
+            self._spaces.refresh()
             infos, hosts = self._infos(), self._hosts()
             unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
             idled = {entry.session_id: entry for entry in list_stopped()}
@@ -661,6 +670,9 @@ class SessionIndex:
                 row["activity"] = "command"
             else:
                 row["activity"] = "quiet" if host and host.quiet_since else "active"
+        # Until it is saved, the project is only its host's folder, which can be a worktree.
+        if info:
+            row["spaces"] = self._spaces.of(str(project))
         if info and (branch := self._branch(info.id)):
             row["branch"] = branch
         if session and (question := _question_payload(flag, session)):

@@ -67,7 +67,7 @@ struct NewSessionView: View {
                         if !gateway.projects.contains(where: { $0.path == project }) {
                             Text("Choose a project").tag("")
                         }
-                        ForEach(gateway.projects) { project in
+                        ForEach(gateway.projectsBySpace) { project in
                             VStack(alignment: .leading) {
                                 Text(project.name)
                                 Text(project.path).font(.caption).foregroundStyle(.secondary)
@@ -139,7 +139,7 @@ struct NewSessionView: View {
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
             if project.isEmpty {
-                project = projects.first?.path ?? ""
+                project = gateway.projectsBySpace.first?.path ?? ""
             } else if !projects.contains(where: { $0.path == project }) {
                 project = ""
             }
