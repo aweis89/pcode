@@ -274,6 +274,9 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   `--fork-keep-turn` when a first message is sent, or handing back the running prompt as
   a draft in `done` when empty). `ForkSessionView` mirrors `NewSessionView` so the user
   can change the model or start typing before waiting on worktree creation.
+- **Add to Message quotes are drawn, not printed.** `PromptQuote` (`app/shared/Names`) has the words
+  both apps send a quote in and reads them back, so a prompt from either shows its quotes beside a
+  bar above what was typed. Only that exact form counts; a `>` someone typed stays as typed.
 - **Long-pressing a sent prompt opens Copy, Add to Message, and Edit** (`edit` message,
   advertised as `"edit": true` in `hello`). Main turn prompts carry their `turn` ID
   (backfilled on live turns via `session_changed`), and tapping Edit loads the prompt into

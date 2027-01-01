@@ -3,21 +3,7 @@ import SwiftUI
 /// Transcript text picked with "Add to Message", or a memory being asked about, kept above
 /// the editor until the next message takes it along.
 struct ComposerQuote: Identifiable, Equatable {
-    /// What the text was selected from.
-    enum Origin: Equatable, CaseIterable {
-        case reply, prompt, activity, mixed, memory
-
-        /// How the model is told of it, without and with the prompt whose turn it is in.
-        fileprivate var words: (alone: String, beforeTurn: String) {
-            switch self {
-            case .reply: return ("your earlier reply", "your reply to")
-            case .prompt: return ("my earlier message", "my earlier message")
-            case .activity: return ("your earlier work", "your work on")
-            case .mixed: return ("earlier in this conversation", "the conversation from")
-            case .memory: return ("the memories agents keep", "the memories agents keep, saved during")
-            }
-        }
-    }
+    typealias Origin = PromptQuote.Origin
 
     /// Most quoted text one message takes, shared by its quotes. A compaction keeps 6,000
     /// characters of a message, so the question, quotes and where they came from outlast one.
@@ -45,6 +31,11 @@ struct ComposerQuote: Identifiable, Equatable {
             ? firstLine.prefix(Self.maxExcerpt).trimmingCharacters(in: .whitespaces) + "…" : firstLine
     }
 
+    /// One read back from a sent prompt.
+    init?(_ quote: PromptQuote) {
+        self.init(text: quote.text, origin: quote.origin, turnPrompt: quote.turnPrompt)
+    }
+
     /// `quoted` lines with the middle left out past `limit` characters, every line still quoted.
     private static func clipped(_ quoted: String, to limit: Int) -> String {
         guard quoted.count > limit else { return quoted }
@@ -60,14 +51,7 @@ struct ComposerQuote: Identifiable, Equatable {
 
     /// Where it came from, for the row above the editor.
     var label: String {
-        let of = turnPrompt.isEmpty ? "" : ": \(PromptImages.displayText(turnPrompt))"
-        switch origin {
-        case .reply: return "From the reply to" + (turnPrompt.isEmpty ? " an earlier message" : of)
-        case .prompt: return "From your message" + of
-        case .activity: return "From the work on" + (turnPrompt.isEmpty ? " an earlier message" : of)
-        case .mixed: return "From the conversation" + of
-        case .memory: return "From memory" + of
-        }
+        origin.label(turnPrompt: turnPrompt.isEmpty ? "" : PromptImages.displayText(turnPrompt))
     }
 
     /// The text on one line, for a preview.
@@ -80,28 +64,6 @@ struct ComposerQuote: Identifiable, Equatable {
         RoundedRectangle(cornerRadius: 1.5).fill(accent.opacity(0.8)).frame(width: 3)
     }
 
-    /// Where it came from, as the model reads it. In words, so it still says which text is
-    /// meant once a compaction has replaced the text itself.
-    private var source: String {
-        let words = origin.words
-        return turnPrompt.isEmpty ? words.alone : "\(words.beforeTurn) “\(turnPrompt)”"
-    }
-
-    /// What the header line `prompt(_:about:)` puts over a quote says, or nil for any other line.
-    static func source(fromHeader line: Substring) -> (origin: Origin, turnPrompt: String)? {
-        guard line.hasPrefix("> From "), line.hasSuffix(":") else { return nil }
-        let source = line.dropFirst("> From ".count).dropLast()
-        for origin in Origin.allCases {
-            let words = origin.words
-            if source == words.alone { return (origin, "") }
-            let opening = words.beforeTurn + " “"
-            if source.hasPrefix(opening), source.hasSuffix("”") {
-                return (origin, String(source.dropFirst(opening.count).dropLast()))
-            }
-        }
-        return nil
-    }
-
     /// `question` followed by what it is about. The question leads, so titles, the
     /// conversation tree and a `/btw` command read as they would without a quote. All the
     /// rest is quoted lines, where the host looks for no `$model`, `+effort` or image.
@@ -110,7 +72,7 @@ struct ComposerQuote: Identifiable, Equatable {
             let lines = quote.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 .map { $0.isEmpty ? ">" : "> \($0)" }
                 .joined(separator: "\n")
-            return "> From \(quote.source):\n>\n" + clipped(lines, to: maxCharacters / quotes.count)
+            return quote.origin.header(turnPrompt: quote.turnPrompt) + "\n>\n" + clipped(lines, to: maxCharacters / quotes.count)
         }
         return ([question.trimmingCharacters(in: .whitespacesAndNewlines)] + blocks).joined(separator: "\n\n")
     }

@@ -41,6 +41,25 @@ struct MessageQuoteTests {
         #expect(gateway.drafts["a"] == "Why?")
     }
 
+    /// The phone and the Mac draw the same parts, from whichever it was sent.
+    @Test func aSentMessageComesApartIntoItsQuotesAndWhatWasTyped() throws {
+        let quotes = try [("one\n\n  > two", PromptQuote.Origin.reply), ("three", .activity)].map {
+            try #require(MessageQuote($0.0, from: $0.1))
+        }
+        // Files go below the quotes.
+        let sent = SentMessage.compose(MessageQuote.prompt("Why?\n\n> mine", about: quotes), files: ["/tmp/a.pdf"])
+        let split = try #require(PromptQuote.split(of: sent))
+        #expect(split.text == "Why?\n\n> mine\n\n/tmp/a.pdf")
+        #expect(split.quotes.map(\.text) == quotes.map(\.text))
+        #expect(split.quotes.map { $0.origin.label(turnPrompt: $0.turnPrompt) }
+            == ["From the reply to an earlier message", "From the work on an earlier message"])
+        let fromMac = try #require(PromptQuote.split(of: "Go\n\n> From your reply to “Fix it”:\n>\n> ok"))
+        #expect(fromMac.quotes == [PromptQuote(text: "ok", origin: .reply, turnPrompt: "Fix it")])
+        for typed in ["Why?", "> From me:\n>\n> hi", "a\n> From your earlier reply:\n>\n> b"] {
+            #expect(PromptQuote.split(of: typed) == nil, "\(typed)")
+        }
+    }
+
     @Test func longSelectionsKeepBothEndsAndStayQuoted() throws {
         #expect(MessageQuote(" \n ", from: .reply) == nil)
         let quote = try #require(MessageQuote("start" + String(repeating: "x", count: 4000) + "end", from: .prompt))

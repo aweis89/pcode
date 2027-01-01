@@ -30,42 +30,14 @@ enum QuotedPrompt {
         theme.foreground.withAlphaComponent(theme.isDark ? 0.22 : 0.18)
     }
 
-    /// The parts of `prompt` in wire order, or nil when it carries no quote. Only what
-    /// `ComposerQuote.prompt` writes counts: a `>` the user typed stays as typed.
+    /// The parts of `prompt` in wire order, or nil when it carries no quote.
     static func parts(of prompt: String) -> [Part]? {
-        guard prompt.contains("> From ") else { return nil }
-        let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false)
-        var parts: [Part] = []
-        var typed: [Substring] = []
-        var hasQuote = false
-
-        func flushTyped() {
-            let text = typed.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            if !text.isEmpty { parts.append(.text(text)) }
-            typed.removeAll()
-        }
-
-        var index = 0
-        while index < lines.count {
-            let startsBlock = index == 0 || lines[index - 1].isEmpty
-            if startsBlock, index + 2 < lines.count, lines[index + 1] == ">",
-               let source = ComposerQuote.source(fromHeader: lines[index])
-            {
-                let quoted = lines[(index + 2)...].prefix { $0 == ">" || $0.hasPrefix("> ") }
-                let text = quoted.map { $0.dropFirst(2) }.joined(separator: "\n")
-                if let quote = ComposerQuote(text: text, origin: source.origin, turnPrompt: source.turnPrompt) {
-                    flushTyped()
-                    parts.append(.quote(quote))
-                    hasQuote = true
-                    index = quoted.endIndex
-                    continue
-                }
+        PromptQuote.parts(of: prompt)?.compactMap { part in
+            switch part {
+            case .text(let text): .text(text)
+            case .quote(let quote): ComposerQuote(quote).map(Part.quote)
             }
-            typed.append(lines[index])
-            index += 1
         }
-        flushTyped()
-        return hasQuote ? parts : nil
     }
 
     /// Display order: quotes above what the user typed, matching the composer.
@@ -83,16 +55,7 @@ enum QuotedPrompt {
 
     /// Separate a prompt's quotes from the text the user typed, or nil when it carries no quote.
     static func split(of prompt: String) -> (quotes: [ComposerQuote], text: String)? {
-        guard let parts = parts(of: prompt) else { return nil }
-        var quotes: [ComposerQuote] = []
-        var texts: [String] = []
-        for part in parts {
-            switch part {
-            case .quote(let quote): quotes.append(quote)
-            case .text(let typed): texts.append(typed)
-            }
-        }
-        return (quotes, texts.joined(separator: "\n\n"))
+        PromptQuote.split(of: prompt).map { ($0.quotes.compactMap(ComposerQuote.init), $0.text) }
     }
 }
 

@@ -871,7 +871,11 @@ private struct PromptPictures: View {
 struct PromptBubble: View {
     private static let foldedLines = 8
 
+    /// As the model got it.
+    private let sent: String
+    /// What was typed, apart from the quotes.
     private let text: String
+    private let quotes: [PromptQuote]
     private let files: [SentMessage.File]
     private let onEdit: (() -> Void)?
     private let onQuote: ((String) -> Void)?
@@ -879,7 +883,11 @@ struct PromptBubble: View {
     @Environment(\.colorScheme) private var scheme
 
     init(text: String, media: [MediaFile]? = nil, onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil) {
-        let message = SentMessage(text, media: media)
+        let parts = PromptQuote.split(of: text)
+        // A picture named in a quote wasn't sent with this message.
+        let message = SentMessage(parts?.text ?? text, media: media)
+        sent = text
+        quotes = parts?.quotes ?? []
         self.text = message.text
         files = message.files
         self.onEdit = onEdit
@@ -891,13 +899,18 @@ struct PromptBubble: View {
         text.count > 320 || text.components(separatedBy: "\n").count > Self.foldedLines
     }
 
+    private var hasWords: Bool { !text.isEmpty || !quotes.isEmpty }
+
     private var hasActions: Bool {
-        onEdit != nil || !text.isEmpty
+        onEdit != nil || hasWords
     }
 
     var body: some View {
         let answers = AnsweredQuestion.parse(text)
         VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(quotes.enumerated()), id: \.offset) { _, quote in
+                SentQuote(quote).padding(.vertical, 2)
+            }
             if let answers {
                 AnsweredQuestionsList(answers: answers)
             } else {
@@ -940,11 +953,11 @@ struct PromptBubble: View {
                 if let onEdit {
                     Button("Edit", systemImage: "square.and.pencil", action: onEdit)
                 }
-                if !text.isEmpty {
+                if hasWords {
                     Button("Copy", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = text
+                        UIPasteboard.general.string = SentMessage(sent).text
                     }
-                    if let onQuote {
+                    if let onQuote, !text.isEmpty {
                         Button("Add to Message", systemImage: "text.quote") { onQuote(text) }
                     }
                 }

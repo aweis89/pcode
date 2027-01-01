@@ -1,18 +1,12 @@
 import SwiftUI
 
-/// Use the headers and size budget understood by ComposerQuote on the Mac.
+/// Transcript text picked with "Add to Message", with the size budget of ComposerQuote on the Mac.
 struct MessageQuote: Identifiable, Equatable {
-    enum Source: String {
-        case reply = "your earlier reply"
-        case prompt = "my earlier message"
-        case activity = "your earlier work"
-    }
-
     let id = UUID()
     let text: String
-    let source: Source
+    let source: PromptQuote.Origin
 
-    init?(_ selection: String, from source: Source) {
+    init?(_ selection: String, from source: PromptQuote.Origin) {
         let text = selection.trimmingCharacters(in: .newlines)
         guard !text.allSatisfy(\.isWhitespace) else { return nil }
         self.text = text
@@ -31,7 +25,7 @@ struct MessageQuote: Identifiable, Equatable {
             }
             let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 .map { $0.isEmpty ? ">" : "> \($0)" }
-            parts.append("> From \(quote.source.rawValue):\n>\n" + lines.joined(separator: "\n"))
+            parts.append(quote.source.header() + "\n>\n" + lines.joined(separator: "\n"))
         }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -46,7 +40,11 @@ struct QuoteStrip: View {
                 ForEach(quotes) { quote in
                     HStack(spacing: 8) {
                         Capsule().fill(.tint).frame(width: 3)
-                        Text(quote.text).font(.subheadline).lineLimit(2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(quote.source.label()).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(quote.text).font(.subheadline).lineLimit(2)
+                        }
+                        .padding(.vertical, 6)
                         Button("Remove quote", systemImage: "xmark.circle.fill") {
                             quotes.removeAll { $0.id == quote.id }
                         }
@@ -63,5 +61,48 @@ struct QuoteStrip: View {
             }
         }
         .scrollIndicators(.hidden)
+    }
+}
+
+/// A quote in a sent message: beside a bar, under a quiet line saying where it is from.
+struct SentQuote: View {
+    private static let foldedLines = 3
+
+    private let text: String
+    private let label: String
+    @State private var isOpen = false
+
+    init(_ quote: PromptQuote) {
+        // Name files as the message itself does, not by path.
+        let passage = SentMessage(quote.text)
+        text = passage.text.isEmpty ? passage.files.map(\.name).joined(separator: ", ") : passage.text
+        label = quote.origin.label(turnPrompt: SentMessage(quote.turnPrompt).text)
+    }
+
+    /// About what fits in the folded lines, as in `PromptBubble`.
+    private var isLong: Bool {
+        text.count > 120 || text.components(separatedBy: "\n").count > Self.foldedLines
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(isLong && !isOpen ? Self.foldedLines : nil)
+            }
+            .accessibilityElement(children: .combine)
+            if isLong {
+                Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
+                    .font(.caption.weight(.medium))
+                    .accessibilityLabel(isOpen ? "Collapse quote" : "Show full quote")
+            }
+        }
+        .padding(.leading, 11)
+        .overlay(alignment: .leading) {
+            Capsule().fill(.primary.opacity(0.25)).frame(width: 3)
+        }
     }
 }

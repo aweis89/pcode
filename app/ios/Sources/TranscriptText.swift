@@ -2,7 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var quoteSelection: Binding<MessageQuote?>?
-    @Entry var quoteSource: MessageQuote.Source = .reply
+    @Entry var quoteSource: PromptQuote.Origin = .reply
     @Entry var isBlockQuote = false
 }
 
@@ -85,7 +85,7 @@ struct TranscriptText: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
-        var source = MessageQuote.Source.reply
+        var source = PromptQuote.Origin.reply
         private var naturalSize: CGSize?
         /// Heights by width, for the text there is now.
         private var heights: [CGFloat: CGFloat] = [:]
