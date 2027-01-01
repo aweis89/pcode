@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The session's context limit from `session_state["context_limit"]`: how much of the model's
 /// window the conversation may fill before older messages are summarized.
-struct ContextLimitState: Equatable {
+struct ContextLimitState: Equatable, ContextLimitRange {
     var limit: Int
     var minimum: Int
     /// The model's whole window.
@@ -30,16 +30,6 @@ struct ContextLimitState: Equatable {
             defaultLimit: (dict["default_limit"] as? Int) ?? limit)
     }
 
-    static let step = 10_000
-
-    /// The nearest round limit in range; the last stretch of the slider is the maximum itself.
-    func snapped(_ tokens: Double) -> Int {
-        if tokens >= Double(maximum - Self.step / 2) { return maximum }
-        return clamped(Int((tokens / Double(Self.step)).rounded()) * Self.step)
-    }
-
-    func clamped(_ tokens: Int) -> Int { min(max(tokens, minimum), maximum) }
-
     /// One-click limits that leave room between them and the maximum.
     var presets: [Int] {
         [200_000, 400_000, 700_000].filter { $0 > minimum && Double($0) <= Double(maximum) * 0.8 } + [maximum]
@@ -52,15 +42,6 @@ struct ContextLimitState: Equatable {
         guard let tokens = SessionMetadataDisplay.parseCompactTokens(cleaned), tokens > 0 else { return nil }
         let scaled = cleaned.last?.isNumber == true && tokens < 10_000 ? tokens * 1_000 : tokens
         return clamped(Int(min(scaled, Double(maximum))))
-    }
-
-    /// As the pill writes it (`compact_tokens`): `400k`, `1.05m`.
-    static func label(_ tokens: Int) -> String {
-        let (value, digits, suffix) = tokens >= 1_000_000
-            ? (Double(tokens) / 1_000_000, 2, "m") : (Double(tokens) / 1_000, 1, "k")
-        let text = value.formatted(
-            .number.precision(.fractionLength(0...digits)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
-        return text + suffix
     }
 }
 

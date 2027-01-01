@@ -21,6 +21,8 @@ from pcode.preferences import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pcode.controller import SessionController
 
 # What the default is saved as.
@@ -34,13 +36,20 @@ class SavedLimit(NamedTuple):
     tokens: int | None
 
 
-def default_limit() -> SavedLimit:
-    preferences = load_preferences()
+def default_limit(workspace: Path | None = None) -> SavedLimit:
+    preferences = load_preferences(workspace=workspace)
     tokens = preferences.get("autocompact_tokens")
     return SavedLimit(
         preferences.get("autocompact", SETTINGS["autocompact"].default) == "on",
         parse_token_count(tokens) if tokens else None,
     )
+
+
+def new_session_limit(window: int, default: SavedLimit) -> int:
+    """What a new session gets on a model with this `window`."""
+    from pcode.compaction import DEFAULT_COMPACT_AT
+
+    return min((default.tokens or DEFAULT_COMPACT_AT) if default.enabled else window, window)
 
 
 class LimitedContext:
@@ -164,7 +173,7 @@ class ContextLimit:
 
     def state(self) -> dict | None:
         """The session's limit and what it can be set to; None while it can't be."""
-        from pcode.compaction import DEFAULT_COMPACT_AT, CompactionError, effective_window
+        from pcode.compaction import CompactionError, effective_window
 
         model = getattr(getattr(self.runtime, "agent", None), "model", None)
         if (
@@ -180,7 +189,6 @@ class ContextLimit:
             return None
         if window is None or window <= MIN_AUTO_COMPACT_TOKENS:
             return None
-        default = default_limit()
         saved = load_user_preferences()
         return {
             "limit": min(self.cap() or window, window),
@@ -193,9 +201,7 @@ class ContextLimit:
             # The project's settings decide for new sessions here, whatever the user saves.
             "project_default": any(from_project(key) for key in KEYS),
             # What a new session on this model gets.
-            "default_limit": min(
-                (default.tokens or DEFAULT_COMPACT_AT) if default.enabled else window, window
-            ),
+            "default_limit": new_session_limit(window, default_limit()),
         }
 
     def cap(self) -> int | None:

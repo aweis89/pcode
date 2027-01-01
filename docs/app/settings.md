@@ -147,6 +147,8 @@ The **⋯** menu above the list switches to **Status**, which files sessions by 
 
 A reply counts as read after it's been open for a second, so you can glance at a session without clearing its dot. A failure stays in **Needs You** while you read it. You can also clear or restore it on this device from the session menu. In **Running**, a hollow dot means the session's been quiet for a while. An hourglass means the turn ended but a command is still running.
 
+**New Session** also lets you set that session's [context limit](composer.md#context-limit) and turn its [sandbox](composer.md#live-full-access-sandbox-toggle) on or off. Both begin at your Mac's defaults for the project and model, which stay as they are.
+
 On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff.
 
 With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send from the message box. Return by itself inserts a newline. As on Mac, `⌃⌘U` and `⌃⇧⌘U` go to the next and previous unread replies. `⌥⌘U` toggles the current session's read state, and `⇧⌘D` marks it done.

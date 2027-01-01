@@ -15,7 +15,23 @@ struct NewSessionView: View {
     @State private var files: [Attachment]
     @State private var isAttaching = false
     @State private var choice: ModelChoice
+    @State private var settings: StartSettings
+    /// What the Mac last said, and of which project and model.
+    @State private var options: (asked: Asked, found: StartOptions)?
     @State private var problem: String?
+
+    private struct Asked: Equatable {
+        let project: String
+        let model: String
+        let isConnected: Bool
+    }
+
+    private var asked: Asked {
+        Asked(project: project, model: choice.model, isConnected: gateway.status == .connected)
+    }
+
+    /// Nil while those of another project or model are still on screen.
+    private var currentOptions: StartOptions? { options?.asked == asked ? options?.found : nil }
 
     init(failed: Launch? = nil, onStart: @escaping (String) -> Void) {
         self.failed = failed
@@ -24,6 +40,7 @@ struct NewSessionView: View {
         _text = State(initialValue: failed?.text ?? "")
         _files = State(initialValue: failed?.files ?? [])
         _choice = State(initialValue: failed?.choice ?? ModelChoice())
+        _settings = State(initialValue: failed?.settings ?? StartSettings())
         _problem = State(initialValue: failed?.problem)
     }
 
@@ -84,6 +101,10 @@ struct NewSessionView: View {
                             .foregroundStyle(.red)
                     }
                 }
+                if let options {
+                    StartSettingsSection(options: options.found, settings: $settings)
+                        .disabled(voice.active || currentOptions == nil)
+                }
             }
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
@@ -110,6 +131,11 @@ struct NewSessionView: View {
         }
         // A swipe would lose what was typed.
         .interactiveDismissDisabled(voice.active || !text.isEmpty || !files.isEmpty)
+        .task(id: asked) {
+            let asked = asked
+            let found = await gateway.startOptions(project: asked.project, model: asked.model)
+            if !Task.isCancelled { options = found.map { (asked, $0) } }
+        }
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
             if project.isEmpty {
@@ -122,7 +148,8 @@ struct NewSessionView: View {
 
     private func start() {
         guard let project = gateway.projects.first(where: { $0.path == project }) else { return }
-        let launch = Launch(source: .new(project), text: text, files: files, choice: choice)
+        let launch = Launch(source: .new(project), text: text, files: files, choice: choice,
+            settings: settings.payload(currentOptions))
         gateway.launch(launch, replacing: failed?.id)
         onStart(launch.id)
     }

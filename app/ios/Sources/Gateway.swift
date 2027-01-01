@@ -56,6 +56,7 @@ final class Gateway {
         var draft: String?
         var profile: String?
         var profiles: [UsageProfile]?
+        var options: StartOptions?
         /// The connection went before the answer came.
         var wasDropped = false
     }
@@ -116,6 +117,8 @@ final class Gateway {
     private(set) var hasUsage = false
     /// Whether this Mac's pcode can fork sessions.
     private(set) var canFork = false
+    /// Whether this Mac's pcode says what a new session starts with, and lets it be changed.
+    private(set) var hasStartOptions = false
     /// Whether this Mac's pcode can edit sent prompts.
     private(set) var canEdit = false
     /// Whether this Mac syncs read/unread state both ways.
@@ -376,6 +379,7 @@ final class Gateway {
         plansByProfile = [:]
         hasUsage = false
         canFork = false
+        hasStartOptions = false
         canEdit = false
         syncsRead = false
         syncsPins = false
@@ -1315,6 +1319,12 @@ final class Gateway {
         }
     }
 
+    /// What a session started in `project` on `model` gets, or nil if the Mac can't say.
+    func startOptions(project: String, model: String) async -> StartOptions? {
+        guard hasStartOptions, !project.isEmpty else { return nil }
+        return await request(["type": "options", "project": project, "model": model]).options
+    }
+
     private func ask(for launch: Launch) async -> Reply {
         let (message, problem) = await upload(launch.files, with: launch.text)
         guard let message else { return Reply(error: problem) }
@@ -1334,6 +1344,8 @@ final class Gateway {
                 "type": "start", "project": project.path, "text": message,
                 "model": launch.choice.model, "effort": launch.choice.effort,
             ]
+            if let limit = launch.settings.contextLimit { payload["context_limit"] = limit }
+            if let sandbox = launch.settings.sandbox { payload["sandbox"] = sandbox }
         case .fork(let target, _):
             let choice = ForkTarget.modelDelta(from: target.choice, to: launch.choice)
             payload = ["type": "fork", "session": key(target.session)]
@@ -1625,7 +1637,7 @@ final class Gateway {
     @discardableResult
     func receive(_ message: ServerMessage) -> Bool {
         switch message {
-        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let posters, let addresses):
+        case .hello(let version, let uploadLimit, let pings, let usage, let fork, let edit, let readSync, let pinSync, let doneSync, let reports, let questions, let posters, let options, let addresses):
             guard version == Self.version else {
                 status = .failed(.incompatible)
                 return false
@@ -1635,6 +1647,7 @@ final class Gateway {
             answersPings = pings
             hasUsage = usage
             canFork = fork
+            hasStartOptions = options
             canEdit = edit
             syncsRead = readSync
             syncsPins = pinSync
@@ -1691,13 +1704,13 @@ final class Gateway {
             // Weakest first, after the model's own.
             self.efforts = efforts.filter { $0 == "default" } + efforts.filter { $0 != "default" }
             self.models = models
-        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles):
+        case .done(let tag, let error, let session, let file, let diff, let piece, let media, let plans, let draft, let profile, let profiles, let options):
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
                 patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
                 plans: plans, draft: draft?.isEmpty == false ? draft : nil,
-                profile: profile, profiles: profiles))
+                profile: profile, profiles: profiles, options: options))
         default:
             if case .transcript(let session, let rows, _) = message, session == transcript?.session {
                 if !isTranscriptCurrent { trail.note("transcript \(session) \(rows.count) rows\(sinceOpened)") }

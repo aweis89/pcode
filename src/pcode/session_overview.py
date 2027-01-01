@@ -41,6 +41,7 @@ class SessionOverview:
         saved = self.runtime.session
         # What the session is called leads: it is what tells sessions apart,
         # and below the overhead rows it falls off a short terminal.
+        from pcode.sandbox import is_enabled
         from pcode.trust import is_folder_trusted
 
         rows = [
@@ -70,7 +71,7 @@ class SessionOverview:
                 "Input cached read/write",
                 f"{totals.cache_read}/{totals.cache_write} (uncached {totals.uncached_input})",
             ),
-            ("Tools", "Coder tools enabled; no sandbox."),
+            ("Tools", f"Coder tools enabled; {'sandboxed' if is_enabled() else 'no sandbox'}."),
             *self.overhead(),
             (
                 "Automatic compaction",

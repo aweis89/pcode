@@ -259,7 +259,7 @@ enum ServerMessage: Decodable, Equatable {
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
         doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
-        posters: Bool = false, addresses: [String] = [])
+        posters: Bool = false, options: Bool = false, addresses: [String] = [])
     case sessions([Session])
     case projects([Project])
     case models([Model], efforts: [String], frequent: [String] = [])
@@ -276,7 +276,8 @@ enum ServerMessage: Decodable, Equatable {
     case done(
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
         piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
-        draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil)
+        draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil,
+        options: StartOptions? = nil)
     case changes(session: String, Changes)
     case question(session: String, PendingQuestion?)
     case unknown
@@ -296,7 +297,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci
+        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -320,6 +321,7 @@ enum ServerMessage: Decodable, Equatable {
                 reports: try values.decodeIfPresent(Bool.self, forKey: .reports) ?? false,
                 questions: try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false,
                 posters: try values.decodeIfPresent(Bool.self, forKey: .posters) ?? false,
+                options: try values.decodeIfPresent(Bool.self, forKey: .options) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(try values.decode([Session].self, forKey: .sessions))
@@ -367,7 +369,8 @@ enum ServerMessage: Decodable, Equatable {
                 plans: try values.decodeIfPresent([UsagePlan].self, forKey: .plans),
                 draft: try values.decodeIfPresent(String.self, forKey: .draft),
                 profile: try values.decodeIfPresent(String.self, forKey: .profile),
-                profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles))
+                profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles),
+                options: try values.decodeIfPresent(StartOptions.self, forKey: .options))
         case "changes":
             var changes = try Changes(from: decoder)
             // From a pcode that says more than this app knows, the rest still counts.

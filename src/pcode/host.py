@@ -1914,6 +1914,7 @@ class SessionHost:
             "workspace": self.entry.workspace,
             "model": controller.model or self.entry.model,
             "effort": controller.current_effort(),
+            "context_limit": controller.context_limit.state(),
             "state": self.entry.state,
             "title": self.entry.title,
             "last_prompt": self.entry.last_prompt,

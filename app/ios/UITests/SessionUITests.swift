@@ -171,6 +171,32 @@ final class SessionUITests: XCTestCase {
         attach("model picked")
     }
 
+    func testSettingUpANewSession() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let new = app.buttons["New Session"].firstMatch
+        XCTAssertTrue(new.waitForExistence(timeout: 20))
+        wait(for: [expectation(
+            for: NSPredicate(format: "enabled == true"), evaluatedWith: new)], timeout: 15)
+        new.tap()
+        pickHaiku()
+        let limit = app.sliders["context limit"]
+        XCTAssertTrue(limit.waitForExistence(timeout: 15))
+        attach("settings of a new session")
+        let before = limit.value as? String
+        limit.adjust(toNormalizedSliderPosition: 0.3)
+        XCTAssertNotEqual(limit.value as? String, before)
+        let sandbox = app.switches["sandbox"]
+        if !sandbox.isHittable { app.swipeUp() }
+        let wasOn = sandbox.value as? String
+        // The row is the switch to accessibility, but only its end takes a tap.
+        sandbox.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertNotEqual(sandbox.value as? String, wasOn)
+        attach("settings changed")
+        app.buttons["Reset context limit"].tap()
+        XCTAssertEqual(limit.value as? String, before)
+    }
+
     /// Use a full-size iPad simulator and a throwaway server with two saved sessions.
     func testSidebarSwitchPreservesDraft() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
@@ -576,8 +602,15 @@ final class SessionUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 15))
         search.tap()
         search.typeText(String(model.split(separator: ":")[1]))
-        XCTAssertTrue(app.buttons[model].waitForExistence(timeout: 10))
-        app.buttons[model].tap()
+        let row = app.buttons[model]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        // The sheet grows as the keyboard comes, and a tap meanwhile lands where the row was.
+        var frame = CGRect.null
+        while frame != row.frame {
+            frame = row.frame
+            Thread.sleep(forTimeInterval: 0.7)
+        }
+        row.tap()
         XCTAssertTrue(search.waitForNonExistence(timeout: 60))
     }
 

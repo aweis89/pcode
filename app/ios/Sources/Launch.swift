@@ -17,6 +17,8 @@ struct Launch: Identifiable, Equatable {
     var files: [Attachment] = []
     /// As picked in the sheet.
     var choice = ModelChoice()
+    /// Of a new session, as set in the sheet.
+    var settings = StartSettings()
     /// The computer it is on.
     var server: UUID?
     /// Why it didn't start.

@@ -24,6 +24,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "done_sync": true,                                 # and which sessions are done
      "reports": true,                                   # and takes a "report"
      "questions": true,                                 # and pushes/dismisses `ask_user` questions
+     "options": true,                                   # and an "options"
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}]}
                                                         # `pcode.mobile_sessions`
@@ -59,7 +60,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # "name", "at", "error", "windows",
                                                         # "groups"}] (`auto_model.plan_usage`),
                                                         # "profile": canonical id, and
-                                                        # "profiles": [{"id", "name"}]
+                                                        # "profiles": [{"id", "name"}];
+                                                        # for options, "options": what
+                                                        # `mobile_options.start_options` says
 
 From the app:
 
@@ -71,8 +74,10 @@ From the app:
     {"type": "send", "session": id, "tag": str, "text": str}
     {"type": "edit", "session": id, "turn": id, "tag": str, "text": str}
     {"type": "stop", "session": id, "tag": str}
-    {"type": "start", "project": path, "tag": str, "text": str}   # its first message;
-                                                        # "model" and "effort" are optional
+    {"type": "options", "project": path, "model": str, "tag": str}   # what a start would get
+    {"type": "start", "project": path, "tag": str, "text": str}   # its first message; optional
+                                                        # "model", "effort", "sandbox": bool
+                                                        # and "context_limit": tokens
     {"type": "fork", "session": id, "tag": str}         # optional "turn", "text",
                                                         # "model" and "effort"
     {"type": "tune", "session": id, "tag": str, "model": str, "effort": str}
@@ -147,6 +152,15 @@ from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
+from pcode.mobile_options import (
+    TUNE_SECONDS,
+    host_flags,
+    limit_context,
+    start_options,
+    start_problem,
+    tune,
+    validate_tune,
+)
 from pcode.mobile_phones import Phones
 from pcode.mobile_sessions import Found, SessionIndex, follow_question
 from pcode.mobile_transcript import Transcript
@@ -176,8 +190,6 @@ UPDATE_SECONDS = 60.0
 MAX_STRANGERS = 16
 # Making a worktree and running its setup script can take minutes.
 START_SECONDS = 300.0
-# Switching to a model builds its agent, which can mean a first import of its SDK.
-TUNE_SECONDS = 60.0
 # How long an answer waits for what is known of its files. A disk can be asleep.
 LOOK_SECONDS = 1.0
 # After this a disk isn't going to answer.
@@ -271,43 +283,6 @@ def model_message(state: dict) -> dict:
     }
 
 
-def _validate_tune(model: str = "", effort: str = "") -> str:
-    """Why `model` or `effort` cannot be sent to a host, or ""."""
-    from pcode.preferences import EFFORTS
-    from pcode.teams import is_team_spec, list_teams
-
-    # They become a command line, so nothing else may come along.
-    if len(model.split()) > 1 or model.startswith("-") or (effort and effort not in EFFORTS):
-        return "That is not a model or effort pcode knows."
-    if is_team_spec(model) and model not in {team.spec for team in list_teams().values()}:
-        return f"There is no {model} on your Mac any more."
-    return ""
-
-
-async def tune(entry: HostEntry, model: str = "", effort: str = "") -> str:
-    """Change a session's model, effort or both; why it did not work, or ""."""
-    from pcode.auto_model import is_auto
-    from pcode.remote import request_host
-    from pcode.teams import is_team_spec
-
-    if problem := _validate_tune(model, effort):
-        return problem
-    refused = "This session is busy with something else. Try again in a moment."
-    if model:
-        if not await request_host(entry, "run", f"/model {model}", timeout=TUNE_SECONDS):
-            return refused
-        now = (await request_host(entry, "peek"))["model"]
-        if now != model and not (is_auto(model) or is_team_spec(model)):
-            return f"Could not switch to {model}, so this session stays on {now}."
-    if effort:
-        if not await request_host(entry, "run", f"/effort {effort}", timeout=TUNE_SECONDS):
-            return refused
-        now = (await request_host(entry, "peek"))["effort"]
-        if now != effort:
-            return f"Could not set the effort to {effort}; it is {now}."
-    return ""
-
-
 class StartError(Exception):
     """Why a session could not be started, for the phone to show."""
 
@@ -385,14 +360,14 @@ async def _spawn_host(folder: Path, *options: str) -> dict:
     return reply
 
 
-async def start_session(project: str, model: str = "") -> HostEntry:
+async def start_session(project: str, model: str = "", *flags: str) -> HostEntry:
     """A new session in `project`, once it has finished starting."""
     from pcode.remote import HostError, stop_entry
     from pcode.rpc import RemoteError
 
     options = ("--model", model) if model else ()
     entry, error = await _started(
-        await _spawn_host(Path(project), "--workspace", project, *options)
+        await _spawn_host(Path(project), "--workspace", project, *options, *flags)
     )
     if error:
         with contextlib.suppress(HostError, RemoteError, OSError):
@@ -634,7 +609,7 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
-            reports=True, questions=True, posters=True, addresses=self._addresses,
+            reports=True, questions=True, posters=True, options=True, addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -672,6 +647,8 @@ class _Connection:
                     self._spawn(self._send_file(message, self._files.answer))
                 elif message.get("type") == "poster":
                     self._spawn(self._send_file(message, self._files.poster))
+                elif message.get("type") == "options":
+                    self._spawn(self._send_options(message, projects))
                 elif message.get("type") == "models":
                     self._spawn(self._send_catalog())
                 elif message.get("type") == "usage":
@@ -710,6 +687,17 @@ class _Connection:
         first = await asyncio.to_thread(frequent, {model["id"] for model in models})
         if models is self._models:
             await self.send(type="models", models=models, efforts=EFFORTS, frequent=first)
+
+    async def _send_options(self, message: dict, projects: asyncio.Task[list[dict]]) -> None:
+        answer: dict = {"error": "Your Mac could not read this project's settings."}
+        try:
+            project, known = message.get("project"), await asyncio.shield(projects)
+            if project in [item["path"] for item in known]:
+                found = await start_options(project, str(message.get("model") or ""))
+                answer = {"error": "", "options": found}
+        except Exception:
+            logger.exception("Could not read what a session starts with")
+        await self.send(type="done", tag=str(message.get("tag", "")), **answer)
 
     async def _send_models(self) -> None:
         try:
@@ -767,12 +755,16 @@ class _Connection:
                 error = "This project isn't on your Mac any more."
             elif not isinstance(text, str) or not text.strip():
                 error = "There was nothing to send."
+            elif problem := start_problem(message):
+                error = problem
             else:
-                entry = await start_session(message["project"], model)
+                entry = await start_session(message["project"], model, *host_flags(message))
                 identity = entry.id
                 self._keeper.keep(entry)
                 if effort:
                     error = await self._act({"type": "tune", "session": identity, "effort": effort})
+                if not error and (limit := message.get("context_limit")):
+                    error = await limit_context(entry, limit)
                 if not error:
                     error = await self._act({"type": "send", "session": identity, "text": text})
         except StartError as failure:
@@ -809,7 +801,7 @@ class _Connection:
                 )
             elif turn and (turn.startswith("-") or len(turn.split()) > 1):
                 error = "That turn cannot be forked."
-            elif problem := _validate_tune(model, effort):
+            elif problem := validate_tune(model, effort):
                 error = problem
             else:
                 entry, draft = await fork_session(

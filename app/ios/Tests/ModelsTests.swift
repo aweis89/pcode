@@ -719,6 +719,7 @@ struct ModelsTests {
         #expect(try decode(#"{"type": "hello", "version": 2, "pin_sync": true}"#) == .hello(version: 2, pinSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "done_sync": true}"#) == .hello(version: 2, doneSync: true))
         #expect(try decode(#"{"type": "hello", "version": 2, "reports": true}"#) == .hello(version: 2, reports: true))
+        #expect(try decode(#"{"type": "hello", "version": 2, "options": true}"#) == .hello(version: 2, options: true))
         #expect(try decode(#"{"type": "hello", "version": 2}"#) == .hello(version: 2))
         // As `plan_usage` in `src/pcode/auto_model.py` writes it.
         let message = try decode(#"""
@@ -729,7 +730,7 @@ struct ModelsTests {
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
               {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles) = message else {
+        guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles, _) = message else {
             Issue.record("no plans"); return
         }
         #expect(plans.map(\.name) == ["Claude", "Grok"])
@@ -743,7 +744,7 @@ struct ModelsTests {
              "profiles": [{"id": "DEF", "name": "Default"}, {"id": "WORK", "name": "Work"}],
              "plans": []}
             """#)
-        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles) = withProfiles else {
+        guard case .done(_, _, _, _, _, _, _, let emptyPlans?, _, let returnedProfile, let returnedProfiles, _) = withProfiles else {
             Issue.record("no profile payload"); return
         }
         #expect(emptyPlans.isEmpty && returnedProfile == "DEF")
@@ -1035,5 +1036,25 @@ struct ModelsTests {
         gateway.edit(outgoing, to: "s")
         #expect(gateway.promptEdit(for: "s") == nil)
         #expect(gateway.drafts["s"] == "queued text\n\nnew draft")
+    }
+
+    @Test func aNewSessionStartsWithWhatWasOnScreen() throws {
+        let message = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "options":
+              {"sandbox": true, "context": {"limit": 400000, "minimum": 50000, "maximum": 1000000}}}
+            """#)
+        let options = StartOptions(
+            sandbox: true, context: .init(limit: 400_000, minimum: 50_000, maximum: 1_000_000))
+        #expect(message == .done(tag: "t", error: "", session: nil, options: options))
+        #expect(StartSettings().payload(options) == StartSettings(contextLimit: nil, sandbox: true))
+        // A limit set for a model with more room.
+        let small = StartOptions(
+            sandbox: true, context: .init(limit: 200_000, minimum: 50_000, maximum: 200_000))
+        #expect(StartSettings(contextLimit: 700_000, sandbox: false).payload(small)
+            == StartSettings(contextLimit: 200_000, sandbox: false))
+        #expect(StartSettings().payload(nil) == StartSettings())
+        let unknown = try decode(#"{"type": "done", "tag": "t", "error": "", "options": {"sandbox": false, "context": null}}"#)
+        #expect(unknown == .done(
+            tag: "t", error: "", session: nil, options: StartOptions(sandbox: false, context: nil)))
     }
 }
