@@ -29,6 +29,7 @@ async def start_options(project: str, model: str = "") -> dict:
     from pcode.model_metadata import refresh_context
     from pcode.preferences import (
         MIN_AUTO_COMPACT_TOKENS,
+        default_session_model,
         default_startup_model,
         effort_for,
         effort_setting,
@@ -40,8 +41,12 @@ async def start_options(project: str, model: str = "") -> dict:
 
     def read() -> dict:
         workspace = Path(project)
-        choice = model or default_startup_model(load_preferences(workspace=workspace)) or ""
+        saved = load_preferences(workspace=workspace)
+        choice = model or default_startup_model(saved) or ""
         lead = _lead(choice)
+        if not model and not lead:
+            # Its team is gone, so a session starts on the plain model.
+            choice = lead = default_session_model(saved) or ""
         window = _window(workspace, lead)
         context = None
         if window is not None and window > MIN_AUTO_COMPACT_TOKENS:

@@ -144,6 +144,10 @@ struct NewSessionView: View {
             let found = await gateway.startOptions(project: asked.project, model: asked.model)
             if !Task.isCancelled { options = (asked, found) }
         }
+        // An effort picked for one project's model may be one that another's can't run at.
+        .onChange(of: project) { old, _ in
+            if !old.isEmpty, choice.model.isEmpty { choice.effort = "" }
+        }
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
             if !project.isEmpty, !projects.contains(where: { $0.path == project }) {

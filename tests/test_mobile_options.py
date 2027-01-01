@@ -57,6 +57,8 @@ def test_the_model_and_effort_are_the_ones_a_session_would_run_on(tmp_path):
     assert asked() == (opus, "default")
     update_preferences({"effort": "high"})
     assert asked() == asked(opus) == (opus, "high")
+    update_preferences({"team": "gone"})
+    assert asked() == (opus, "high")
     save_model_effort(opus, "low")
     assert asked() == (opus, "low")
     (tmp_path / ".pcode").mkdir()

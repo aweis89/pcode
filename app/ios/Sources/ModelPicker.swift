@@ -221,7 +221,10 @@ private struct ModelPicker: View {
     }
 
     private func change(_ new: ModelChoice, closes: Bool) {
-        guard new != choice else { return }
+        guard new != choice else {
+            if closes { dismiss() }
+            return
+        }
         changing = new
         problem = nil
         Task {
