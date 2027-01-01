@@ -186,7 +186,7 @@ class ContextLimit:
         ):
             return None
         # Not before the check above: the runtime's thread imports Harness while starting,
-        # and Pydantic AI fails if another thread registers Harness's events meanwhile.
+        # and Pydantic AI fails if another thread registers Harness's classes meanwhile.
         from pcode.compaction import CompactionError, effective_window
 
         try:

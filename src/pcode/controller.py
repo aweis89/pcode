@@ -2773,12 +2773,13 @@ class SessionController:
         Asked for while the pointer rests on the job's row, so it leaves the
         `/jobs watch` pin alone and costs nothing once nobody is looking.
         """
-        from pcode.shell import preview_text
-
         registry = getattr(self.runtime, "jobs", None)
         job = registry.get(job_id) if registry is not None else None
         if job is None:
             return None
+        # Imports Harness, which only the runtime's thread may do while starting.
+        from pcode.shell import preview_text
+
         # Far more than is sent: a progress bar's old frames take up most of a log's end.
         tail, _ = registry.read_output(job, max_bytes=JOB_TAIL_READ_BYTES)
         return {"output": preview_text(tail)[-OUTPUT_TAIL_BYTES // 2 :], "running": job.running}
