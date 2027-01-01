@@ -212,6 +212,17 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
     var id: String { provider }
     var readAt: Date? { at > 0 ? Date(timeIntervalSince1970: at) : nil }
 
+    /// Clarifies that `codex login` runs on the paired Mac when displayed on iPhone/iPad.
+    var displayManageHint: String? {
+        guard let manageHint, !manageHint.isEmpty else { return nil }
+        let lower = manageHint.lowercased()
+        if lower.contains("mac") { return manageHint }
+        if lower.contains("codex") || lower.contains("/login") {
+            return "\(manageHint) on your Mac"
+        }
+        return manageHint
+    }
+
     private enum CodingKeys: String, CodingKey {
         case provider, name, at, error, windows, groups
         case manageURL = "manage_url"
@@ -244,7 +255,7 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
         let rawURL = try values.decodeIfPresent(String.self, forKey: .manageURL)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let rawURL, !rawURL.isEmpty, let parsed = URL(string: rawURL),
-           let scheme = parsed.scheme?.lowercased(), scheme == "https" || scheme == "http" {
+           parsed.scheme?.lowercased() == "https" {
             manageURL = parsed
         } else {
             manageURL = nil

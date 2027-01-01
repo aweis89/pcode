@@ -277,7 +277,8 @@ for raw in sys.stdin:
     lines = usage.codex_usage()
     assert "chatgpt.com" in lines[0] and "codex login" in lines[1]
 
-    # 5. Non-auth error during refresh retry -> unreadable hint, not re-login hint.
+    # 5. Non-auth error during refresh retry -> raises UsageUnavailable with manage_url so
+    # callers keep cached meters; CLI /usage still shows the ChatGPT link + error.
     transient = _fake_codex_app_server(
         tmp_path,
         """
@@ -300,9 +301,30 @@ for raw in sys.stdin:
 """,
     )
     monkeypatch.setattr(usage.shutil, "which", lambda name: transient if name == "codex" else None)
-    summary = usage.codex_usage_summary()
-    assert summary["windows"] == []
-    assert "Could not read" in summary["manage_hint"]
+    with pytest.raises(usage.UsageUnavailable, match="Could not read") as exc_info:
+        usage.codex_usage_summary()
+    assert exc_info.value.email == "dev@example.com"
+    assert exc_info.value.manage_url and exc_info.value.manage_url.startswith(
+        "https://chatgpt.com/"
+    )
+    lines = usage.codex_usage()
+    assert "chatgpt.com" in lines[0] and "Could not read" in lines[1]
+
+    # 6. Hung server times out cleanly and kills child even if it ignores SIGTERM.
+    hung = _fake_codex_app_server(
+        tmp_path,
+        """
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(30)
+""",
+    )
+    monkeypatch.setattr(usage.shutil, "which", lambda name: hung if name == "codex" else None)
+    monkeypatch.setattr("pcode.codex_usage.CODEX_USAGE_TIMEOUT", 0.2)
+    with pytest.raises(usage.UsageUnavailable, match="did not answer") as timeout_exc:
+        usage.codex_usage_summary()
+    assert timeout_exc.value.timed_out is True
+    assert timeout_exc.value.manage_url and timeout_exc.value.manage_url.startswith("https://")
 
 
 def test_chatgpt_usage_profile_missing_codex_home_and_window_dedup(monkeypatch, tmp_path):
@@ -331,17 +353,56 @@ def test_chatgpt_usage_profile_missing_codex_home_and_window_dedup(monkeypatch, 
     env, has_home = usage._codex_child_env()
     assert has_home and env is not None and "CODEX_HOME" not in env
 
-    # Deduplicating fallback window keys when primary is 10080 mins and secondary omits duration.
-    dedup = usage.codex_summary(
-        {
-            "rateLimits": {
-                "planType": "pro",
-                "primary": {"usedPercent": 33, "windowDurationMins": 10080},
-                "secondary": {"usedPercent": 15, "windowDurationMins": None},
-            }
+    # Relative and ~ CODEX_HOME paths are resolved before running in tempfile.gettempdir().
+    rel_dir = tmp_path / "rel-codex"
+    rel_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", "rel-codex")
+    env, has_home = usage._codex_child_env()
+    assert has_home and env is not None and env["CODEX_HOME"] == str(rel_dir.resolve())
+
+    # Default login with missing email gives a re-login hint rather than "need a default login".
+    monkeypatch.setattr("pcode.codex_login.stored_email", lambda: None)
+    monkeypatch.setattr("pcode.codex_login.have_credentials", lambda: True)
+    summary = usage.codex_usage_summary()
+    assert "/login openai-codex" in summary["manage_hint"]
+
+    # Null-duration combinations never drop or duplicate windows in summary or CLI lines.
+    null_primary = {
+        "rateLimits": {
+            "primary": {"usedPercent": 10, "windowDurationMins": None},
+            "secondary": {"usedPercent": 90, "windowDurationMins": 300},
         }
-    )
-    assert [w["key"] for w in dedup["windows"]] == ["5h", "weekly"]
+    }
+    assert usage.codex_summary(null_primary)["windows"] == [
+        {"key": "5h", "label": "5h", "used_percent": 90},
+        {"key": "weekly", "label": "wk", "used_percent": 10},
+    ]
+    assert usage.codex_lines(null_primary, now=NOW) == [
+        "5-hour limit: 90% used",
+        "Weekly limit: 10% used",
+    ]
+
+    null_secondary = {
+        "rateLimits": {
+            "planType": "pro",
+            "primary": {"usedPercent": 33, "windowDurationMins": 10080},
+            "secondary": {"usedPercent": 15, "windowDurationMins": None},
+        }
+    }
+    assert [w["key"] for w in usage.codex_summary(null_secondary)["windows"]] == ["5h", "weekly"]
+    assert usage.codex_lines(null_secondary, now=NOW) == [
+        "Plan: pro",
+        "5-hour limit: 15% used",
+        "Weekly limit: 33% used",
+    ]
+
+    # Monthly (28-31 day) windows map to "monthly"/"mo"/"Monthly limit".
+    monthly = {"rateLimits": {"primary": {"usedPercent": 45, "windowDurationMins": 43200}}}
+    assert usage.codex_summary(monthly)["windows"] == [
+        {"key": "monthly", "label": "mo", "used_percent": 45}
+    ]
+    assert usage.codex_lines(monthly, now=NOW) == ["Monthly limit: 45% used"]
 
     # Plan-only payload with no windows/credits/spend returns empty lines so /usage links settings.
     assert usage.codex_lines({"rateLimits": {"planType": "pro"}}) == []

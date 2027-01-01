@@ -852,13 +852,14 @@ struct ModelsTests {
         #expect(plans[0].manageURL == nil && plans[0].manageHint == nil)
         #expect(plans[2].manageURL == URL(string: "https://chatgpt.com/#settings/Usage"))
         #expect(plans[2].manageHint == "Or run codex login for live meters")
+        #expect(plans[2].displayManageHint == "Or run codex login for live meters on your Mac")
         #expect(profile == nil && profiles == nil)
 
-        // Unsafe or empty manage_url values never break decoding and are ignored.
+        // Non-HTTPS or empty manage_url values never break decoding and are ignored.
         let badLink = try decode(#"""
             {"type": "done", "tag": "t", "error": "", "plans": [
               {"provider": "openai-codex", "name": "ChatGPT", "at": 0, "error": "", "windows": [], "groups": [],
-               "manage_url": "javascript:alert(1)", "manage_hint": "   "}]}
+               "manage_url": "http://chatgpt.com/#settings/Usage", "manage_hint": "   "}]}
             """#)
         guard case .done(_, _, _, _, _, _, _, let badPlans?, _, _, _, _) = badLink else {
             Issue.record("no badLink plans"); return

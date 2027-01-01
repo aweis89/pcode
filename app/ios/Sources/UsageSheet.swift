@@ -161,7 +161,7 @@ private struct PlanSection: View {
             Text(plan.name).font(.subheadline.weight(.semibold)).textCase(nil)
         } footer: {
             VStack(alignment: .leading, spacing: 2) {
-                if !hasMeters, plan.manageURL != nil, let hint = plan.manageHint {
+                if !hasMeters, plan.manageURL != nil, let hint = plan.displayManageHint {
                     Text(hint)
                 }
                 if !plan.error.isEmpty { Text("Could not read it: \(plan.error)") }

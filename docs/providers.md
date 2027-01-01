@@ -153,8 +153,9 @@ subscriptions. Set your own order, best first:
 Antigravity and Grok Build run their own agent loop without some of pcode's tools, so leave
 them out of the order if you only want them on request. Usage is read for each provider's
 default account, at most every five minutes; a plan that can't be read is only used when
-the others are empty. ChatGPT shows your remaining usage only in its own settings, so Auto
-counts it as having room until it refuses a request, then passes it over for an hour. An API-key model in the order counts as always having room.
+the others are empty. For ChatGPT, Auto uses live limits when a matching `codex login` is
+available; without one, Auto counts ChatGPT as having room until it refuses a request, then
+passes it over for an hour. An API-key model in the order counts as always having room.
 
 ## Fallback chains, sub-agents, and advisor
 

@@ -205,7 +205,10 @@ def _read(provider: str, path: Path) -> None:
     try:
         summary = usage_summary(provider)
     except UsageUnavailable as error:
-        _write_usage(provider, {"tried": time.time(), "error": str(error)}, path)
+        update: dict = {"tried": time.time(), "error": str(error)}
+        if error.manage_url:
+            update["manage_url"] = error.manage_url
+        _write_usage(provider, update, path)
     except Exception as error:  # noqa: BLE001 - an unreadable plan must not stop a session.
         logger.warning("Could not read %s usage: %s", provider, error)
         _write_usage(
@@ -244,18 +247,18 @@ def budget_for(spec: str, usage: dict[str, dict], now: float | None = None) -> B
     provider, _, profile = head.partition("@")
     if provider not in USAGE_PROVIDERS:
         return Budget(provider, unlimited=True)
-    if provider in UNMETERED:
-        limited = 0 <= now - _number(usage.get(provider, {}).get("limited_at")) < KEEP_SECONDS
-        return Budget(provider, left=0) if limited else Budget(provider, unmetered=True)
+    unmetered = provider in UNMETERED
+    if unmetered and 0 <= now - _number(usage.get(provider, {}).get("limited_at")) < KEEP_SECONDS:
+        return Budget(provider, left=0)
     if profile and profile != "default":
         # The reading is the default login's, which says nothing about this one.
         return Budget(provider, error="Usage is only read for the default account.")
     entry = usage.get(provider)
     if entry is None:
-        return Budget(provider)
+        return Budget(provider, unmetered=True) if unmetered else Budget(provider)
     error = str(entry.get("error") or "")
     if now - _number(entry.get("at")) > KEEP_SECONDS:
-        return Budget(provider, error=error)
+        return Budget(provider, unmetered=True) if unmetered else Budget(provider, error=error)
     tightest: Budget | None = None
     for window in _windows(spec, entry):
         used = window.get("used_percent")
@@ -272,7 +275,11 @@ def budget_for(spec: str, usage: dict[str, dict], now: float | None = None) -> B
                 window=_WINDOWS.get(key, key),
                 reset_at=reset_at,
             )
-    return tightest or Budget(provider, error=error or "No limits reported.")
+    if tightest is not None:
+        return tightest
+    if unmetered:
+        return Budget(provider, unmetered=True)
+    return Budget(provider, error=error or "No limits reported.")
 
 
 # --- The order ---
@@ -401,7 +408,6 @@ def refresh(found: list[Candidate]) -> dict[str, threading.Thread]:
         if (
             not candidate.available
             or candidate.budget.unlimited
-            or provider in UNMETERED
             or provider in readers
             or _is_fresh(usage.get(provider), now)
         ):
@@ -489,11 +495,7 @@ def watch_budget(spec: str) -> Budget:
     path = _cache_path()
     budget = budget_for(spec, _load_usage(path))
     head = spec.partition(":")[0]
-    if (
-        budget.unlimited
-        or budget.provider in UNMETERED
-        or head.partition("@")[2] not in ("", "default")
-    ):
+    if budget.unlimited or head.partition("@")[2] not in ("", "default"):
         return budget
     if _claim_reading(budget.provider, path):
         threading.Thread(target=_read, args=(budget.provider, path), daemon=True).start()
