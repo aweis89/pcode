@@ -7,7 +7,7 @@ struct TranscriptMark: Equatable {
     /// What became of a question the agent asked with `ask_user`.
     enum QuestionState {
         case open, answered
-        /// The reader wrote something else instead of answering, which takes the question down.
+        /// The reader wrote something else instead of answering, or dismissed it.
         case passed
     }
 
@@ -29,20 +29,20 @@ struct TranscriptMark: Equatable {
 
     /// What `items` have to offer, in order. Only what the reader can see counts: a failure
     /// folded away with finished work was dealt with.
-    static func marks(in items: [TranscriptItem]) -> [TranscriptMark] {
-        let lastMessage = items.lastIndex(where: \.isReadersMessage) ?? -1
+    /// `dismissed` are the rows of question cards the reader closed.
+    static func marks(in items: [TranscriptItem], dismissed: Set<String> = []) -> [TranscriptMark] {
         let asked = Set(items.flatMap(\.inlineQuestions).map(\.question))
         return items.indices.flatMap { index -> [TranscriptMark] in
             let item = items[index]
             if item.inlineQuestions.isEmpty { return mark(for: item, asked: asked).map { [$0] } ?? [] }
-            return questions(at: index, in: items, lastMessage: lastMessage)
+            return questions(at: index, in: items, isDismissed: dismissed.contains(item.id))
         }
     }
 
-    private static func questions(at index: Int, in items: [TranscriptItem], lastMessage: Int) -> [TranscriptMark] {
+    private static func questions(at index: Int, in items: [TranscriptItem], isDismissed: Bool) -> [TranscriptMark] {
         let asked = items[index].inlineQuestions
         let replies = items.replies(toQuestionsAt: index)
-        let unanswered: QuestionState = lastMessage >= replies.end ? .passed : .open
+        let unanswered: QuestionState = replies.movedOn || isDismissed ? .passed : .open
         return zip(asked, InlineQuestions.matched(replies.answers, to: asked)).enumerated().map { part, pair in
             TranscriptMark(
                 kind: .question(pair.1 == nil ? unanswered : .answered), rowID: items[index].id, part: part,
@@ -728,7 +728,7 @@ extension TranscriptDocumentView {
         guard let clip = enclosingScrollView?.contentView.bounds.height, clip > 0,
               layoutEngine.totalHeight > clip * 2 else { return .init() }
         if let knownOutline { return knownOutline }
-        let marks = TranscriptMark.marks(in: items)
+        let marks = TranscriptMark.marks(in: items, dismissed: inlineQuestions.dismissed)
         let outline = marks.count > 2 ? TranscriptOutline(marks: marks) : .init()
         knownOutline = outline
         return outline

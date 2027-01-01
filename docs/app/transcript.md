@@ -237,7 +237,7 @@ A message that is still waiting has the same pencil. Editing takes it out of the
 
 A long conversation has a small pill on its right edge, with a dash for each of your prompts and the one you are reading in bold. Point at it for a list of your prompts, with questions, pictures, charts and failures among them, and click one to go there.
 
-Questions the agent asked you show whether they still need you. An open one has a colored **?**, and the pill shows a dash in the same color, so you can tell without opening the list. An answered one is dimmed with a checkmark. One you passed over by sending a different message is dimmed with a speech bubble. Questions written in the text of an answer aren't listed.
+Questions the agent asked you show whether they still need you. An open one has a colored **?**, and the pill shows a dash in the same color, so you can tell without opening the list. An answered one is dimmed with a checkmark. One you dismissed or passed over by sending a different message is dimmed with a speech bubble. Questions written in the text of an answer aren't listed.
 
 `⌘[` goes back to where you were reading after a jump, whether you used that list, Find, **Latest ↓** or a link, and `⌘]` goes forward again.
 

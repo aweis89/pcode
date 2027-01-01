@@ -8,29 +8,41 @@ extension TranscriptItem {
         return call.questions
     }
 
-    /// Something the reader sent, rather than a schedule or a finished job. Their answers can
-    /// carry a source: the phone they came from.
-    var isReadersMessage: Bool {
-        guard case .prompt(_, let text, false) = payload else { return false }
-        return promptSource.isEmpty || AnsweredQuestion.parse(text) != nil
+    /// What a message does to the questions before it, as the host settles them (`message_arrived`
+    /// in `src/pcode/notifications.py`).
+    enum QuestionReply {
+        case answers([AnsweredQuestion])
+        /// It takes them down unanswered.
+        case passes
+    }
+
+    /// Nil for what leaves questions be: a schedule, a finished job or a `!command`.
+    var questionReply: QuestionReply? {
+        guard case .prompt(_, let text, false) = payload else { return nil }
+        if let batch = AnsweredQuestion.parse(text) { return .answers(batch) }
+        let isMessage = promptSource.isEmpty || PromptOrigin(promptSource).kind == "conductor"
+        return isMessage && !ComposerSession.isShellCommand(text) ? .passes : nil
     }
 }
 
 extension [TranscriptItem] {
     /// The reader's answers to the questions in row `index`, including batches delivered on
-    /// later turns, and the row that ends them: the next card, a normal message or the end.
-    func replies(toQuestionsAt index: Int) -> (answers: [AnsweredQuestion], end: Int) {
+    /// later turns or after another card, and whether they moved on from the rest.
+    func replies(toQuestionsAt index: Int) -> (answers: [AnsweredQuestion], movedOn: Bool) {
         var answers: [AnsweredQuestion] = []
-        for (row, item) in zip(indices, self).dropFirst(index + 1) {
-            if !item.inlineQuestions.isEmpty { return (answers, row) }
-            guard case .prompt(_, let text, false) = item.payload else { continue }
-            if let batch = AnsweredQuestion.parse(text) {
-                answers += batch
-            } else if item.promptSource.isEmpty {
-                return (answers, row)
+        var askedSince: Set<String> = []
+        for row in indices.dropFirst(index + 1) {
+            askedSince.formUnion(self[row].inlineQuestions.map(\.question))
+            switch self[row].questionReply {
+            case .answers(let batch):
+                let own = batch.filter { !askedSince.contains($0.question) }
+                answers += own
+                if own.count < batch.count { return (answers, true) }
+            case .passes: return (answers, true)
+            case nil: continue
             }
         }
-        return (answers, count)
+        return (answers, false)
     }
 }
 
@@ -130,7 +142,16 @@ final class InlineQuestions: ObservableObject {
         if location != next { location = next }
     }
 
-    @MainActor func dismiss() { if let event { store?.dismiss(event.sessionID) } }
+    /// Rows whose card the reader dismissed, of which the transcript has no record.
+    private(set) var dismissed: Set<String> = []
+
+    @MainActor func dismiss() {
+        guard let event else { return }
+        if let rowID { dismissed.insert(rowID) }
+        store?.dismiss(event.sessionID)
+        document?.knownOutline = nil
+        (document?.enclosingScrollView as? TranscriptScrollView)?.marks.refresh()
+    }
 
     @MainActor func reveal() {
         guard let doc = document, let id = rowID, let index = doc.itemIndexByID[id],

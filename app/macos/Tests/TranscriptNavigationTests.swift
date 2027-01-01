@@ -467,6 +467,13 @@ import Testing
         let next = ask("q2", "Ship?")
         #expect(states([card, next]) == [.open, .open, .open])
         #expect(states([card, next, answered("a", "Ship?")]) == [.passed, .passed, .answered])
+        // An answer can be delivered after the next card.
+        #expect(states([card, next, answered("a", "Save?", "Where?")]) == [.answered, .answered, .open])
+        // A shell command reaches no one; another session's message takes the card down.
+        #expect(states([card, said("c", "!git status"), answered("a", "Save?")]) == [.answered, .open])
+        #expect(states([card, said("c", "Use the new API", source: "conductor:abc")]) == [.passed, .passed])
+        let dismissed = TranscriptMark.marks(in: [card, next], dismissed: ["q"])
+        #expect(dismissed.map(\.isOpenQuestion) == [false, false, true])
     }
 
     @Test func aReplyDoesNotRepeatTheQuestionsListedAboveIt() {
