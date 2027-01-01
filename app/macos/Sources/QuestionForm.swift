@@ -388,14 +388,14 @@ private struct AnswerFieldLayout: Layout {
     private static let sideBySide: CGFloat = 360
     private static let gap: CGFloat = 16
 
-    private func field(_ subviews: Subviews, width: CGFloat, controls: CGSize) -> ProposedViewSize {
+    private func fieldProposal(width: CGFloat, controls: CGSize) -> ProposedViewSize {
         .init(width: width >= Self.sideBySide ? max(width - controls.width - Self.gap, 0) : width, height: nil)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: Self.sideBySide, height: 0)).width
         let controls = subviews[1].sizeThatFits(.unspecified)
-        let field = subviews[0].sizeThatFits(field(subviews, width: width, controls: controls))
+        let field = subviews[0].sizeThatFits(fieldProposal(width: width, controls: controls))
         let height = width >= Self.sideBySide
             ? max(field.height, controls.height) : field.height + Self.gap / 2 + controls.height
         return CGSize(width: width, height: height)
@@ -406,7 +406,7 @@ private struct AnswerFieldLayout: Layout {
         let wide = bounds.width >= Self.sideBySide
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: wide ? bounds.midY : bounds.minY), anchor: wide ? .leading : .topLeading,
-            proposal: field(subviews, width: bounds.width, controls: controls))
+            proposal: fieldProposal(width: bounds.width, controls: controls))
         subviews[1].place(
             at: CGPoint(x: bounds.maxX, y: wide ? bounds.midY : bounds.maxY), anchor: wide ? .trailing : .bottomTrailing,
             proposal: .unspecified)
