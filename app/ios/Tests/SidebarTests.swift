@@ -13,6 +13,18 @@ struct SidebarTests {
         return session
     }
 
+    @Test func compactAgeUsesWholeUnitsAndToleratesClockSkew() {
+        let now = Date.now
+        func age(_ seconds: Double) -> String { Sidebar.age(since: now.addingTimeInterval(-seconds), now: now) }
+        #expect(age(-30) == "now")
+        #expect(age(59) == "now")
+        #expect(age(60) == "1m")
+        #expect(age(3599) == "59m")
+        #expect(age(3600) == "1h")
+        #expect(age(86400) == "1d")
+        #expect(age(1209600) == "2w")
+    }
+
     @Test func aFoldedGroupKeepsOnlyTheOpenSession() {
         let pinned = SessionSection(group: .pinned, sessions: [session("a"), session("b", host: "new-1")])
         func rows(_ open: String?, folded: Bool = true) -> [String] {

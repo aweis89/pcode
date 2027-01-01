@@ -37,6 +37,18 @@ struct SidebarProject: Identifiable, Hashable {
 
 /// What the sidebar shows and in what order it is stepped through.
 enum Sidebar {
+    /// Elapsed whole units; a Mac ahead of this device shouldn't show a future age.
+    static func age(since date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3600: return "\(Int(seconds / 60))m"
+        case ..<86400: return "\(Int(seconds / 3600))h"
+        case ..<604800: return "\(Int(seconds / 86400))d"
+        default: return "\(Int(seconds / 604800))w"
+        }
+    }
+
     /// The rows of a section. Folded, only the open session stays, so it is always somewhere.
     /// Folded Read keeps one row either way: the open session, else the last one read.
     static func rows(
