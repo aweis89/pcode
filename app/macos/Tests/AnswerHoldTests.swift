@@ -179,8 +179,8 @@ extension TranscriptTests {
             - scrollView.contentInsets.top
     }
 
-    /// Following stops with room above the answer for the "Worked for" row, and the turn's
-    /// work folds into it there when the turn ends, without moving the answer.
+    /// Following goes past the notes on the way and stops with room above the answer for the
+    /// row its work folds into, which takes that room without moving the answer.
     @Test(arguments: [1, 12], [CGFloat(0), 60]) @MainActor
     func followingStopsUnderTheWorkedRow(calls: Int, inset: CGFloat) throws {
         let (scrollView, doc) = Self.holdDoc(height: 400)
@@ -192,6 +192,7 @@ extension TranscriptTests {
         doc.beginStreamingMessage(id: "note")
         doc.appendStreamingDelta("Looking at it first.\n\n")
         doc.finishStreamingMessage()
+        doc.upsertItem(Self.row("info", .note(text: "Saved", tone: .info)))
         for index in 0..<calls { doc.upsertItem(Self.tool("call-\(index)")) }
         doc.beginStreamingMessage(id: "msg-1")
         for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
@@ -202,10 +203,10 @@ extension TranscriptTests {
 
         doc.finishStreamingTurn(status: .complete)
         doc.layoutSubtreeIfNeeded()
-        let work = try #require(doc.items.first { $0.id.hasPrefix(TurnWork.idPrefix) })
+        let work = try #require(doc.items.first { $0.id.hasPrefix(WorkSection.idPrefix) })
         #expect(abs(try Self.topOnScreen(work.id, doc, scrollView) - ScrollFollowing.answerTopMargin) < 1)
         #expect(abs(try Self.topOnScreen("msg-1-b0", doc, scrollView) - held) < 0.5)
-        #expect(!doc.items.contains { $0.id == "note-b0" })
+        #expect(doc.items.contains { $0.id == "note-b0" })
     }
 
     /// The reader who moved to look at the work keeps it.
@@ -237,13 +238,14 @@ extension TranscriptTests {
         let (scrollView, doc) = Self.holdDoc()
         doc.foldsFinishedWork = true
         doc.groupTools = true
-        var items = [Self.prompt("p1"), Self.prose("note-b0"), Self.tool("call-1")]
+        var items = [Self.prompt("p1"), Self.prose("note-b0"),
+                     Self.row("info", .note(text: "Saved", tone: .info)), Self.tool("call-1")]
         items += (0..<30).map { Self.prose("m1-b\($0)") }
         items.append(Self.row("m1-actions", .answerActions(copyMarkdown: "x")))
         doc.setItems(items, pinToBottom: true)
         doc.revealLatestAnswer()
         scrollView.layoutSubtreeIfNeeded()
-        let work = try #require(doc.items.first { $0.id.hasPrefix(TurnWork.idPrefix) })
+        let work = try #require(doc.items.first { $0.id.hasPrefix(WorkSection.idPrefix) })
         #expect(abs(try Self.topOnScreen(work.id, doc, scrollView) - ScrollFollowing.answerTopMargin) < 1)
     }
 
@@ -258,7 +260,7 @@ extension TranscriptTests {
         #expect(!follows([Self.prompt("p"), thought]))
         #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prompt("steer")]))
         // A progress note right above the answer folds with the work above it.
-        #expect(follows([Self.prompt("p"), Self.tool("t"), Self.prose("note-b0")]))
+        #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("note-b0")]))
         #expect(!follows([Self.prompt("p"), Self.tool("t"), Self.prose("host-told-1-b0")]))
         // A finished job that opened a turn of its own: the work above is the last turn's.
         let wake = TranscriptItem(

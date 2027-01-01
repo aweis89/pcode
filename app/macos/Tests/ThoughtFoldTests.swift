@@ -57,11 +57,12 @@ import Testing
                 reducer.apply(.toolSummary(
                     callID: id, parentCallID: "", name: "read_file", detail: "a.py", command: "", failed: false,
                     elapsedSeconds: 1, error: "", result: "", isBackgroundJob: false), reveal: false)
-                // Two rows even with the thought hidden: a turn's only call isn't folded.
-                note("Next.")
             }
             note("Done.")
             reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+        var foldsWork: Bool {
+            doc.items.contains { if case .toolGroup(let group) = $0.payload { group.turnWork != nil } else { false } }
         }
         doc.setThinking(.shown)
         finishTurn()
@@ -70,13 +71,13 @@ import Testing
             doc.setThinking(.autoCollapsed)
             doc.setThinking(folded)
             #expect(thoughts.isEmpty)
-            #expect(doc.items.contains { $0.id.hasPrefix("turn-work-") })
+            #expect(foldsWork)
 
             doc.setThinking(.shown)
             #expect(doc.thinkingBeforeShown == folded)
             #expect(thoughts.count == 1)
             #expect(card?.look == .open)
-            #expect(!doc.items.contains { $0.id.hasPrefix("turn-work-") })
+            #expect(!foldsWork)
         }
     }
 
@@ -236,6 +237,47 @@ import Testing
         #expect(thoughts.map(\.payload.text) == ["Third."])
         doc.toggleExpansionForAccessibility(id: try #require(doc.items.first(where: EarlierSteps.isRow)?.id))
         #expect(thoughts.map(\.payload.text) == ["First.\n\nSecond.", "**Checking pins**", "Third."])
+    }
+
+    /// Folded, a short list fits the preview, but only opening it shows it as a list.
+    @Test func aFoldedListOpensAgain() {
+        reducer.apply(.thinking(text: "- one\n- two", elapsedSeconds: 2), reveal: false)
+        note()
+        #expect(card?.look == .folded)
+        #expect(card?.isExpandable == true)
+        doc.toggleExpansionForAccessibility(id: thoughts[0].id)
+        #expect(card?.look == .open)
+        #expect(card?.isExpandable == true)
+    }
+
+    /// Opening a thought only adds lines: the ones in the preview stay where they are, and
+    /// neither the clock nor "Thinking" becoming "Thought" rewraps the text.
+    @Test func openingAThoughtLeavesItsFirstLinesInPlace() throws {
+        let typography = Typography.shared.snapshot
+        let theme = TranscriptTheme.make(background: .white, foreground: .black)
+        func lines(_ look: ThinkingCardView.Look, _ payload: ThinkingPayload) -> [CGRect] {
+            let card = ThinkingCardView()
+            let text = ThinkingCardView.attributedText(
+                for: payload, isFolded: look == .folded, typography: typography, theme: theme)
+            _ = card.configure(
+                thinking: payload, attributedText: text, width: 600, typography: typography, theme: theme,
+                selectedRange: nil, look: look)
+            return card.textView.lineFrames(limit: 2).frames.map { $0.offsetBy(dx: 0, dy: card.textView.frame.minY) }
+        }
+        let open = lines(.open, ThinkingPayload(text: Self.long, elapsedSeconds: 6))
+        #expect(open.count == 2)
+        #expect(lines(.folded, ThinkingPayload(text: Self.long, elapsedSeconds: 6)) == open)
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 9)) == open)
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 10)) == open)
+        // Past a minute it makes more room once, not with each tick.
+        let minute = lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 61))
+        #expect(lines(.live, ThinkingPayload(text: Self.long, isStreaming: true, elapsedSeconds: 88)) == minute)
+        #expect(lines(.open, ThinkingPayload(text: Self.long, elapsedSeconds: 754)) == minute)
+        // A list goes under the label, settled or not.
+        for streaming in [false, true] {
+            let list = lines(.live, ThinkingPayload(text: "- one\n- two", isStreaming: streaming, elapsedSeconds: 6))
+            #expect(try #require(list.first).minY > open[0].minY + 10)
+        }
     }
 
     @Test func foldedTextKeepsEveryCharacterInPlace() {

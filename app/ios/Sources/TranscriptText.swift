@@ -6,6 +6,18 @@ extension EnvironmentValues {
     @Entry var quoteActionTitle = "Add to Message"
     @Entry var quoteSource: PromptQuote.Origin = .reply
     @Entry var isBlockQuote = false
+    /// A note on the way to an answer.
+    @Entry var isMuted = false
+    /// In a thought, how far in its first line starts, after its label. Thoughts are set smaller
+    /// than other steps.
+    @Entry var thoughtIndent: CGFloat?
+}
+
+extension View {
+    /// Draw Markdown in a dimmer ink, as tall as before.
+    func muted(_ isMuted: Bool) -> some View {
+        foregroundStyle(isMuted ? Color(TranscriptText.mutedInk) : .primary).environment(\.isMuted, isMuted)
+    }
 }
 
 /// SwiftUI Text doesn't expose the selected range or its edit menu on iOS.
@@ -16,8 +28,12 @@ struct TranscriptText: UIViewRepresentable {
     var monospaced = false
     var spacing: CGFloat = 0
     var secondary = false
+    var firstLineIndent: CGFloat = 0
     /// Of code.
     var colors: [CodeColors.Span] = []
+
+    /// As the Mac's secondary ink. `secondaryLabel` is too faint for whole paragraphs.
+    static let mutedInk = UIColor.label.withAlphaComponent(0.68)
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -45,8 +61,10 @@ struct TranscriptText: UIViewRepresentable {
         }
         view.textContainer.lineBreakMode = limit == 0 ? .byWordWrapping : .byTruncatingTail
         let isStep = context.environment.quoteSource == .activity
+        let isSubdued = secondary || isStep || context.environment.isBlockQuote
         let content = styled(
-            for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote,
+            for: view.traitCollection, isStep: isStep, isThought: context.environment.thoughtIndent != nil,
+            ink: isSubdued ? .secondaryLabel : context.environment.isMuted ? Self.mutedInk : .label,
             links: context.environment.sourceLinks)
         context.coordinator.apply(content, to: view, reveal: context.environment.answerReveal)
     }
@@ -60,15 +78,18 @@ struct TranscriptText: UIViewRepresentable {
     }
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.
-    private func styled(for traits: UITraitCollection, isStep: Bool, subdued: Bool, links: SourceLinks) -> NSAttributedString {
-        let base = UIFont.preferredFont(forTextStyle: isStep && style == .body ? .subheadline : style, compatibleWith: traits)
+    private func styled(
+        for traits: UITraitCollection, isStep: Bool, isThought: Bool, ink: UIColor, links: SourceLinks
+    ) -> NSAttributedString {
+        let style = isThought ? .footnote : isStep && style == .body ? .subheadline : style
+        let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
         let text = links.applied(to: text)
         var result = text
         for run in text.runs {
             let intent = run.inlinePresentationIntent ?? []
             var font = weight.map { UIFont.systemFont(ofSize: base.pointSize, weight: $0) } ?? base
             if monospaced || intent.contains(.code) {
-                let size = monospaced ? base.pointSize : UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
+                let size = monospaced ? base.pointSize : UIFont.preferredFont(forTextStyle: isThought ? .caption1 : .callout, compatibleWith: traits).pointSize
                 font = .monospacedSystemFont(ofSize: size, weight: .regular)
             }
             var symbolic = font.fontDescriptor.symbolicTraits
@@ -78,7 +99,7 @@ struct TranscriptText: UIViewRepresentable {
                 font = UIFont(descriptor: descriptor, size: font.pointSize)
             }
             result[run.range].uiKit.font = font
-            result[run.range].uiKit.foregroundColor = subdued ? .secondaryLabel : .label
+            result[run.range].uiKit.foregroundColor = ink
             if intent.contains(.code) { result[run.range].uiKit.backgroundColor = .tertiarySystemFill }
             if intent.contains(.strikethrough) { result[run.range].uiKit.strikethroughStyle = .single }
         }
@@ -86,10 +107,19 @@ struct TranscriptText: UIViewRepresentable {
         for span in colors where span.range.upperBound <= content.length {
             content.addAttribute(.foregroundColor, value: span.color, range: span.range)
         }
-        if spacing > 0 {
+        if spacing > 0 || firstLineIndent > 0 {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = spacing
             content.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
+            if firstLineIndent > 0 {
+                let first = NSMutableParagraphStyle()
+                first.setParagraphStyle(paragraph)
+                first.firstLineHeadIndent = firstLineIndent
+                // A line break within the block starts a paragraph of its own.
+                content.addAttribute(
+                    .paragraphStyle, value: first,
+                    range: (content.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0)))
+            }
         }
         return content
     }
@@ -141,8 +171,11 @@ struct TranscriptText: UIViewRepresentable {
         /// With no line wrapped. As on Mac, measured once per styled revision.
         func naturalSize(of view: UITextView) -> CGSize {
             if let naturalSize { return naturalSize }
-            let size = view.attributedText.size()
-            let rounded = CGSize(width: ceil(size.width), height: ceil(size.height))
+            let text = view.attributedText ?? NSAttributedString()
+            let size = text.size()
+            // `size()` leaves out the indent.
+            let first = text.length > 0 ? text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle : nil
+            let rounded = CGSize(width: ceil(size.width + (first?.firstLineHeadIndent ?? 0)), height: ceil(size.height))
             naturalSize = rounded
             return rounded
         }

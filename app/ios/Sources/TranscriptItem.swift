@@ -4,8 +4,8 @@ enum ThinkingDisplay: String {
     case shown, autoCollapsed, hidden
 }
 
-/// What a turn did between the message that started it and its answer: tool calls, and
-/// what was said along the way. One line in the conversation, however long it was.
+/// What a turn did between two messages: tool calls and thoughts, in one line however many
+/// there were. What the model said is never in it.
 struct Work: Identifiable, Equatable {
     let id: String
     var steps: [Row]
@@ -14,7 +14,10 @@ struct Work: Identifiable, Equatable {
     var isRunning = false
     /// The answer has begun, below.
     var isAnswering = false
+    /// How long the whole turn took, on its last line.
     var seconds: Double?
+    /// The turn's only line, so its time is this line's too.
+    var isWhole = true
 
     var thinking = ThinkingDisplay.autoCollapsed
     /// Finished thoughts the model hasn't moved on from (`TranscriptItem.awakeThoughts`).
@@ -70,14 +73,23 @@ struct Work: Identifiable, Equatable {
             if isAnswering { return "Answering" }
             return tools.isEmpty && omitted == 0 ? "Thinking" : "Working"
         }
-        if let seconds, seconds >= 1 { return "Worked \(Self.duration(seconds))" }
-        return "Worked"
+        if let time, isWhole { return "Worked \(time)" }
+        return actions ?? (seconds == nil ? "Thought" : "Worked")
     }
 
-    /// "7 actions, 1 failed". Empty when there were none.
+    /// What goes beside the title: "7 actions, 1 failed". Empty when there is nothing to add.
     var summary: String {
+        if isRunning || isWhole && time != nil { return actions ?? "" }
+        return time.map { "\($0) in total" } ?? ""
+    }
+
+    var hasActions: Bool { actions != nil }
+
+    private var time: String? { seconds.flatMap { $0 >= 1 ? Self.duration($0) : nil } }
+
+    private var actions: String? {
         let count = tools.count + omitted
-        guard count > 0 else { return "" }
+        guard count > 0 else { return nil }
         let failed = isRunning ? 0 : tools.filter { $0.state == "failed" }.count
         return "\(count) action\(count == 1 ? "" : "s")" + (failed > 0 ? ", \(failed) failed" : "")
     }
@@ -98,11 +110,6 @@ struct Work: Identifiable, Equatable {
                 listed.append(Listed(step: step))
             }
         }
-    }
-
-    /// The newest thing said while it still works.
-    var progress: String? {
-        isRunning && !isAnswering ? steps.last { $0.kind == "answer" }?.text : nil
     }
 
     static func duration(_ seconds: Double) -> String {
@@ -190,6 +197,16 @@ enum TranscriptItem: Identifiable, Equatable {
         return Reading(answer: answer.id, start: answer.id)
     }
 
+    /// Whether the model went back to work after the answer `id`, which so was said on the way.
+    /// One that is only gone came back under another name when the phone reconnected.
+    static func goesOn(after id: String, in items: [TranscriptItem]) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }), case .answer(let row) = items[index],
+              row.final == false else { return false }
+        return items[(index + 1)...].contains { item in
+            if case .work(let work) = item { work.steps.contains { $0.kind == "tool" } } else { false }
+        }
+    }
+
     /// About how much there is to lay out, in letters.
     private var size: Int {
         switch self {
@@ -235,7 +252,7 @@ enum TranscriptItem: Identifiable, Equatable {
         return awake
     }
 
-    /// The rows with each turn's work folded together. `isWaiting` when a message is still
+    /// The rows with the work between two messages folded together. `isWaiting` when a message is still
     /// to be taken: what is thought about it comes after it, so nothing is shown yet.
     static func items(
         _ rows: [Row], isWorking: Bool, isWaiting: Bool = false, thinking: ThinkingDisplay = .autoCollapsed
@@ -244,6 +261,8 @@ enum TranscriptItem: Identifiable, Equatable {
         var items: [TranscriptItem] = []
         var steps: [Row] = []
         var omitted = 0
+        /// The current turn's lines of work so far.
+        var lines: [Int] = []
         let awake = isWorking && thinking == .autoCollapsed ? awakeThoughts(in: rows) : []
 
         func fold(
@@ -263,6 +282,7 @@ enum TranscriptItem: Identifiable, Equatable {
                 items[items.count - 2] = .work(work)
                 return
             }
+            lines.append(items.count)
             // Named by what comes before it, so it stays itself as steps come in.
             items.append(.work(Work(
                 id: "work after \(items.last?.id ?? "")", steps: steps, omitted: omitted,
@@ -276,16 +296,35 @@ enum TranscriptItem: Identifiable, Equatable {
             switch row.kind {
             case "prompt":
                 fold(joins: true)
+                // Not at what the user said during one, which has no turn of its own.
+                if row.turn != nil { lines = [] }
                 items.append(.prompt(row))
                 omitted = row.omitted ?? 0
             case "answer" where row.final != false:
-                fold(seconds: row.seconds)
+                fold()
+                // A turn says how long it took once, on its last line of work.
+                if let seconds = row.seconds {
+                    let worked = lines.filter { if case .work(let work) = items[$0] { work.hasActions } else { false } }
+                    let named = worked.isEmpty ? lines.suffix(1) : worked
+                    for line in named {
+                        guard case .work(var work) = items[line] else { continue }
+                        work.isWhole = named.count == 1
+                        if line == named.last { work.seconds = seconds }
+                        items[line] = .work(work)
+                    }
+                    // A job can start the next turn, which has no prompt to tell it by.
+                    lines = []
+                }
                 items.append(.answer(row))
             case "answer" where index == last:
                 // It may yet turn out to be progress, but it reads as the answer until then.
                 fold(isRunning: isWorking && (!steps.isEmpty || omitted > 0), isAnswering: true)
                 items.append(.answer(row))
                 return items + rows[(index + 1)...].map { .note($0) }
+            case "answer":
+                // Said on the way.
+                fold()
+                items.append(.answer(row))
             case "note" where ["failed", "stopped", "warning"].contains(row.state):
                 fold(joins: true)
                 items.append(.note(row))

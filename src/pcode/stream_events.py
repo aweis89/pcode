@@ -47,6 +47,7 @@ from pcode.background_delegation import (
     DelegationDelivered,
     DelegationDetached,
 )
+from pcode.bridged_events import BridgedCalls, bridged_name
 from pcode.cache_warnings import CacheBustEvent
 from pcode.capability_notice import displayed_result
 from pcode.delegation import ChildActivity, ChildOutput
@@ -54,7 +55,6 @@ from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
 from pcode.images import ImagesRefusedEvent
 from pcode.inspection import capture
-from pcode.models import OWN_LOOP_PROVIDERS
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.refusals import refusal_text
 from pcode.response_boundary import ResponseEnded
@@ -170,6 +170,9 @@ class EventTranslator:
         # when new arguments arrived and skips calls already settled.
         self.native_calls: dict[str, tuple[str, dict, Any, str]] = {}
         self.settled_native: set[str] = set()
+        # Bridged pcode tools, and the CLI's own unsettled reports of them by call id.
+        self.bridged = BridgedCalls()
+        self.bridged_reports: dict[str, NativeToolCallPart] = {}
         # Every tool this run called, by call id, settled or not: a later
         # spill reader (`SPILL_READERS`) names the call whose output it reads.
         self.called: dict[str, str] = {}
@@ -220,7 +223,9 @@ class EventTranslator:
             async for out in self.on_tool_result(event):
                 yield out
         elif isinstance(event, BridgedToolFinished):
-            async for out in self.on_tool_result(FunctionToolResultEvent(event.result)):
+            self.bridged.finished(event.result)
+            result = FunctionToolResultEvent(event.result, content=event.content)
+            async for out in self.on_tool_result(result):
                 yield out
         else:
             for out in self._dispatch(event):
@@ -282,6 +287,7 @@ class EventTranslator:
             case FunctionToolCallEvent():
                 return self.on_tool_call(event)
             case BridgedToolStarted():
+                self.bridged.started(event.call)
                 return self.on_tool_call(FunctionToolCallEvent(event.call))
             case AgentRunResultEvent():
                 return self.on_run_result(event)
@@ -508,10 +514,13 @@ class EventTranslator:
         return False
 
     def on_native_tool_return(self, part: NativeToolReturnPart) -> Iterator[Event]:
-        if part.provider_name in OWN_LOOP_PROVIDERS and part.tool_name == "mcp_pcode_delegate_task":
-            # `ToolBridge` emits `BridgedToolStarted`/`BridgedToolFinished` for the
-            # real `delegate_task` call so it joins the live panel and `/agents`.
-            return
+        if bridged_name(part):
+            report = self.bridged_reports.pop(part.tool_call_id, None)
+            if self.bridged.repeats(part):
+                self.settled_native.add(part.tool_call_id)
+                return
+            if report is not None:
+                yield from self._native_started(report)
         # Provider-executed tools (native web search/fetch) return
         # inside the response stream; there is no function event.
         if part.tool_call_id:
@@ -563,11 +572,17 @@ class EventTranslator:
     def on_native_tool_call(
         self, part: NativeToolCallPart, *, from_end: bool = False
     ) -> Iterator[Event]:
-        if part.provider_name in OWN_LOOP_PROVIDERS and part.tool_name == "mcp_pcode_delegate_task":
-            return
         call_id = part.tool_call_id
         if from_end and call_id and call_id in self.settled_native:
             return
+        if bridged_name(part):
+            # `ToolBridge` reports the call itself; only if it doesn't is this one shown.
+            self.bridged_reports[call_id] = part
+            return
+        yield from self._native_started(part)
+
+    def _native_started(self, part: NativeToolCallPart) -> Iterator[Event]:
+        call_id = part.tool_call_id
         try:
             args = part.args_as_dict(raise_if_invalid=True)
         except ValueError, TypeError, AssertionError:

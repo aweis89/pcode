@@ -1,0 +1,72 @@
+[
+  {
+    "name": "notes on the way to an answer",
+    "turn": [{"say": 80}, {"call": "shell"}, {"say": 90}, {"call": "edit_file"}, {"say": 300}],
+    "muted": [0, 2]
+  },
+  {
+    "name": "a full answer above a short last word, with only a thought between them",
+    "turn": [{"say": 80}, {"call": "shell"}, {"say": 5000}, {"think": 200}, {"say": 250}],
+    "muted": [0]
+  },
+  {
+    "name": "a full answer, more work, then a short last word",
+    "turn": [{"say": 80}, {"call": "shell"}, {"say": 3200}, {"call": "update_task_statuses"}, {"say": 360}],
+    "muted": [0]
+  },
+  {
+    "name": "a long report that a longer message replaces",
+    "turn": [{"say": 1600}, {"call": "shell"}, {"say": 1700}],
+    "muted": []
+  },
+  {
+    "name": "the size where a message is worth reading",
+    "turn": [{"say": 599}, {"call": "shell"}, {"say": 600}, {"call": "shell"}, {"say": 20}],
+    "muted": [0]
+  },
+  {
+    "name": "a short message before another message",
+    "turn": [{"call": "shell"}, {"say": 110}, {"say": 140}, {"say": 2800}],
+    "muted": [1, 2]
+  },
+  {
+    "name": "a short message with a table in it",
+    "turn": [{"table": 1}, {"call": "shell"}, {"say": 60}],
+    "muted": []
+  },
+  {
+    "name": "a note written before a job reported back",
+    "turn": [{"call": "shell"}, {"say": 90}, {"wake": 1}, {"call": "shell"}, {"say": 300}],
+    "muted": [1]
+  },
+  {
+    "name": "a reply to a message sent during the turn, and the notes after it",
+    "turn": [{"call": "shell"}, {"steer": 20}, {"say": 90}, {"call": "shell"}, {"say": 70}, {"call": "shell"}, {"say": 400}],
+    "muted": [4]
+  },
+  {
+    "name": "an answer the user wrote right after",
+    "turn": [{"say": 50}, {"call": "shell"}, {"say": 400}, {"steer": 20}, {"call": "shell"}, {"say": 300}],
+    "muted": [0]
+  },
+  {
+    "name": "a note the user wrote after once work had gone on",
+    "turn": [{"say": 400}, {"call": "shell"}, {"steer": 20}, {"call": "shell"}, {"say": 300}],
+    "muted": [0]
+  },
+  {
+    "name": "what was sent to the user on purpose",
+    "turn": [{"say": 50}, {"tell": 60}, {"call": "shell"}, {"say": 300}],
+    "muted": [0]
+  },
+  {
+    "name": "what leads up to a question",
+    "turn": [{"say": 50}, {"call": "shell"}, {"say": 90}, {"ask": 1}, {"say": 300}],
+    "muted": [0]
+  },
+  {
+    "name": "a turn that ends on a call",
+    "turn": [{"say": 50}, {"call": "shell"}, {"say": 90}, {"call": "update_task_statuses"}],
+    "muted": [0]
+  }
+]

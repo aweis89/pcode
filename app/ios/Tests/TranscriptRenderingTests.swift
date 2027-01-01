@@ -79,6 +79,24 @@ struct TranscriptRenderingTests {
         #expect(isDone())
     }
 
+    /// A thought's first line starts after its label, and a short one still takes one line.
+    @Test func anIndentedLineGetsTheWidthItNeeds() {
+        func size(indent: CGFloat) -> CGSize {
+            let style = NSMutableParagraphStyle()
+            style.firstLineHeadIndent = indent
+            let view = UITextView()
+            view.isScrollEnabled = false
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+            view.attributedText = NSAttributedString(
+                string: "Next I’ll write it", attributes: [.font: UIFont.systemFont(ofSize: 13), .paragraphStyle: style])
+            return TranscriptText.Coordinator().size(of: view, proposed: 400)
+        }
+        let plain = size(indent: 0), indented = size(indent: 70)
+        #expect(indented.width == plain.width + 70)
+        #expect(indented.height == plain.height)
+    }
+
     @Test func onlyWhatComesInIsWrittenOut() async throws {
         let page = try Page(texts: 1)
         page.set("Some history")

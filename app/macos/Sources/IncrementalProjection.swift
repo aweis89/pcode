@@ -49,12 +49,9 @@ struct ProjectionInputs {
                 held: heldSectionIDs, expanded: expandedGroupIDs, foldsTurns: foldFinishedWork,
                 itemized: itemizedTurnIDs, closing: closingThoughtID)
         }
-        if foldSections {
-            grouped = grouped.foldingWorkSections(
-                closed: closedSectionIDs, held: heldSectionIDs, expanded: expandedGroupIDs)
-        }
         guard foldFinishedWork else { return grouped }
-        return grouped.foldingFinishedTurns(
+        return grouped.foldingWork(
+            foldsRunning: foldSections, closed: closedSectionIDs, held: heldSectionIDs,
             itemized: itemizedTurnIDs, expanded: expandedGroupIDs, elapsed: turnElapsed)
     }
 }

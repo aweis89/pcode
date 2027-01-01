@@ -992,22 +992,33 @@ struct TestDisplayTests {
 
 @MainActor
 struct GUISandboxViewsTests {
-    @Test func stageBorderFollowsAgentActiveUserDrivingAndTakeOver() {
-        #expect(GUISandboxStageBorderState.resolve(
-            takenOver: false, paused: false, userDriving: false, agentActive: false)
-            == .init(held: false, agentActive: false))
-        #expect(GUISandboxStageBorderState.resolve(
-            takenOver: false, paused: false, userDriving: false, agentActive: true)
-            == .init(held: false, agentActive: true))
-        #expect(GUISandboxStageBorderState.resolve(
-            takenOver: false, paused: false, userDriving: true, agentActive: true)
-            == .init(held: false, agentActive: false))
-        #expect(GUISandboxStageBorderState.resolve(
-            takenOver: false, paused: true, userDriving: false, agentActive: true)
-            == .init(held: true, agentActive: true))
-        #expect(GUISandboxStageBorderState.resolve(
-            takenOver: true, paused: true, userDriving: false, agentActive: true)
-            == .init(held: false, agentActive: false))
+    @Test func outlineSaysWhoHasTheAppsOrThatTheyAreRecorded() {
+        func outline(held: Bool = false, recording: Bool = false, userDriving: Bool = false, agentActive: Bool = false) -> GUIStageOutline {
+            .resolve(held: held, recording: recording, userDriving: userDriving, agentActive: agentActive)
+        }
+        #expect(outline() == .idle)
+        #expect(outline(agentActive: true) == .agent)
+        #expect(outline(userDriving: true, agentActive: true) == .idle)
+        #expect(outline(recording: true, agentActive: true) == .recording)
+        #expect(outline(held: true, recording: true, agentActive: true) == .held)
+    }
+
+    @Test func theLineAroundThePictureFollowsTheSession() throws {
+        let session = GUISandboxSession(id: "outline", directory: "/tmp")
+        let surface = session.surface
+        surface.appearance = NSAppearance(named: .aqua)
+        surface.accent = .red
+        let line = try #require(surface.layer?.sublayers?.first)
+        #expect(line.borderWidth == 1)
+        session.agentActed()
+        #expect(line.borderWidth == 2)
+        #expect(line.borderColor == NSColor.red.cgColor)
+        surface.accent = .blue
+        #expect(line.borderColor == NSColor.blue.cgColor)
+        session.userActed()
+        #expect(line.borderWidth == 1)
+        session.paused = true
+        #expect(line.borderWidth == 2)
     }
 
     @Test func toolbarLayoutAdaptsAtNarrowInspectorWidths() {
