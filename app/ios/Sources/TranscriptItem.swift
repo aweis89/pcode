@@ -1,7 +1,23 @@
 import Foundation
 
-enum ThinkingDisplay: String {
+enum ThinkingDisplay: String, CaseIterable {
     case shown, autoCollapsed, hidden
+
+    var title: String {
+        switch self {
+        case .shown: "Show All"
+        case .autoCollapsed: "Latest Only"
+        case .hidden: "Hide"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .shown: "Keep every thought open"
+        case .autoCollapsed: "Fold earlier thoughts away"
+        case .hidden: "Don’t show any thoughts"
+        }
+    }
 }
 
 /// What a turn did between two messages: tool calls and thoughts, in one line however many
