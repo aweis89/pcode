@@ -55,6 +55,11 @@ final class AnswerReveal {
     /// What isn't laid out by then may never be, and holds up what comes after it.
     private static let layoutLimit: TimeInterval = 0.5
 
+    /// What is left after nothing could be shown for this long is below what the reader looks at.
+    private static let idleLimit: TimeInterval = 10
+    /// Nothing is held back from VoiceOver, which can read what is out of sight.
+    static var isOff: Bool { UIAccessibility.isReduceMotionEnabled || UIAccessibility.isVoiceOverRunning }
+
     /// Off for what was there before the reader came: history isn't written out again.
     var isLive = false
     private var queue = RevealQueue()
@@ -63,14 +68,17 @@ final class AnswerReveal {
     private var arrived: [Piece] = []
     private var link: CADisplayLink?
     private var previousTime: CFTimeInterval = 0
+    private var idle: TimeInterval = 0
     private var count = 0
     private var isFinished = false
 
     var isActive: Bool { !queue.isEmpty || !arrived.isEmpty }
 
-    /// Call before `view` gets a text of `length`, to cover what is new in it.
-    func willChange(_ view: UITextView, toLength length: Int) {
-        guard isLive, !UIAccessibility.isReduceMotionEnabled, view.selectedRange.length == 0 else { return finish(view) }
+    /// Call before `view` gets `text`, to cover what is new in it.
+    func willChange(_ view: UITextView, to text: String) {
+        guard isLive, !Self.isOff, view.selectedRange.length == 0,
+              !text.unicodeScalars.contains(where: \.isRightToLeft) else { return finish(view) }
+        let length = text.utf16.count
         let piece = piece(of: view)
         // By number, as `**bold` loses its stars once the word is complete.
         let shown = min(length, piece.map { $0.shown ?? shownLength(of: $0, in: view) } ?? view.attributedText.length)
@@ -107,6 +115,7 @@ final class AnswerReveal {
         for piece in Array(pieces.values) { finish(piece) }
         link?.invalidate()
         link = nil
+        idle = 0
     }
 
     private func nextID() -> String {
@@ -122,7 +131,7 @@ final class AnswerReveal {
         guard link == nil else { return }
         previousTime = CACurrentMediaTime()
         // A display link keeps its target, and this one must not outlive the answer.
-        let link = CADisplayLink(target: DisplayTarget { [weak self] in self?.tick($0) }, selector: #selector(DisplayTarget.tick))
+        let link = CADisplayLink(target: DisplayTarget(self) { $0.tick($1) }, selector: #selector(DisplayTarget.tick))
         link.preferredFrameRateRange = .smooth
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -136,15 +145,14 @@ final class AnswerReveal {
         piece.show?()
     }
 
-    func tick(_ link: CADisplayLink) {
+    private func tick(_ link: CADisplayLink) {
         let dt = link.targetTimestamp - previousTime
         previousTime = link.targetTimestamp
         let progressed = step(by: dt)
-        if !isActive {
-            link.invalidate()
-            self.link = nil
+        idle = progressed ? 0 : idle + dt
+        if !isActive || idle > Self.idleLimit {
+            stop()
         } else {
-            // All that is left can be below what the reader looks at, for minutes.
             link.preferredFrameRateRange = progressed ? .smooth : CAFrameRateRange(minimum: 8, maximum: 30, preferred: 15)
         }
     }
@@ -162,9 +170,7 @@ final class AnswerReveal {
             let frame = view.convert(view.bounds, to: window)
             let fold = Self.fold(of: view, in: window)
             guard frame.maxY >= 0, frame.minY < fold + Self.reach else { finish(piece); continue }
-            if let text = piece.text {
-                guard text.selectedRange.length == 0, !UIAccessibility.isReduceMotionEnabled else { finish(piece); continue }
-            }
+            guard !Self.isOff, piece.text?.selectedRange.length ?? 0 == 0 else { finish(piece); continue }
             spans[piece.id] = (frame.minY, fold)
         }
 
@@ -173,6 +179,8 @@ final class AnswerReveal {
             guard measure(piece) else { finish(piece); continue }
             queue.updateExtent(for: piece.id, targetExtent: piece.extent)
             queue.advance(itemID: piece.id, to: shownExtent(of: piece))
+            // Its lines moved, also if it can't go on for now.
+            draw(piece, at: progress(of: piece))
         }
         // In reading order, whatever order SwiftUI made them in.
         let isLaidOut = arrived.allSatisfy { spans[$0.id] != nil }
@@ -187,6 +195,13 @@ final class AnswerReveal {
                 progress: shownExtent(of: piece))
         }
         if isLaidOut { arrived = [] }
+        // Text above what is being written out has changed (folded code was opened, say). Don't
+        // let it wait for what is below it.
+        if let head = queue.entries.first.flatMap({ spans[$0.itemID] }) {
+            for piece in Array(pieces.values) where !isArriving(piece) {
+                if let top = spans[piece.id]?.top, top < head.top - 8 { finish(piece) }
+            }
+        }
 
         let updates = queue.step(
             dt: dt,
@@ -219,15 +234,13 @@ final class AnswerReveal {
 
     private func isArriving(_ piece: Piece) -> Bool { arrived.contains { $0 === piece } }
 
-    /// Finds the lines of `piece`. False if it can't be uncovered from left to right.
+    /// Finds the lines of `piece`. False if it has none.
     private func measure(_ piece: Piece) -> Bool {
         guard let view = piece.text,
               let whole = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument) else { return false }
-        let rects = view.selectionRects(for: whole)
-        guard !rects.contains(where: { $0.writingDirection == .rightToLeft }) else { return false }
         piece.width = view.bounds.width
         // UIKit can report the two selection handles before the lines between them.
-        piece.lines = rects.map(\.rect).filter { !$0.isEmpty }.sorted {
+        piece.lines = view.selectionRects(for: whole).map(\.rect).filter { !$0.isEmpty }.sorted {
             $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY < $1.minY
         }
         return !piece.lines.isEmpty
@@ -255,8 +268,12 @@ final class AnswerReveal {
         piece.mask.cover(view, line: line, x: progress > 0 ? x : nil)
     }
 
+    private func progress(of piece: Piece) -> CGFloat {
+        queue.entries.first { $0.itemID == piece.id }?.progress ?? 0
+    }
+
     private func shownLength(of piece: Piece, in view: UITextView) -> Int {
-        let progress = queue.entries.first { $0.itemID == piece.id }?.progress ?? 0
+        let progress = progress(of: piece)
         guard progress > 0, let (line, x) = piece.edge(at: progress),
               let place = view.closestPosition(to: CGPoint(x: x, y: line.midY)) else { return 0 }
         return view.offset(from: view.beginningOfDocument, to: place)
@@ -273,6 +290,16 @@ final class AnswerReveal {
               let b = b.map({ $0.convert($0.bounds.origin, to: nil) }) else { return false }
         // A list's marker sits a little lower than the line it belongs to.
         return abs(a.y - b.y) < 8 ? a.x < b.x : a.y < b.y
+    }
+}
+
+private extension Unicode.Scalar {
+    /// Hebrew, Arabic and their relatives, which a mask that moves to the right can't write out.
+    var isRightToLeft: Bool {
+        switch value {
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFE, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
+        default: false
+        }
     }
 }
 
@@ -327,7 +354,7 @@ private struct RevealsInTurn: ViewModifier {
         @ObservationIgnored private var waits: Bool?
 
         func waits(for reveal: AnswerReveal?) -> Bool {
-            let waits = waits ?? (reveal?.isLive == true && !UIAccessibility.isReduceMotionEnabled)
+            let waits = waits ?? (reveal?.isLive == true && !AnswerReveal.isOff)
             self.waits = waits
             return waits
         }

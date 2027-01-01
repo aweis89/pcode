@@ -127,6 +127,42 @@ struct TranscriptRenderingTests {
         try await until { !page.isCovered() }
     }
 
+    @Test func textOpenedAboveDoesNotWaitForWhatIsBelowTheFold() async throws {
+        let page = try Page(texts: 2)
+        page.set("let a = 1", at: 0)
+        page.reveal.isLive = true
+        page.texts[1].view.frame.origin.y = page.window.bounds.height + 50
+        page.set("Below the fold", at: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(page.isCovered(1))
+        page.set("let a = 1, b = 2, c = 3", at: 0)
+        try await until { !page.isCovered(0) }
+        #expect(page.isCovered(1))
+        page.reveal.stop()
+    }
+
+    @Test func textFromRightToLeftIsNeverCovered() throws {
+        let page = try Page(texts: 1)
+        page.set("שלום", at: 0)
+        page.reveal.isLive = true
+        page.set("שלום עולם", at: 0)
+        #expect(!page.isCovered())
+    }
+
+    @Test func aDisplayLinkEndsWithItsOwner() async throws {
+        final class Owner { var ticks = 0 }
+        var owner: Owner? = Owner()
+        weak var target: DisplayTarget?
+        do {
+            let made = DisplayTarget(try #require(owner)) { owner, _ in owner.ticks += 1 }
+            target = made
+            CADisplayLink(target: made, selector: #selector(DisplayTarget.tick)).add(to: .main, forMode: .common)
+        }
+        try await until { owner?.ticks ?? 0 > 0 }
+        owner = nil
+        try await until { target == nil }
+    }
+
     @Test func aTextIsLaidOutOncePerWidthUntilItChanges() {
         final class Counting: UITextView {
             var fits = 0

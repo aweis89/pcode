@@ -25,6 +25,8 @@ struct TranscriptView: View {
         var target: CGFloat?
 
         let glide = PageGlide()
+        /// Was following when a finger came down, which may only be a tap.
+        var wasFollowing = false
 
         func wait(for id: String?) { (awaited, target) = (id, nil) }
     }
@@ -345,7 +347,6 @@ struct TranscriptView: View {
                 place.glide.follow()
             } else if new.text > old.text, let stop {
                 rest(at: stop)
-                position.scrollTo(id: stop.start, anchor: .top)
             } else if old.text != new.text || old.room != new.room {
                 position.scrollTo(edge: .bottom)
             } else if new.offset < old.offset, new.left > Self.nearEnd {
@@ -364,19 +365,23 @@ struct TranscriptView: View {
             switch phase {
             case .tracking, .interacting:
                 place.glide.cancel()
+                place.wasFollowing = phase == .tracking && (isFollowing || place.wasFollowing)
                 isFollowing = false
                 place.wantsTop = false
                 held = nil
                 isScrolling = true
             case .idle:
                 // Not after a jump of our own: the text may have grown past it.
-                if isScrolling { isFollowing = isAtEnd }
+                // The page can trail the end by more than `nearEnd` while text comes in fast.
+                if isScrolling { isFollowing = isAtEnd || place.wasFollowing }
+                place.wasFollowing = false
                 isScrolling = false
                 // The text may have grown past where a jump went.
                 if isFollowing, hasLanded, !reduceMotion, transcript?.isWorking == true { place.glide.follow() }
             default: break
             }
         }
+        .onDisappear { place.glide.cancel() }
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             guard isLoaded, !hasLanded else { return }
             laidOut = tail(of: items)
@@ -585,6 +590,8 @@ struct TranscriptView: View {
         isFollowing = false
         passed = reading.answer
         held = reading.answer
+        // Also when it is there already, or SwiftUI goes back to the end on a rotation.
+        position.scrollTo(id: reading.start, anchor: .top)
     }
 
     /// Where to start reading: a finished answer, under its line of work, else what is

@@ -22,15 +22,20 @@ final class PageGlide {
     private var rested: TimeInterval = 0
     /// The offset it set last, before rounding it to a pixel.
     private var offset: CGFloat?
+    /// Where the end was then.
+    private var lastEnd: CGFloat = 0
+    /// When something else last moved the page up.
+    private var yieldedAt: CFTimeInterval = 0
 
     var isActive: Bool { link != nil }
 
     /// Go on to the end, however far that moves. Stops by itself once there.
     func follow() {
         rested = 0
-        guard link == nil, !isSuspended, page != nil else { return }
+        // More text can come in while a tap on the status bar is still scrolling to the top.
+        guard link == nil, !isSuspended, page != nil, CACurrentMediaTime() - yieldedAt > 0.5 else { return }
         previousTime = CACurrentMediaTime()
-        let link = CADisplayLink(target: DisplayTarget { [weak self] in self?.tick($0) }, selector: #selector(DisplayTarget.tick))
+        let link = CADisplayLink(target: DisplayTarget(self) { $0.tick($1) }, selector: #selector(DisplayTarget.tick))
         link.preferredFrameRateRange = .smooth
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -59,10 +64,14 @@ final class PageGlide {
         let now = page.contentOffset.y
         var from = offset ?? now
         if abs(now - from) > 1 {
-            // A tap on the status bar: let it.
-            if now < from, end - now > page.bounds.height / 8 { return false }
+            // Not because there is less to show: a tap on the status bar. Let it.
+            if now < from, end > lastEnd - 1 {
+                yieldedAt = CACurrentMediaTime()
+                return false
+            }
             from = now
         }
+        lastEnd = end
         let change = end - from - glide.remainingOffset
         if change > 0.25 { glide.addOffset(change) } else if change < -0.25 { glide.absorbShrink(-change) }
         var to = end - glide.step(dt: dt)
@@ -110,19 +119,18 @@ struct PageFinder: UIViewRepresentable {
 }
 
 extension UIView {
-    /// The page it is on. A text view scrolls too, and so does wide code, but only sideways.
+    /// The page it is on. Code is in a scroll view of its own, which only goes sideways.
     var page: UIScrollView? {
-        var view = superview
+        var view = superview, outermost: UIScrollView?
         while let now = view {
-            if let scroll = now as? UIScrollView, !(now is UITextView), !scroll.isSideways { return scroll }
+            if let scroll = now as? UIScrollView {
+                if scroll.contentSize.height > scroll.bounds.height + 1 { return scroll }
+                outermost = scroll
+            }
             view = now.superview
         }
-        return nil
+        return outermost
     }
-}
-
-private extension UIScrollView {
-    var isSideways: Bool { contentSize.width > bounds.width + 1 && contentSize.height <= bounds.height + 1 }
 }
 
 extension CAFrameRateRange {
@@ -130,12 +138,21 @@ extension CAFrameRateRange {
     static let smooth = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
 }
 
-/// A display link keeps its target for as long as it runs. This lets the owner go.
+/// A display link keeps its target for as long as it runs. This lets the owner go, and the link
+/// with it.
 @MainActor
 final class DisplayTarget: NSObject {
-    private let action: (CADisplayLink) -> Void
+    private let action: (CADisplayLink) -> Bool
 
-    init(_ action: @escaping (CADisplayLink) -> Void) { self.action = action }
+    init<Owner: AnyObject>(_ owner: Owner, _ action: @escaping @MainActor (Owner, CADisplayLink) -> Void) {
+        self.action = { [weak owner] link in
+            guard let owner else { return false }
+            action(owner, link)
+            return true
+        }
+    }
 
-    @objc func tick(_ link: CADisplayLink) { action(link) }
+    @objc func tick(_ link: CADisplayLink) {
+        if !action(link) { link.invalidate() }
+    }
 }

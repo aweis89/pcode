@@ -24,7 +24,12 @@ struct MarkdownText: View, Equatable {
         let blocks = isStreaming ? stream?.blocks(for: markdown) : nil
         BlockStack(blocks: blocks ?? MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
             .onChange(of: isStreaming) { _, running in
-                if running { stream = AnswerStream() } else { stream?.reveal.finishText() }
+                if running {
+                    stream?.reveal.stop()
+                    stream = AnswerStream()
+                } else {
+                    stream?.reveal.finishText()
+                }
             }
             .environment(\.answerReveal, stream?.reveal)
             .textSelection(.enabled)

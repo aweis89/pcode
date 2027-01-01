@@ -95,7 +95,7 @@ struct TranscriptText: UIViewRepresentable {
             self.reveal = reveal
             // Reassigning unchanged text drops the selection. Font changes count, too.
             guard !content.isEqual(to: view.attributedText) else { return }
-            reveal?.willChange(view, toLength: content.length)
+            reveal?.willChange(view, to: content.string)
             view.attributedText = content
             forgetSizes()
         }
