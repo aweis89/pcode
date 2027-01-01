@@ -55,6 +55,8 @@ final class SourceTextView: UIView, @MainActor TextViewDelegate {
         text.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 12)
         text.gutterLeadingPadding = 8
         text.gutterTrailingPadding = 6
+        text.selectionBarColor = .tintColor
+        text.selectionHighlightColor = .tintColor.withAlphaComponent(0.25)
         text.accessibilityIdentifier = "source"
         text.editorDelegate = self
         text.translatesAutoresizingMaskIntoConstraints = false

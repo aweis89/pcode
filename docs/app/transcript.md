@@ -171,6 +171,8 @@ Charts, diagrams and comparisons are text underneath, so copying the answer copi
 
 The iPhone app draws charts, diagrams and callouts too. Tap a bar or a point for its values, and use the **…** button for a larger view or to copy the data. Tables of numbers have a **View as Chart** button. Columns in different units, such as `p95 (ms)` and `Errors (%)`, are never drawn on one scale: the chart takes the unit most of them share.
 
+Tap a project file named in an answer, such as `gateway.py:342`, to read it on your iPhone at that line, with syntax colors and search. File steps in a turn's work open too. Select some code, or keep the highlighted lines, and tap **Add to Message** to ask about it. Files are read only, and ones that usually hold secrets, such as `.env`, don't open.
+
 Pictures, videos, sounds, PDFs, comparisons and web pages in an answer show on the iPhone as well, fetched from your Mac as you read:
 
 - Pictures load as you scroll to them. Large ones, and everything else, wait for a tap and say how big they are first.

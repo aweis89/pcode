@@ -192,7 +192,9 @@ class _Source:
 
 def named_in(row: dict, target: tuple[str, int | None, int | None] | None) -> list[Reference]:
     """What could be a file in a finished `row`: of a step, its `target`."""
-    if row["kind"] == "answer" and row.get("state") == "done":
+    if row.get("state") != "done":
+        return []
+    if row["kind"] == "answer":
         return references(row["text"])
     return [Reference(target[0], *target)] if target else []
 

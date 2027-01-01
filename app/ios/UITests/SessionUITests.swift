@@ -625,6 +625,63 @@ final class SessionUITests: XCTestCase {
         attach("diff")
     }
 
+    /// Needs a first session whose answer names `gateway.py:506` and `TranscriptView.swift:5000-5004`
+    /// of its project, after a step that read `gateway.py` (`dev/ios.md`).
+    func testFilesInTheConversationOpen() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let source = app.descendants(matching: .any).matching(identifier: "source").firstMatch
+        // Find has one of its own.
+        let close = app.navigationBars.buttons["Close"].firstMatch
+
+        let link = app.links["TranscriptView.swift:5000-5004"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 20))
+        attach("links")
+        link.tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 20))
+        let quote = app.buttons["quote lines"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertEqual(quote.label, "Add Lines 5000–5004 to Message")
+        Thread.sleep(forTimeInterval: 1)
+        attach("a file at its lines")
+        app.buttons["Wrap Lines"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        attach("wrapped")
+        app.buttons["Don't Wrap Lines"].tap()
+
+        app.buttons["Find"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("measured")
+        Thread.sleep(forTimeInterval: 2)
+        attach("find")
+        close.tap()
+        XCTAssertTrue(source.waitForNonExistence(timeout: 5))
+
+        app.links["gateway.py:506"].firstMatch.tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1)
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.3)).press(forDuration: 1)
+        Thread.sleep(forTimeInterval: 1)
+        attach("selected by touch")
+        quote.tap()
+        XCTAssertTrue(source.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["From a file"].waitForExistence(timeout: 5))
+        attach("quoted")
+
+        // From a step, over the sheet it is in.
+        app.buttons["work"].firstMatch.tap()
+        let step = app.buttons.matching(NSPredicate(format: "label CONTAINS 'gateway.py'")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        attach("steps")
+        step.tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 20))
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertEqual(quote.label, "Add Lines 500–524 to Message")
+        attach("a file from a step")
+    }
+
     private func attachPhoto() {
         app.buttons["attach"].firstMatch.tap()
         let library = app.buttons["Photo Library"]

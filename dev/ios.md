@@ -37,6 +37,10 @@ reply. It starts sessions in the first project and uses the first session listed
 and a saved session in a throwaway project. Record it with `xcrun simctl io <device>
 recordVideo`. `make ios-test` leaves these tests out.
 
+`ONLY=testFilesInTheConversationOpen` needs more of that session: an answer that names
+`gateway.py:506` and `TranscriptView.swift:5000-5004`, both files of its project, and before it
+a `read_file` step for lines 500–524 of `gateway.py`.
+
 For an 11-inch iPad simulator, set `PCODE_IOS_DEVICE` to its name or UDID.
 With two saved sessions on the throwaway server, run
 `ONLY=testSidebarSwitchPreservesDraft app/scripts/ios.sh ui-test` to check the
@@ -180,6 +184,18 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   in `hello`; Quick Look makes it), and from the video itself once that is here.
   The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up
   to 500 MB. Leaving the session stops what is coming; a lost connection only pauses it.
+- **Project files open from the words that name them** (`mobile_sources.py`, `SourceSheet.swift`).
+  The Mac finds the names in finished answers and file steps, checks that each is a file, and lists
+  them in the row (`sources`), so nothing that leads nowhere looks like a link. The text itself is
+  sent on a tap, as it is then. The phone keeps the last eight in memory and asks with their `stamp`.
+- **Only named files in the session's own folders can be opened,** judged after following links.
+  Files that usually hold secrets, `.git` and a session in the home folder are left out. A name
+  without its folders counts when one tracked file fits it. In a worktree that is gone, the main
+  checkout's copy opens and says so.
+- **Runestone draws source files,** read only. It is pinned to 0.5.2 with `TreeSitterLanguages`
+  0.1.10: later grammars need Runestone's `main`. Its `goToLine` and `scrollRangeToVisible` lay out
+  every line above (a third of a second for line 5,000 on an iPhone Air), so `SourceReader` sets the
+  offset itself. Each grammar adds to the app, Swift's the most at 2.5 MB; other files show plain.
 - **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
   `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
   together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`

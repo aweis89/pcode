@@ -1,5 +1,4 @@
 import base64
-import json
 import os
 import subprocess
 import time
@@ -181,16 +180,24 @@ def test_empty_binary_huge_and_missing_files(project, monkeypatch):
 
 def test_a_step_names_the_file_and_lines_it_read():
     transcript = Transcript()
-    started = {
-        "kind": "ToolStarted", "name": "read_file", "detail": "a.py", "call_id": "c",
-        "arguments": json.dumps({"path": "src/a.py", "offset": 20, "limit": 5}),
-        "time": "2026-12-04T02:54:28+00:00",
-    }  # fmt: skip
-    transcript.load([started, started | {"name": "shell", "call_id": "d", "detail": "ls a.py"}])
-    read, shell = transcript.rows
-    assert named_in(read, transcript.targets.get(read["id"])) == [("src/a.py", "src/a.py", 20, 24)]
-    assert named_in(shell, transcript.targets.get(shell["id"])) == []
-    assert transcript.times[read["id"]] == pytest.approx(1796352868)
+
+    def call(name: str, detail: str, result: str, identity: str) -> None:
+        for kind, text in (("ToolStarted", detail), ("ToolSummary", f"{detail} → {result}")):
+            fields = {"name": name, "detail": text, "call_id": identity}
+            transcript.record({"kind": kind, "time": "2026-12-04T02:54:28+00:00", **fields})
+
+    call("read_file", "src/a.py", "lines 20–24 · 5 lines · truncated", "a")
+    call("read_file", "src/a.py", "lines 1–24 · 24 lines", "b")
+    call("edit_file", "src/b.py", "1 replacement", "c")
+    call("shell", "ls a.py", "lines 3–4", "d")
+    named = [named_in(row, transcript.targets.get(row["id"])) for row in transcript.rows]
+    assert named == [
+        [("src/a.py", "src/a.py", 20, 24)],
+        [("src/a.py", "src/a.py", None, None)],
+        [("src/b.py", "src/b.py", None, None)],
+        [],
+    ]
+    assert transcript.times[transcript.rows[0]["id"]] == pytest.approx(1796352868)
 
 
 def test_text_made_to_be_slow_is_read_quickly():

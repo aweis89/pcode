@@ -29,10 +29,12 @@ struct SourceSheet: View {
                     SourceReader(
                         source: source, lines: reference.lines(of: source.lineCount), wraps: wraps, model: reader)
                         .ignoresSafeArea(edges: .bottom)
-                        .ignoresSafeArea(.keyboard)
                         .safeAreaInset(edge: .top, spacing: 0) {
                             if let caveat = file.caveat(for: reference) { Caveat(text: caveat) }
                         }
+                        .overlay(alignment: .bottom) { quoteButton(for: source) }
+                        // The reader makes room for it, and for Find above it.
+                        .ignoresSafeArea(.keyboard)
                         .overlay {
                             if file.text.isEmpty { ContentUnavailableView("This file is empty", systemImage: "doc") }
                         }
@@ -75,13 +77,21 @@ struct SourceSheet: View {
                     systemImage: wraps ? "arrow.left.and.right" : "text.append"
                 ) { wraps.toggle() }
             }
-            if quoteSelection != nil, let quotable = quotable(in: source) {
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Add \(quotable.label) to Message", systemImage: "text.quote") { add(quotable) }
-                        .labelStyle(.titleAndIcon)
-                        .accessibilityIdentifier("quote lines")
-                }
+        }
+    }
+
+    /// Not in the toolbar, which would only show its picture.
+    @ViewBuilder private func quoteButton(for source: ParsedSource) -> some View {
+        if quoteSelection != nil, let quotable = quotable(in: source) {
+            Button { add(quotable) } label: {
+                Label("Add \(quotable.label) to Message", systemImage: "text.quote")
+                    .font(.subheadline.weight(.medium)).monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
             }
+            .buttonStyle(.glass)
+            .padding(.bottom, 12)
+            .accessibilityIdentifier("quote lines")
         }
     }
 

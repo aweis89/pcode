@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from datetime import datetime
@@ -16,6 +15,8 @@ _VERBS = {
 # What `pcode.prompt_images.Attached.report` notes.
 _ATTACHED = re.compile(r"Attached \d+ images?: ")
 _FILE_TOOLS = {"read_file", "write_file", "edit_file"}
+# As `tool_display.result_detail` says it.
+_LINES_READ = re.compile(r"lines (\d+)–(\d+)")  # noqa: RUF001
 _PLAN = {"write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses"}
 
 
@@ -32,23 +33,13 @@ def tool_label(name: str, detail: str, purpose: str = "") -> str:
     return f"{words}: {detail}" if detail else words
 
 
-def _target(fields: dict) -> tuple[str, int | None, int | None] | None:
-    """The file a call is about, and the first and last line it asked for."""
-    if fields.get("name") not in _FILE_TOOLS:
+def _lines_read(fields: dict) -> tuple[int, int] | None:
+    """The first and last line a finished `read_file` got, unless it began at the top."""
+    _, _, result = fields.get("detail", "").partition(" → ")
+    if fields.get("name") != "read_file" or not (found := _LINES_READ.match(result)):
         return None
-    try:
-        arguments = json.loads(fields.get("arguments") or "{}")
-    except ValueError:
-        arguments = {}
-    if not isinstance(arguments, dict):
-        arguments = {}
-    path = arguments.get("path") or fields.get("detail")
-    if not isinstance(path, str) or not path:
-        return None
-    start, count = arguments.get("offset"), arguments.get("limit")
-    if fields["name"] != "read_file" or type(start) is not int or start < 1:
-        return path, None, None
-    return path, start, start + count - 1 if type(count) is int and count > 0 else None
+    first, last = int(found[1]), int(found[2])
+    return (first, last) if first > 1 else None
 
 
 def _timestamp(value: str | None) -> float | None:
@@ -74,7 +65,7 @@ class Transcript:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
-        # By row: the file a step is about, and when the row was last touched.
+        # By row: the file a step is about and the lines it read, and when the row was last touched.
         self.targets: dict[str, tuple[str, int | None, int | None]] = {}
         self.times: dict[str, float] = {}
         self._changed: dict[str, dict] = {}
@@ -410,10 +401,12 @@ class Transcript:
                 label=tool_label(fields.get("name", ""), text, purpose),
                 state="running",
             )
-            if (target := _target(fields)) is not None:
-                self.targets[self._tools[call_id]["id"]] = target
+            if fields.get("name") in _FILE_TOOLS and (path := fields.get("detail")):
+                self.targets[self._tools[call_id]["id"]] = path, None, None
         elif kind in ("ToolSummary", "JobFinished"):
             if (row := self._tools.get(fields.get("call_id", ""))) is not None:
+                if (target := self.targets.get(row["id"])) and (lines := _lines_read(fields)):
+                    self.targets[row["id"]] = target[0], *lines
                 self._update(row, state="failed" if fields.get("failed") else "done")
         elif kind == "RunWarning":
             self._add("note", fields.get("text", ""), state="warning")
