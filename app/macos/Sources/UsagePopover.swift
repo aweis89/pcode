@@ -285,6 +285,7 @@ struct UsagePopoverView: View {
         let email: String?
         let isPlaceholder: Bool
         var manageURL: URL?
+        var manageHint: String?
     }
 
     /// Flat list of rendered plans across visible providers, so dividers and spacing stay
@@ -328,7 +329,8 @@ struct UsagePopoverView: View {
                     error: providerError,
                     email: email,
                     isPlaceholder: false,
-                    manageURL: usage.manageURL)]
+                    manageURL: usage.manageURL,
+                    manageHint: usage.manageHint)]
             }
             return [Plan(
                 id: provider,
@@ -585,10 +587,18 @@ struct UsagePopoverView: View {
                     caption(plan.isLoading ? "Checking usage…" : "No usage data yet")
                 }
             } else if plan.windows.isEmpty, let url = plan.manageURL {
-                Link("Manage usage", destination: url)
-                    .font(.system(size: 10 * scale))
-                    .foregroundStyle(accentColor)
-                    .help("ChatGPT shows your plan's usage and limits in its settings")
+                VStack(alignment: .leading, spacing: 2) {
+                    Link("Manage usage", destination: url)
+                        .font(.system(size: 10 * scale))
+                        .foregroundStyle(accentColor)
+                        .help("ChatGPT shows your plan's usage and limits in its settings")
+                    if let hint = plan.manageHint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 9.5 * scale))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } else if plan.windows.isEmpty {
                 caption("No limits reported")
             } else {

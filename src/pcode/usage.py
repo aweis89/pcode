@@ -5,7 +5,8 @@ They all come from the logins pcode already runs on, so no admin key is involved
 - Claude: Claude Code's own `/usage`, run headless (`claude -p /usage`), or for
   the app's polling the same limits over its control channel. The CLI answers
   from its own login; pcode never reads Claude Code's token.
-- ChatGPT: usage is managed in ChatGPT settings, not exposed by the plan API.
+- ChatGPT: `codex app-server` when the Codex CLI is installed and signed into
+  the same ChatGPT account; otherwise a link to ChatGPT settings.
 - Antigravity: `agy -p /usage --output-format json`, run headless. The CLI
   answers from its own login without a model turn.
 - Grok: `grok usage --json`, which also answers from the CLI's own login.
@@ -25,6 +26,18 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pcode.codex_usage import (  # noqa: F401
+    CODEX_APP_SERVER_ARGS,
+    CODEX_COMMAND,
+    CODEX_USAGE_TIMEOUT,
+    CODEX_WINDOW_LABELS,
+    _codex_child_env,
+    codex_lines,
+    codex_summary,
+    codex_usage,
+    codex_usage_summary,
+)
 
 USAGE_JSON_COMMAND = "--usage-json"
 CLAUDE_USAGE_ARGS = (
@@ -713,23 +726,6 @@ def claude_lines(
         elif not has_rate_limits:
             lines.append(f"Monthly spend: {used_str} (no monthly limit)")
     return lines or ["No limits reported for this login."]
-
-
-# ChatGPT
-
-
-def codex_usage() -> list[str]:
-    return [f"Manage usage in ChatGPT settings: {codex_usage_summary()['manage_url']}"]
-
-
-def codex_usage_summary() -> dict:
-    """OpenAI shows a plan's usage in ChatGPT only, so this is where to look, not a meter."""
-    from pcode.accounts import configured_profiles
-    from pcode.diagnostics import CHATGPT_USAGE_URL
-
-    if not configured_profiles("openai-codex"):
-        raise UsageUnavailable("No ChatGPT login; run /login openai-codex.")
-    return {"provider": "openai-codex", "windows": [], "manage_url": CHATGPT_USAGE_URL}
 
 
 # Antigravity

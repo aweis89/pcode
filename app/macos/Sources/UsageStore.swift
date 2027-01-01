@@ -348,24 +348,20 @@ struct ProviderUsage: Equatable, Codable {
     let email: String?
     /// Where the provider shows this plan's usage, when it doesn't tell pcode (ChatGPT).
     let manageURL: URL?
+    /// Short guidance beside `manageURL` (for example how to enable live meters via `codex login`).
+    let manageHint: String?
 
     private enum CodingKeys: String, CodingKey {
         case provider, windows, groups, email
-        case manageURL = "manage_url"
+        case manageURL = "manage_url", manageHint = "manage_hint"
     }
 
     init(
-        provider: String,
-        windows: [UsageWindow],
-        groups: [UsageGroup]? = nil,
-        email: String? = nil,
-        manageURL: URL? = nil
+        provider: String, windows: [UsageWindow], groups: [UsageGroup]? = nil,
+        email: String? = nil, manageURL: URL? = nil, manageHint: String? = nil
     ) {
-        self.provider = provider
-        self.windows = windows
-        self.groups = groups
-        self.email = email
-        self.manageURL = manageURL
+        self.provider = provider; self.windows = windows; self.groups = groups
+        self.email = email; self.manageURL = manageURL; self.manageHint = manageHint
     }
 
     static func normalizedEmail(_ raw: String?) -> String? {
@@ -1285,7 +1281,8 @@ final class UsageStore: ObservableObject {
                     windows: usage.windows.map { project($0, group: nil) },
                     groups: usage.groups,
                     email: usage.email,
-                    manageURL: usage.manageURL)
+                    manageURL: usage.manageURL,
+                    manageHint: usage.manageHint)
             }
             if projected != usage {
                 estimated[provider] = projected
