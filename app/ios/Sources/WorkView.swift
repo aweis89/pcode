@@ -9,7 +9,7 @@ struct WorkLine: View {
         VStack(alignment: .leading, spacing: 2) {
             Button(action: open) {
                 HStack(spacing: 7) {
-                    if work.isRunning { ProgressView().controlSize(.mini) }
+                    if work.isRunning { RunningDot() }
                     Text(work.title).fontWeight(work.isRunning ? .medium : .regular)
                         .foregroundStyle(work.isRunning ? .primary : .secondary)
                         .lineLimit(1)
@@ -55,7 +55,7 @@ struct WorkingLine: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            ProgressView().controlSize(.mini)
+            RunningDot()
             Text(title).fontWeight(.medium)
         }
         .font(.footnote)
@@ -109,7 +109,7 @@ private struct StepMark: View {
 
     var body: some View {
         switch state {
-        case "running": ProgressView().controlSize(.mini).accessibilityLabel("Running")
+        case "running": RunningDot()
         case "failed":
             Image(systemName: "xmark").foregroundStyle(.red).accessibilityLabel("Failed")
         case "stopped":
