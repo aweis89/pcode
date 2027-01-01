@@ -24,11 +24,13 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from pcode import session_changes, session_commits, session_prs, worktree
 from pcode.edits import edit_text
 from pcode.git_diff import DIFF_ENV, DIFF_OPTIONS
+from pcode.mobile_diff import Diff, Part, shown
 from pcode.session_changes import _git, _landed
 from pcode.sessions import SessionInfo
 
@@ -36,10 +38,6 @@ logger = logging.getLogger(__name__)
 
 # What a phone gets of a session's files. The counts are of all of them.
 MAX_FILES = 200
-# What it gets of one file's diff. A minified line would make the whole of it as wide.
-MAX_LINES = 1000
-MAX_LINE = 400
-MAX_PATCH = 128 * 1024
 # What is read of Git's output for one.
 MAX_READ = 4 * 1024 * 1024
 GIT_SECONDS = 30.0
@@ -226,18 +224,19 @@ class SessionChanges:
         inside = _within(path, str(Path.home()))
         return str(path) if inside is None else f"~/{inside}"
 
-    def diff(self, identity: str) -> tuple[str, bool] | None:
-        """A listed file's diff, and whether some was left out; None for any other."""
+    def diff(self, identity: str) -> Diff | None:
+        """A listed file's diff; None for any other."""
         with self._lock:
             file = self._files.get(identity)
         if file is None:
             return None
-        parts, cut = list(file.patches), file.cut
+        parts, cut = [Part(patch) for patch in file.patches], file.cut
         for tree, names in file.trees:
-            for part, was_cut in _patches(tree, names):
-                parts.append(part)
+            place = _place(tree)
+            for patch, was_cut in _patches(tree, names):
+                parts.append(Part(patch, partial(_version, place, place / names[0])))
                 cut |= was_cut
-        return _shorten(parts, cut)
+        return shown(file.path, parts, cut)
 
 
 def _changed(path: Path) -> int:
@@ -370,7 +369,8 @@ def _default_branch(top: Path) -> str:
 def _patches(tree: dict, names: list[str]):
     """What the session did to a file in one worktree, each with whether it was cut short."""
     place = _place(tree)
-    options = (*DIFF_OPTIONS, "--patch")
+    # Whole names of the versions, to ask Git for those.
+    options = (*DIFF_OPTIONS, "--patch", "--full-index")
     if commits := tree["commits"]:
         # In the order they were made, less any Git has since thrown away.
         walk = ("--ignore-missing", "--no-walk=unsorted", "--no-merges", "--format=")
@@ -382,7 +382,24 @@ def _patches(tree: dict, names: list[str]):
             yield _read_some(place, "diff", "--no-index", *options, "--", "/dev/null", names[0])
 
 
-def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
+def _version(place: Path, file: Path, blob: str) -> str | None:
+    """The file as Git's `blob` has it. One it doesn't keep is of what isn't committed yet, so
+    it is the file there now."""
+    try:
+        # Of what it doesn't have, a partial clone would ask its server.
+        text, cut = _read_some(place, "cat-file", "blob", blob, env={"GIT_NO_LAZY_FETCH": "1"})
+        return None if cut else text
+    except OSError:
+        pass
+    try:
+        if not file.is_file() or file.is_symlink() or file.stat().st_size > MAX_READ:
+            return None
+        return file.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _read_some(cwd: Path, *args: str, env: dict[str, str] | None = None) -> tuple[str, bool]:
     """The start of Git's output, and whether there was more. A generated file's diff can be
     any size, so the rest is never read. OSError when Git could not say."""
     process = subprocess.Popen(
@@ -390,7 +407,7 @@ def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        env={**os.environ, **DIFF_ENV},
+        env={**os.environ, **DIFF_ENV, **(env or {})},
     )
     deadline = threading.Timer(GIT_SECONDS, process.kill)
     deadline.start()
@@ -408,42 +425,6 @@ def _read_some(cwd: Path, *args: str) -> tuple[str, bool]:
     if not cut and code and not (code == 1 and "--no-index" in args):
         raise OSError(f"git {args[0]} failed: {code}")
     return data[:MAX_READ].decode("utf-8", "replace"), cut
-
-
-_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
-_SAID = ("Binary files ", "rename from ", "rename to ", "old mode ", "new mode ")
-
-
-def _shorten(patches: list[str], cut: bool) -> tuple[str, bool]:
-    """The patches' hunks as a phone shows them, and what Git says of a file with none."""
-    lines: list[str] = []
-    size = old = new = 0
-    # Each on its own: one can end in the middle of a hunk.
-    for line in (line for patch in patches for line in (None, *patch.split("\n"))):
-        if line is None:
-            old = new = 0
-            continue
-        line = line.removesuffix("\r")
-        if old > 0 or new > 0:
-            # By the hunk's own counts, so a removed `-- x` is not taken for a file's header.
-            old -= line[:1] in ("-", " ", "")
-            new -= line[:1] in ("+", " ", "")
-            if line.startswith("\\"):
-                continue
-        elif header := _HUNK.match(line):
-            old, new = (int(count or 1) for count in header.groups())
-        elif line.startswith("Binary files "):
-            line = "Binary file"
-        elif not line.startswith(_SAID):
-            continue
-        line = edit_text(line)
-        if len(line) > MAX_LINE:
-            line = line[: MAX_LINE - 1] + "…"
-        size += len(line.encode("utf-8", "replace")) + 1
-        if len(lines) == MAX_LINES or size > MAX_PATCH:
-            return "\n".join(lines), True
-        lines.append(line)
-    return "\n".join(lines), cut
 
 
 # --- Pull requests

@@ -391,6 +391,8 @@ final class ComposerSession: ObservableObject {
     var onConversationReset: (() -> Void)?
     /// Prompt waiting to be sent once `conversation_reset` arrives after Conductor `/new <prompt>`.
     @Published private(set) var pendingPromptAfterReset: String?
+    /// The agent's open request for a browser: the host's name for it, and its prompt's.
+    var browserRequest: (id: String, approval: UUID)?
     /// Handles `browser_action` requests from the session host.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `gui_action` requests (the GUI Sandbox, `GUISandbox`) for this pane's session.

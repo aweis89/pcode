@@ -6478,6 +6478,11 @@ def test_antigravity_executes_deferred_bundled_extensions_without_load_capabilit
         first = await streamed(agent, mcp_prompt("task_list", {}))
         second = await streamed(agent, mcp_prompt("schedule_list", {}), first.all_messages())
         third = await streamed(agent, mcp_prompt("list_hosts", {}), second.all_messages())
+        # Listed before there is a browser, so one the user grants works in the same request.
+        fourth = await streamed(
+            agent, mcp_prompt("navigate", {"url": "https://x"}), third.all_messages()
+        )
+        assert "`browser_request` asks the user" in fourth.output
         return first.output, second.output, third.output
 
     first, second, third = run(go())

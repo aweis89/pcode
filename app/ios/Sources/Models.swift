@@ -499,6 +499,7 @@ enum ServerMessage: Decodable, Equatable {
     struct Diff: Equatable {
         let patch: String
         let cut: Bool
+        var colors: [[Int]] = []
     }
 
     /// Part of a file that is `total` bytes long.
@@ -510,7 +511,7 @@ enum ServerMessage: Decodable, Equatable {
     private enum Key: String, CodingKey {
         case type, version, sessions, spaces, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
-        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options, source
+        case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options, source, colors
         case asides, aside, id, text, thread
         case readSync = "read_sync"
         case pinSync = "pin_sync"
@@ -577,7 +578,9 @@ enum ServerMessage: Decodable, Equatable {
                 session: try values.decodeIfPresent(String.self, forKey: .session),
                 file: try values.decodeIfPresent(String.self, forKey: .file),
                 diff: try values.decodeIfPresent(String.self, forKey: .patch).map {
-                    Diff(patch: $0, cut: try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false)
+                    Diff(
+                        patch: $0, cut: try values.decodeIfPresent(Bool.self, forKey: .cut) ?? false,
+                        colors: try values.decodeIfPresent([[Int]].self, forKey: .colors) ?? [])
                 },
                 piece: try values.decodeIfPresent(Data.self, forKey: .data).map {
                     Piece(data: $0, total: try values.decode(Int.self, forKey: .bytes))

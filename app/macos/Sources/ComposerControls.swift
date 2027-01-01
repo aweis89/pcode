@@ -499,6 +499,9 @@ struct ApprovalCard: View {
                     NoticeActionButton(title: "Cancel") { choose(.cancel) }
                 }
                 NoticeActionButton(title: approval.denyLabel) { choose(.decline) }
+                if let alternative = approval.alternativeLabel {
+                    NoticeActionButton(title: alternative) { choose(.alternative) }
+                }
                 if let always = approval.alwaysLabel {
                     NoticeActionButton(title: always) { choose(.always) }
                 }
@@ -562,6 +565,8 @@ struct FittedScroll<Content: View>: View {
             .hidden()
             .accessibilityHidden(true)
             .frame(maxHeight: maxHeight, alignment: .top)
+            // Or the frame takes any spare height it is offered, up to its cap.
+            .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .top) {
                 ScrollView { laidOut }
                     .scrollBounceBehavior(.basedOnSize)

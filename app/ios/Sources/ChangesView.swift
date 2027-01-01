@@ -264,12 +264,8 @@ struct FileDiffView: View {
             if lines == nil { problem = error }
         } else {
             let new = DiffLine.lines(reply.patch ?? "")
-            let language = SourceLanguage(fileName: file.name)
-            // The first time, don't wait for the colors. After that, the old lines keep theirs until then.
-            if lines == nil || language == nil { (lines, colored, isCut, problem) = (new, [:], reply.cut, nil) }
-            guard let language else { return }
-            guard let colors = await CodeColorer.shared.colored(new, in: language), !Task.isCancelled else { return }
-            (lines, colored, isCut, problem) = (new, colors, reply.cut, nil)
+            let colors = zip(new, reply.colors).compactMap { line, colors in line.colored(colors).map { (line.id, $0) } }
+            (lines, colored, isCut, problem) = (new, Dictionary(uniqueKeysWithValues: colors), reply.cut, nil)
         }
     }
 }

@@ -60,7 +60,8 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # for an upload's end, "file": how
                                                         # a message's text names it;
                                                         # for a diff, "patch": str and
-                                                        # "cut": whether there is more;
+                                                        # "cut": whether there is more
+                                                        # and "colors": `mobile_diff.Diff`;
                                                         # for a file, "data": base64 and
                                                         # "bytes": how long all of it is;
                                                         # for usage, "plans": [{"provider",
@@ -1131,20 +1132,20 @@ class _Connection:
             logger.exception("Could not follow the changes of session %s", identity)
 
     async def _send_diff(self, message: dict) -> None:
-        patch, cut, error = "", False, ""
+        patch, cut, colors, error = "", False, [], ""
         try:
             found = self._changes and await asyncio.to_thread(
                 self._changes.diff, str(message.get("file", ""))
             )
             if found:
-                patch, cut = found
+                patch, cut, colors = found
             else:
                 error = "This file isn't among the session's changes any more."
         except OSError, subprocess.SubprocessError:
             logger.exception("Could not read a file's diff")
             error = "Your Mac could not read this diff."
         tag = str(message.get("tag", ""))
-        await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut)
+        await self.send(type="done", tag=tag, error=error, patch=patch, cut=cut, colors=colors)
 
     async def _send_file(self, message: dict, answer_with: Callable[[dict], dict]) -> None:
         try:

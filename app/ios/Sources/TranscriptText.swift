@@ -105,7 +105,7 @@ struct TranscriptText: UIViewRepresentable {
         }
         let content = NSMutableAttributedString(attributedString: NSAttributedString(result))
         for span in colors where span.range.upperBound <= content.length {
-            content.addAttribute(.foregroundColor, value: span.color, range: span.range)
+            content.addAttribute(.foregroundColor, value: span.kind.color, range: span.range)
         }
         if spacing > 0 || firstLineIndent > 0 {
             let paragraph = NSMutableParagraphStyle()

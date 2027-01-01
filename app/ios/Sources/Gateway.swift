@@ -57,6 +57,8 @@ final class Gateway {
         var file: String?
         var patch: String?
         var cut = false
+        /// Of each line of `patch` (`CodeColors.unpacked`).
+        var colors: [[Int]] = []
         var piece: ServerMessage.Piece?
         var media: MediaFile?
         var plans: [UsagePlan]?
@@ -1343,7 +1345,7 @@ final class Gateway {
                 return .failure(SourceProblem(reply.error ?? "Your Mac did not send this file."))
             }
             if info.same == true, let file = kept {
-                return .success(keep(SourceFile(info: info, text: file.text), as: key))
+                return .success(keep(SourceFile(info: info, text: file.text, colors: file.colors), as: key))
             }
             guard info.changed != true, let piece = reply.piece, !piece.data.isEmpty || piece.total == 0 else {
                 // Being written to. Begin again, but not forever.
@@ -1355,7 +1357,8 @@ final class Gateway {
             data += piece.data
             stamp = info.stamp
             if data.count >= piece.total {
-                return .success(keep(SourceFile(info: info, text: String(decoding: data, as: UTF8.self)), as: key))
+                return .success(keep(SourceFile(
+                    info: info, text: String(decoding: data, as: UTF8.self), colors: info.colors ?? []), as: key))
             }
         }
         return .failure(SourceProblem("Your Mac did not send this file."))
@@ -2013,7 +2016,7 @@ final class Gateway {
             waiting.removeValue(forKey: tag)?.resume(returning: Reply(
                 error: error.isEmpty ? nil : error,
                 session: session?.isEmpty == false ? session : nil, file: file,
-                patch: diff?.patch, cut: diff?.cut ?? false, piece: piece, media: media,
+                patch: diff?.patch, cut: diff?.cut ?? false, colors: diff?.colors ?? [], piece: piece, media: media,
                 plans: plans, draft: draft?.isEmpty == false ? draft : nil,
                 profile: profile, profiles: profiles, options: options, source: source,
                 thread: thread?.isEmpty == false ? thread : nil))

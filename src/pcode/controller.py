@@ -3439,20 +3439,20 @@ class SessionController:
         if not self.model or not hasattr(self.runtime, "replace_agent"):
             raise ValueError("/reload requires a live model session.")
 
-    def request_extension_reload(self) -> None:
+    def request_extension_reload(self, *, quiet: bool = False) -> None:
         """An extension's `request_reload`: now when idle, else once the running turn ends.
 
         Unlike a typed /reload, the extension has usually just changed what its
         `setup` contributes (`/browser attach`), so refusing mid-turn would
         only make the user retype it. The agent is never swapped under a
-        request in flight: `consume` applies it between turns.
+        request in flight: `consume` applies it between turns, as it does a `quiet` one.
         """
         self._check_reloadable()
-        if self.activity.busy or self.activity.queued_prompts:
-            if not self.reload_pending:
-                self.reload_pending = True
+        if quiet or self.activity.busy or self.activity.queued_prompts:
+            if not (self.reload_pending or quiet):
                 # Not a banner: the extension's own confirmation follows and would replace it.
                 self._extension_notice("Takes effect when the agent finishes.", "info")
+            self.reload_pending = True
         else:
             self.reload_requested = True
 

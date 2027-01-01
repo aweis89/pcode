@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// What a session changed and where that stands (`src/pcode/mobile_changes.py`).
 struct Changes: Decodable, Equatable {
@@ -137,6 +137,17 @@ struct DiffLine: Equatable, Identifiable {
             if kind == .note { isInHunk = false }
             return DiffLine(id: index, kind: kind, text: String(line))
         }
+    }
+
+    /// With the colors the Mac found, if it has any.
+    func colored(_ numbers: [Int]) -> AttributedString? {
+        let spans = CodeColors.unpacked(numbers, length: text.utf16.count)
+        guard !spans.isEmpty else { return nil }
+        var text = AttributedString(text)
+        for span in spans {
+            if let range = Range(span.range, in: text) { text[range].swiftUI.foregroundColor = Color(uiColor: span.kind.color) }
+        }
+        return text
     }
 
     /// How many columns of a fixed-width font it takes. Chinese, emoji and the like take two.

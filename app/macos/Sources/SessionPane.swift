@@ -834,6 +834,16 @@ final class SessionPane: ObservableObject, Identifiable {
                     completion(["ok": false, "error": "Session closed"])
                     return
                 }
+                if action == "ask" || action == "ask_end" {
+                    let id = params["id"] as? String ?? ""
+                    if action == "ask" {
+                        self.composer.askForBrowser(id: id, reason: params["reason"] as? String ?? "", completion: completion)
+                    } else {
+                        let ended = self.composer.endBrowserRequest(id: id)
+                        completion(ended ? ["ok": true] : ["ok": false, "error": "That question isn't here."])
+                    }
+                    return
+                }
                 // What a pcode from before the built-in browser was removed may still ask for.
                 guard action == "live_open" || action == "live_request" else {
                     completion(["ok": false, "error": "This browser was removed. Quit this session and open it again."])

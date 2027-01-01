@@ -1,17 +1,70 @@
-import Runestone
 import SwiftUI
 import UIKit
 
-/// The colors of a piece of code that isn't a whole file: a block in an answer, or a diff.
+/// What a part of some code is, in the order of `KINDS` in `code_colors.py`.
+enum CodeKind: Int, CaseIterable, Sendable {
+    case keyword, string, comment, number, type, function, property
+
+    init?(_ kind: SyntaxToken.Kind) {
+        switch kind {
+        case .keyword, .tag: self = .keyword
+        case .string, .regex: self = .string
+        case .comment: self = .comment
+        case .number, .boolean, .constant: self = .number
+        case .type: self = .type
+        case .function, .builtin: self = .function
+        case .property, .attribute: self = .property
+        case .plain, .operator, .punctuation, .variable, .inserted, .deleted: return nil
+        }
+    }
+
+    var color: UIColor { self == .comment ? .secondaryLabel : Self.colors[self] ?? .label }
+
+    // Xcode's, which are dark enough to read on white where the system's are not.
+    private static let colors: [CodeKind: UIColor] = [
+        .keyword: color(dark: 0xFF7AB2, light: 0x9B2393), .string: color(dark: 0xFC6A5D, light: 0xC41A16),
+        .number: color(dark: 0xD0BF69, light: 0x1C00CF), .type: color(dark: 0x5DD8FF, light: 0x0B4F79),
+        .function: color(dark: 0x67B7A4, light: 0x326D74), .property: color(dark: 0xB281EB, light: 0x6C36A9),
+    ]
+
+    private static func color(dark: UInt32, light: UInt32) -> UIColor {
+        UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+    }
+}
+
+/// The colors of some code: the Mac finds those of files and diffs, which it has whole, and
+/// Prism those of a block in an answer, as it comes in.
 struct CodeColors: Equatable, Sendable {
     struct Span: Equatable, Sendable {
         /// In UTF-16 units.
         var range: NSRange
-        let color: UIColor
+        let kind: CodeKind
     }
 
     let text: String
     let spans: [Span]
+
+    /// As the Mac packs them: for each, how far it is from the end of the one before, its
+    /// length and its kind. What doesn't fit in `length` is left out.
+    static func unpacked(_ numbers: [Int], length: Int) -> [Span] {
+        var spans: [Span] = []
+        var end = 0
+        for at in stride(from: 0, to: numbers.count - 2, by: 3) {
+            let (gap, size) = (numbers[at], numbers[at + 1])
+            guard gap >= 0, size > 0, gap <= length - end, size <= length - end - gap else { break }
+            // A kind from a newer pcode shows plain.
+            if let kind = CodeKind(rawValue: numbers[at + 2]) {
+                spans.append(Span(range: NSRange(location: end + gap, length: size), kind: kind))
+            }
+            end += gap + size
+        }
+        return spans
+    }
 
     /// As far as they are known for `text`, which can have grown since, or lost its end: a block
     /// folds, and the line that closes it was part of it until it was whole.
@@ -21,7 +74,7 @@ struct CodeColors: Equatable, Sendable {
         let whole = NSRange(location: 0, length: text.utf16.count)
         return spans.compactMap { span in
             let part = NSIntersectionRange(span.range, whole)
-            return part.length > 0 ? Span(range: part, color: span.color) : nil
+            return part.length > 0 ? Span(range: part, kind: span.kind) : nil
         }
     }
 
@@ -37,16 +90,16 @@ struct CodeColors: Equatable, Sendable {
         return cache
     }()
 
-    private static func key(_ text: String, _ language: SourceLanguage) -> NSString {
-        "\(language.rawValue)\n\(text)" as NSString
+    private static func key(_ text: String, _ language: String) -> NSString {
+        "\(language)\n\(text)" as NSString
     }
 
     /// Those found before, so a block that scrolls back into view doesn't show plain first.
-    static func known(of text: String, in language: SourceLanguage) -> CodeColors? {
+    static func known(of text: String, in language: String) -> CodeColors? {
         cache.object(forKey: key(text, language))?.colors
     }
 
-    fileprivate func keep(in language: SourceLanguage) {
+    fileprivate func keep(in language: String) {
         Self.cache.setObject(Box(self), forKey: Self.key(text, language), cost: text.utf16.count + 32 * spans.count)
     }
 }
@@ -55,95 +108,27 @@ struct CodeColors: Equatable, Sendable {
 actor CodeColorer {
     static let shared = CodeColorer()
 
-    /// Longer code shows plain: nobody reads that much of it here.
-    private static let longest = 200_000
-    private let embedded = EmbeddedLanguages()
-    private let theme = SourceTheme(size: 12)
+    private let prism = PrismJSRuntime()
 
     /// Nil if whoever asked no longer waits once it is their turn. Those of text that `isGrowing`
     /// aren't kept: there is a version for every few words.
-    func colors(of text: String, in language: SourceLanguage, isGrowing: Bool = false) -> CodeColors? {
+    func colors(of text: String, in language: String, isGrowing: Bool = false) async -> CodeColors? {
         if let known = CodeColors.known(of: text, in: language) { return known }
         guard !Task.isCancelled else { return nil }
-        let colors = CodeColors(text: text, spans: spans(of: text, in: language))
+        var spans: [CodeColors.Span] = []
+        var end = 0
+        let tokens = await prism.tokenize(code: text, language: language)
+        // Then it stopped early, with nothing that has a color.
+        guard !Task.isCancelled else { return nil }
+        for token in tokens {
+            let range = NSRange(location: end, length: token.content.utf16.count)
+            end = range.upperBound
+            if let kind = CodeKind(token.kind) { spans.append(.init(range: range, kind: kind)) }
+        }
+        // Else these are of something else, and every color after that is off.
+        guard end == text.utf16.count else { return nil }
+        let colors = CodeColors(text: text, spans: spans)
         if !isGrowing { colors.keep(in: language) }
         return colors
-    }
-
-    /// The text of each line of a diff that has any colors, by its `id`.
-    ///
-    /// What was there and what is there now are read apart, hunk by hunk: together they are
-    /// no code, and a quote left open by the one would color the other. What is in both gets the
-    /// colors it has now. Nil if whoever asked no longer waits.
-    func colored(_ lines: [DiffLine], in language: SourceLanguage) -> [Int: AttributedString]? {
-        var result: [Int: AttributedString] = [:]
-        var hunk: [DiffLine] = []
-
-        func finish() {
-            guard !Task.isCancelled else { return }
-            for side in [DiffLine.Kind.removed, .added] where hunk.contains(where: { $0.kind == side }) || side == .added {
-                let code = hunk.filter { $0.kind == side || $0.kind == .context }
-                for (line, spans) in zip(code, lineSpans(of: code.map { String($0.text.dropFirst()) }, in: language))
-                where !spans.isEmpty && (line.kind == side || side == .added) {
-                    result[line.id] = Self.text(line.text, colored: spans)
-                }
-            }
-            hunk = []
-        }
-
-        for line in lines {
-            if line.kind == .hunk || line.kind == .note { finish() } else { hunk.append(line) }
-        }
-        finish()
-        return Task.isCancelled ? nil : result
-    }
-
-    private static func text(_ line: String, colored spans: [CodeColors.Span]) -> AttributedString {
-        var text = AttributedString(line)
-        for span in spans {
-            // After the `+`, `-` or space it begins with.
-            let range = NSRange(location: span.range.location + 1, length: span.range.length)
-            if let range = Range(range, in: text) { text[range].swiftUI.foregroundColor = Color(uiColor: span.color) }
-        }
-        return text
-    }
-
-    /// The spans of each of `lines`, from where it begins.
-    private func lineSpans(of lines: [String], in language: SourceLanguage) -> [[CodeColors.Span]] {
-        var rest = spans(of: lines.joined(separator: "\n"), in: language)[...]
-        var start = 0
-        return lines.map { line in
-            let whole = NSRange(location: start, length: line.utf16.count)
-            start = whole.upperBound + 1
-            var found: [CodeColors.Span] = []
-            while let span = rest.first, span.range.location < whole.upperBound {
-                let part = NSIntersectionRange(span.range, whole)
-                if part.length > 0 {
-                    found.append(.init(
-                        range: NSRange(location: part.location - whole.location, length: part.length), color: span.color))
-                }
-                // One like a long comment goes on in the next line.
-                guard span.range.upperBound <= whole.upperBound else { break }
-                rest.removeFirst()
-            }
-            return found
-        }
-    }
-
-    private func spans(of text: String, in language: SourceLanguage) -> [CodeColors.Span] {
-        guard !text.isEmpty, text.utf16.count <= Self.longest else { return [] }
-        // Without its tag, PHP is only text. What begins like a page is one.
-        let isPage = text.contains("<?") || text.first { !$0.isWhitespace } == "<"
-        let opening = language == .php && !isPage ? "<?php\n" : ""
-        let highlighter = StringSyntaxHighlighter(theme: theme, language: language.load(), languageProvider: embedded)
-        let colored = language.whileParsing { highlighter.syntaxHighlight(opening + text) }
-        let skipped = opening.utf16.count
-        var spans: [CodeColors.Span] = []
-        let range = NSRange(location: skipped, length: colored.length - skipped)
-        colored.enumerateAttribute(.foregroundColor, in: range) { value, range, _ in
-            guard let color = value as? UIColor, color != theme.textColor else { return }
-            spans.append(.init(range: NSRange(location: range.location - skipped, length: range.length), color: color))
-        }
-        return spans
     }
 }

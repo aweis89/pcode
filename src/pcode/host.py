@@ -1196,9 +1196,8 @@ class HostView:
                 "error": "The browser requires an attached Pcode.app window.",
             }
         last_error = "The browser requires Pcode.app."
-        wait_ctx = (
-            self._host.awaiting_user() if action in {"live_request"} else contextlib.nullcontext()
-        )
+        asks = action in {"live_request", "ask"}
+        wait_ctx = self._host.awaiting_user() if asks else contextlib.nullcontext()
         with wait_ctx:
             for client in candidates:
                 try:
@@ -1207,10 +1206,11 @@ class HostView:
                     last_error = str(error)
                     continue
                 if isinstance(result, dict):
-                    if result.get("ok") is False and "requires Pcode.app" in str(
-                        result.get("error", "")
-                    ):
-                        last_error = str(result["error"])
+                    error = str(result.get("error", ""))
+                    # `ask_end` is for whichever app shows the question.
+                    passed = action == "ask_end" or "requires Pcode.app" in error
+                    if result.get("ok") is False and passed:
+                        last_error = error
                         continue
                 return result
         return {"ok": False, "error": last_error}

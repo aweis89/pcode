@@ -75,7 +75,7 @@ CONDUCTOR_TOOLS = (
 TASK_MUTATING_TOOLS = frozenset({"task_create", "task_update", "task_delete"})
 MEMORY_MUTATING_TOOLS = frozenset({"memory_save", "memory_delete"})
 HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS | MEMORY_MUTATING_TOOLS
-NOTIFY_TOOLS = frozenset({"ask_user", "notify_user", "request_secret"})
+NOTIFY_TOOLS = frozenset({"ask_user", "notify_user", "request_secret", "browser_request"})
 # A side answer is itself the message; the main transcript is not its to write in.
 REFUSED_TOOLS = (
     (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS | {MESSAGE_USER}
