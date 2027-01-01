@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 from pydantic_ai.capabilities import (
     AbstractCapability,
-    Capability,
     CapabilityOrdering,
     CompactionModelRequest,
     CompactionRequest,
@@ -918,35 +917,6 @@ def compaction_trigger(window: int, max_output_tokens: int, limit: int | None) -
     return min(auto_compaction_threshold(window, max_output_tokens), limit or DEFAULT_COMPACT_AT)
 
 
-COMPACT_TOOL = "compact_context"
-# A model may ask for compaction only once there is this much to compact, or half
-# of the automatic threshold when that is less, and this often in one turn.
-MIN_REQUEST_TOKENS = 100_000
-MAX_REQUESTS = 5
-
-
-async def compact_context(focus: str | None = None) -> str:
-    """Replace older conversation history with a summary before your next step.
-
-    Call this when you finish a phase of work, such as exploring a codebase, and
-    no longer need its details word for word, but more work remains. Only your
-    latest steps and the user's messages are kept as they are. Do not call it in the middle of a
-    sub-task whose details you still need, or when you are about to finish.
-
-    Args:
-        focus: What the summary must keep, such as the plan, decisions made and
-            the paths you will edit next.
-    """
-    # `AutoCompaction` answers for the turns it runs on; side questions and turns
-    # on a borrowed model have none.
-    return "Not compacted: compaction isn't available here. Continue without it."
-
-
-def compact_tool() -> Capability:
-    """The model's own way to ask for compaction, on the agent so every run declares it alike."""
-    return Capability(tools=[compact_context], id="compact_tool")
-
-
 class AutoCompaction(AbstractCapability):
     """Check every request, including requests following a settled tool batch."""
 
@@ -960,11 +930,6 @@ class AutoCompaction(AbstractCapability):
         # snapshot is what the next request continues from.
         self.context = context
         self._schemas = {}
-        # Where compaction triggers, known once a request with a known window is made.
-        self._threshold: int | None = None
-        # The focus of a compaction the model asked for ("" for none), until the next request.
-        self._requested: str | None = None
-        self._requests = 0
         # After a compaction that failed but wasn't needed yet: the size to try again at.
         self._not_before = 0
 
@@ -976,35 +941,11 @@ class AutoCompaction(AbstractCapability):
         # Reserve the actual resolved output ceiling, not the adapter's fallback.
         return CapabilityOrdering(wrapped_by=[ModelOutputLimits])
 
-    async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
-        if call.tool_name != COMPACT_TOOL:
-            return result
-        if not self.runtime.auto_compact:
-            return "Not compacted: the user turned automatic compaction off."
-        if self._threshold is None:
-            return result
-        # Calls made side by side ask for one compaction, keeping every focus.
-        if self._requested is None and self._requests >= MAX_REQUESTS:
-            return f"Not compacted: the limit of {MAX_REQUESTS} requests per turn is reached."
-        minimum = min(MIN_REQUEST_TOKENS, self._threshold // 2)
-        tokens = context_estimate(ctx.messages, self.runtime.request_parameters)
-        if tokens < minimum:
-            return (
-                f"Not compacted: the context is only about {compact_tokens(tokens)} tokens "
-                f"(minimum {compact_tokens(minimum)}). Continue without it."
-            )
-        if self._requested is None:
-            self._requests += 1
-        focus = (args.get("focus") or "").strip()
-        self._requested = "\n".join(filter(None, [self._requested, focus]))
-        return "Compaction scheduled: older history is summarized before your next step."
-
     async def before_model_request(self, ctx, request_context):
         # Installed on every turn and read per request, so /autocompact applies
         # to the running turn's next request, not only the next turn.
         from pcode.antigravity import unwrap
 
-        requested, self._requested = self._requested, None
         limit = self.runtime.auto_compact_limit
         settings = request_context.model_settings or {}
         if (native := unwrap(request_context.model)) is not None:
@@ -1041,7 +982,6 @@ class AutoCompaction(AbstractCapability):
         # The summary and the history kept verbatim are sized from the window,
         # so a cap shrinks that budget too, or the result can overshoot the cap.
         window = min(window, limit or window)
-        self._threshold = threshold
         before = context_estimate(
             messages, request_context.model_request_parameters, schema_cache=self._schemas
         )
@@ -1053,16 +993,11 @@ class AutoCompaction(AbstractCapability):
             else:
                 backup = None
         # Past the window or the user's cap a turn can't go on uncompacted. At the
-        # default limit, when the model asked, or in a worker, it still can.
+        # default limit, or in a worker, it still can.
         required = self.publishes and before >= (min(ceiling, limit) if limit else ceiling)
-        if not (due or required) and requested is None:
+        if not (due or required):
             return request_context
-        if backup is not None:
-            starting = backup.notice
-        elif due or required:
-            starting = "Compacting context automatically…"
-        else:
-            starting = "Compacting context at the model's request…"
+        starting = backup.notice if backup is not None else "Compacting context automatically…"
         self.runtime.compaction_notice(starting)
         spent = RunUsage()
         started = monotonic()
@@ -1074,7 +1009,6 @@ class AutoCompaction(AbstractCapability):
                 messages,
                 window=window,
                 limit=target,
-                focus=requested,
                 facts=facts,
                 spent=spent,
             )
@@ -1102,9 +1036,7 @@ class AutoCompaction(AbstractCapability):
         if backup is not None:
             backup.compacted(self.runtime, result.after)
         history = in_history(result.messages)
-        trigger = "size" if due or required else "model"
-        if backup is not None:
-            trigger = "backup"
+        trigger = "backup" if backup is not None else "size"
         await self.publish(
             ctx,
             replace(result, messages=history),
@@ -1112,7 +1044,7 @@ class AutoCompaction(AbstractCapability):
             spent,
             monotonic() - started,
             request_context.model,
-            requested,
+            None,
         )
         # The run's history, not only this request: a before-hook's returned
         # request no longer replaces it, and an uncompacted history would
@@ -1213,7 +1145,7 @@ class AutoCompaction(AbstractCapability):
         self.context.history = deepcopy(result.messages)
 
     async def shorten(
-        self, ctx, request_context, messages, *, window, limit, focus, facts, spent: RunUsage
+        self, ctx, request_context, messages, *, window, limit, facts, spent: RunUsage
     ):
         """A compacted history, from the warm prompt cache if that gets it under `limit`."""
         # `compact_in_context` counts on `ctx.usage` itself, so its usage only
@@ -1225,7 +1157,6 @@ class AutoCompaction(AbstractCapability):
                 request_context,
                 messages,
                 usage=cached,
-                focus=focus or None,
                 window=window,
                 facts=facts,
             )
@@ -1239,7 +1170,6 @@ class AutoCompaction(AbstractCapability):
             return await summarize(
                 messages,
                 model=request_context.model,
-                focus=focus or None,
                 usage=usage,
                 window=window,
                 parameters=request_context.model_request_parameters,

@@ -31,7 +31,6 @@ LABELS = {
     "read_file": "Read file",
     "read_tool_result": "Read results",
     "grep_tool_result": "Search results",
-    "compact_context": "Compact context",
     "write_file": "Write file",
     "edit_file": "Edit file",
     "search_files": "Search code",
@@ -83,9 +82,6 @@ STATUS = {
     "read_file": "Reading",
     "read_tool_result": "Reading results",
     "grep_tool_result": "Searching results",
-    # Not "Compacting context": that is the status of a compaction itself, and the
-    # status row drops a status that reads as a finished tool call's phrase.
-    "compact_context": "Requesting compaction",
     "write_file": "Writing",
     "edit_file": "Editing",
     "grep": "Searching",
