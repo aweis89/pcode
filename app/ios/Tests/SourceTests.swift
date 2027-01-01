@@ -223,4 +223,20 @@ import UIKit
         try show(0)
         #expect(view.sideways.contentOffset.x == 0)
     }
+
+    @Test func voiceOverReadsTheLinesThatShow() throws {
+        let text = (1...3000).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        let (view, _, window) = try reader(ParsedSource(text, colors: [], size: 13), at: 1500...1500)
+        defer { window.isHidden = true }
+        let first = try #require(view.accessibilityElements as? [UIAccessibilityElement])
+        #expect((30...80).contains(first.count) && first.contains { $0.accessibilityLabel == "1500, line 1500" })
+        let again = try #require(view.accessibilityElements as? [UIAccessibilityElement])
+        #expect(zip(first, again).allSatisfy { $0 === $1 })
+        #expect(view.accessibilityScroll(.up))
+        #expect(view.shownLines().first.map { $0.line > 1500 } == true)
+        // The line after the last line break.
+        let (end, _, other) = try reader(ParsedSource("a\n", colors: [], size: 13))
+        defer { other.isHidden = true }
+        #expect((end.accessibilityElements as? [UIAccessibilityElement])?.map(\.accessibilityLabel) == ["1, a", "2, blank"])
+    }
 }

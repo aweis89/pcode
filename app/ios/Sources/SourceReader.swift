@@ -117,6 +117,8 @@ final class SourceTextView: UIView, UITextViewDelegate {
     private let model: SourceReaderModel
     private(set) var source: ParsedSource?
     private var wraps = false
+    /// By line, so that one stays itself while it is read.
+    private var spoken: [Int: UIAccessibilityElement] = [:]
     /// Text to show once there is a size to lay it out in.
     private var incoming: NSAttributedString?
     /// Lines to go to once there is a size to center them in.
@@ -132,13 +134,14 @@ final class SourceTextView: UIView, UITextViewDelegate {
         text = UITextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
         backgroundColor = .systemBackground
+        accessibilityIdentifier = "source"
+        accessibilityContainerType = .list
         text.backgroundColor = .clear
         text.isEditable = false
         text.alwaysBounceVertical = true
         text.textContainerInset = Self.inset
         text.textContainer.lineFragmentPadding = 0
         text.contentInsetAdjustmentBehavior = .never
-        text.accessibilityIdentifier = "source"
         text.delegate = self
         text.addInteraction(finding)
         sideways.contentInsetAdjustmentBehavior = .never
@@ -242,6 +245,65 @@ final class SourceTextView: UIView, UITextViewDelegate {
     /// What Find starts with.
     var searchSession: UIFindSession? { searched.findInteraction(finding, sessionFor: text) }
 
+    // MARK: VoiceOver
+
+    /// The lines that show, one by one. Asked of itself, a text view goes through all of a file.
+    override var accessibilityElements: [Any]? {
+        get {
+            let old = spoken
+            spoken = [:]
+            return shownLines().map { line, place in
+                let element = old[line] ?? UIAccessibilityElement(accessibilityContainer: self)
+                let code = text(of: line...line)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                element.accessibilityLabel = "\(line), \(code.isEmpty ? "blank" : code)"
+                element.accessibilityTraits = .staticText
+                element.accessibilityFrameInContainerSpace = convert(place, from: text).intersection(bounds)
+                spoken[line] = element
+                return element
+            }
+        }
+        set {}
+    }
+
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        let inset = text.contentInset, page = text.bounds.height - inset.top - inset.bottom
+        let lowest = max(-inset.top, text.contentSize.height + inset.bottom - text.bounds.height)
+        let y: CGFloat
+        switch direction {
+        case .down, .previous: y = max(-inset.top, text.contentOffset.y - page)
+        case .up, .next: y = min(lowest, text.contentOffset.y + page)
+        default: return false
+        }
+        guard y != text.contentOffset.y else { return false }
+        text.contentOffset.y = y
+        UIAccessibility.post(notification: .pageScrolled, argument: shownLines().first.map { "Line \($0.line)" })
+        return true
+    }
+
+    /// The lines in view, and where each is in the text view.
+    func shownLines() -> [(line: Int, place: CGRect)] {
+        guard let source, text.textStorage.length > 0, text.bounds.height > 0 else { return [] }
+        let layout = text.layoutManager, container = text.textContainer, length = text.textStorage.length
+        let margin = text.textContainerInset
+        let seen = CGRect(
+            x: 0, y: text.contentOffset.y - margin.top, width: text.bounds.width, height: text.bounds.height)
+        let characters = layout.characterRange(
+            forGlyphRange: layout.glyphRange(forBoundingRect: seen, in: container), actualGlyphRange: nil)
+        let first = source.line(at: characters.location)
+        let last = source.line(at: max(characters.location, characters.upperBound - 1))
+        // After a last line break there is a line, but no glyph.
+        let hasEmptyEnd = last == source.lineCount - 1 && source.starts[last] == length
+            && layout.extraLineFragmentRect.minY < seen.maxY
+        return (first...(hasEmptyEnd ? last + 1 : last)).map { line in
+            let start = source.starts[line - 1]
+            guard start < length else { return (line, layout.extraLineFragmentRect.offsetBy(dx: 0, dy: margin.top)) }
+            let end = line < source.lineCount ? source.starts[line] - 1 : length - 1
+            let top = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: nil)
+            let bottom = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: max(start, end)), effectiveRange: nil)
+            return (line, top.union(bottom).offsetBy(dx: 0, dy: margin.top))
+        }
+    }
+
     func find() { finding.presentFindNavigator(showingReplace: false) }
 
     func text(of lines: ClosedRange<Int>) -> String? {
@@ -328,24 +390,14 @@ private final class LineNumbers: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        guard let text = view?.text, let source, text.textStorage.length > 0 else { return }
-        let layout = text.layoutManager, length = text.textStorage.length
-        let top = text.contentOffset.y - text.textContainerInset.top
-        let shown = layout.glyphRange(
-            forBoundingRect: CGRect(x: 0, y: top, width: text.bounds.width, height: bounds.height), in: text.textContainer)
-        let characters = layout.characterRange(forGlyphRange: shown, actualGlyphRange: nil)
+        guard let view, let source else { return }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.secondaryLabel]
         // On one baseline with the code.
         let drop = source.font.ascender - font.ascender
-        for line in source.line(at: characters.location)...source.line(at: max(characters.location, characters.upperBound - 1)) {
-            let start = source.starts[line - 1]
-            // After a last line break there is a line, but no glyph.
-            let place = start < length
-                ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: nil)
-                : layout.extraLineFragmentRect
+        for (line, place) in view.shownLines() {
             let number = String(line) as NSString
             let x = bounds.width - 6 - number.size(withAttributes: attributes).width
-            number.draw(at: CGPoint(x: x, y: place.minY - top + drop), withAttributes: attributes)
+            number.draw(at: CGPoint(x: x, y: place.minY - view.text.contentOffset.y + drop), withAttributes: attributes)
         }
     }
 }
