@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 from test_mobile import now, saved_session
@@ -97,3 +98,17 @@ def test_the_list_says_which_spaces_a_session_is_in(tmp_path, monkeypatch):
     save(space("Work", paths=["/code/site"]), space("Home", includes_all=True))
     found = {row["title"]: row["spaces"] for row in listed.listing()[0]}
     assert found == {"app": ["Home"], "site": ["Work", "Home"]}
+
+
+def test_a_project_says_which_spaces_it_is_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(mobile.tempfile, "gettempdir", lambda: "/nowhere")
+    monkeypatch.setattr(mobile, "SCRATCH", Path("/nowhere"))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
+    for name in ("app", "site"):
+        (tmp_path / name).mkdir()
+        saved_session(
+            tmp_path, turns=1, status="complete", updated=now(), project=str(tmp_path / name)
+        )
+    save(space("Work", paths=[str(tmp_path / "app")]))
+    found = {project["name"]: project["spaces"] for project in mobile.list_projects()}
+    assert found == {"app": ["Work"], "site": []}

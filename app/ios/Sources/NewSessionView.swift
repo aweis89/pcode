@@ -138,12 +138,18 @@ struct NewSessionView: View {
         }
         // A Home Screen shortcut can open this before the Mac has sent the projects.
         .onChange(of: gateway.projects, initial: true) { _, projects in
-            if project.isEmpty {
-                project = gateway.projectsBySpace.first?.path ?? ""
-            } else if !projects.contains(where: { $0.path == project }) {
+            if !project.isEmpty, !projects.contains(where: { $0.path == project }) {
                 project = ""
             }
+            suggestProject()
         }
+        .onChange(of: gateway.isListCurrent) { suggestProject() }
+    }
+
+    /// Only once the sessions are here, as the Spaces come with them.
+    private func suggestProject() {
+        guard project.isEmpty, gateway.isListCurrent else { return }
+        project = gateway.projectsBySpace.first?.path ?? ""
     }
 
     private func start() {

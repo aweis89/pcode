@@ -36,7 +36,8 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # others, for an app that "appends"
     {"type": "status", "session": id, "working": bool, "queued": [str]}
     {"type": "ended", "session": id, "message": str}
-    {"type": "projects", "projects": [{"path", "name"}]}  # where a session can start
+    {"type": "projects", "projects": [{"path", "name", "spaces": [id]}]}
+                                                        # where a session can start
     {"type": "models", "models": [{"id", "detail", "effort": bool}],
      "efforts": [str], "frequent": [str]}
     {"type": "model", "session": id, "model": str, "choice": str, "effort": str}
@@ -164,6 +165,7 @@ from pcode.mobile_options import (
 )
 from pcode.mobile_phones import Phones
 from pcode.mobile_sessions import Found, SessionIndex, follow_question
+from pcode.mobile_spaces import SpaceIndex
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
 from pcode.mobile_usage import UsageReader
@@ -202,20 +204,22 @@ PROJECT_SECONDS = 30.0
 
 
 def list_projects() -> list[dict]:
-    """The projects with a saved session, the last used first."""
+    """The projects with a saved session, the last used first, and the Spaces each is in."""
     from pcode.sessions import list_sessions
 
     # Scratch folders, and pcode's own (the Conductor's), are not projects.
     folders = SCRATCH, Path(tempfile.gettempdir()), mobile_access.state_dir()
     skipped = [folder.resolve() for folder in folders]
     found: dict[str, dict] = {}
+    spaces = SpaceIndex()
+    spaces.refresh()
     for info in list_sessions():
         path = info.project or info.workspace
         if path in found or not Path(path).is_dir():
             continue
         if any(Path(path).resolve().is_relative_to(folder) for folder in skipped):
             continue
-        found[path] = {"path": path, "name": Path(path).name}
+        found[path] = {"path": path, "name": Path(path).name, "spaces": spaces.of(path)}
         if len(found) == PROJECT_LIMIT:
             break
     return list(found.values())

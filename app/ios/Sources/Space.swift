@@ -24,9 +24,25 @@ struct Space: Decodable, Identifiable, Hashable {
     /// Its symbol, or a dot for one without. Nil when the title has an emoji.
     var symbolName: String? { isEmoji ? nil : UIImage(systemName: icon) == nil ? Self.dot : icon }
 
-    /// The symbol in its color, as a menu only keeps the color of a picture.
-    var symbol: UIImage? {
-        symbolName.flatMap { UIImage(systemName: $0)?.withTintColor(tint, renderingMode: .alwaysOriginal) }
+    /// The symbol in its color, as a menu only keeps the color of a picture, with the title's
+    /// orange dot on it when something here `needsUser`.
+    func symbol(needsUser: Bool = false) -> UIImage? {
+        guard let name = symbolName,
+              let symbol = UIImage(systemName: name)?.withTintColor(tint, renderingMode: .alwaysOriginal)
+        else { return nil }
+        guard needsUser else { return symbol }
+        let size = symbol.size, dot = size.height * 0.45
+        let corner = CGRect(x: size.width - dot * 0.8, y: -dot * 0.2, width: dot, height: dot)
+        let bounds = CGRect(origin: .zero, size: size).union(corner)
+        return UIGraphicsImageRenderer(bounds: bounds).image { context in
+            symbol.draw(at: .zero)
+            // A gap around the dot keeps it apart from a symbol of the same color.
+            context.cgContext.setBlendMode(.clear)
+            context.cgContext.fillEllipse(in: corner.insetBy(dx: -1.5, dy: -1.5))
+            context.cgContext.setBlendMode(.normal)
+            UIColor.systemOrange.setFill()
+            context.cgContext.fillEllipse(in: corner)
+        }.withRenderingMode(.alwaysOriginal)
     }
 
     var tint: UIColor {
@@ -49,8 +65,8 @@ extension Gateway {
     /// The projects a session can start in, those of the chosen Space first.
     var projectsBySpace: [Project] {
         guard let space else { return projects }
-        let paths = Set(sessions.filter(space.includes).compactMap(\.projectPath))
-        return projects.filter { paths.contains($0.path) } + projects.filter { !paths.contains($0.path) }
+        let isHere = { (project: Project) in project.spaces?.contains(space.id) == true }
+        return projects.filter(isHere) + projects.filter { !isHere($0) }
     }
 }
 
@@ -69,7 +85,9 @@ struct SpacePicker: View {
                 Toggle(isOn: isChosen(space)) {
                     Text(space.title)
                     if let news = news(in: space) { Text(news) }
-                    if let symbol = space.symbol { Image(uiImage: symbol) }
+                    if let symbol = space.symbol(needsUser: count(.needs, where: space.includes) > 0) {
+                        Image(uiImage: symbol)
+                    }
                 }
             }
         } label: {

@@ -123,6 +123,8 @@ struct SessionSection: Identifiable, Equatable {
 struct Project: Decodable, Identifiable, Hashable {
     let path: String
     let name: String
+    /// The IDs of the Mac's Spaces it is in. Nil from an older pcode.
+    var spaces: [String]? = nil
 
     var id: String { path }
 }

@@ -235,6 +235,10 @@ struct SessionListView: View {
             gateway.show(selection)
             opened()
         }
+        // Also when another window chose the Space, or the Mac changed what is in it.
+        .onChange(of: SidebarProject.all(in: inSpace)) { _, projects in
+            if let project, gateway.isListCurrent, !projects.contains(project) { self.project = nil }
+        }
         .onChange(of: openInProject) { _, id in if id != nil { revealOpenSpace() } }
         .onChange(of: openReadSession, initial: true) { _, id in
             guard let id else { return }
@@ -496,7 +500,6 @@ struct SessionListView: View {
         withAnimation(reduceMotion ? nil : .default) { gateway.space = space }
         kept = nil
         highlighted = nil
-        if let project, !inSpace.contains(where: { SidebarProject($0) == project }) { self.project = nil }
     }
 
     /// The open session once its project is known. A new one goes by its host's folder until then.

@@ -364,49 +364,51 @@ class SessionIndex:
 
     def listing(self) -> tuple[list[dict], list[dict]]:
         """The sessions to list, and the Spaces of Pcode.app that they can be narrowed to."""
-        rows = self.rows()
-        with self._lock:
-            return rows, self._spaces.rows()
+        with self._lock:  # Once for both, as another phone's poll can read newer Spaces.
+            return self._rows(), self._spaces.rows()
 
     def rows(self) -> list[dict]:
         """The sessions to list, in the order of Pcode.app within each group (`_place`)."""
         with self._lock:
-            self._spaces.refresh()
-            infos, hosts = self._infos(), self._hosts()
-            unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
-            idled = {entry.session_id: entry for entry in list_stopped()}
-            running = {host.session_id for host in hosts}
-            rows = [
-                self._row(
-                    host,
-                    info := infos.get(host.session_id),
-                    unread.has(host, host.session_id, info.turns if info is not None else None),
-                    pinned.has(host.session_id),
-                    done,
-                    unread.read_at(host.session_id),
-                )
-                for host in hosts
-            ]
-            conductor = session_root().parent / "conductor"
-            stopped = [
-                info
-                for info in infos.values()
-                if info.id not in running
-                and not info.archived_at
-                and info.has_activity
-                and not Path(info.workspace).is_relative_to(conductor)
-            ]
-            stopped.sort(key=lambda info: info.updated, reverse=True)
-            for number, info in enumerate(stopped):
-                unseen = unread.has(idled.get(info.id), info.id, info.turns)
-                is_pinned = pinned.has(info.id)
-                done_at = done.since(info.id, info.turns, used=0.0)
-                just_done = time.time() - done_at < JUST_DONE_SECONDS
-                listed = number < SESSION_LIMIT or unseen or is_pinned or just_done
-                if listed or number < SESSION_LIMIT + TODO_LIMIT:
-                    row = self._row(None, info, unseen, is_pinned, done, unread.read_at(info.id))
-                    if listed or row.get("done") is False:
-                        rows.append(row)
+            return self._rows()
+
+    def _rows(self) -> list[dict]:
+        self._spaces.refresh()
+        infos, hosts = self._infos(), self._hosts()
+        unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
+        idled = {entry.session_id: entry for entry in list_stopped()}
+        running = {host.session_id for host in hosts}
+        rows = [
+            self._row(
+                host,
+                info := infos.get(host.session_id),
+                unread.has(host, host.session_id, info.turns if info is not None else None),
+                pinned.has(host.session_id),
+                done,
+                unread.read_at(host.session_id),
+            )
+            for host in hosts
+        ]
+        conductor = session_root().parent / "conductor"
+        stopped = [
+            info
+            for info in infos.values()
+            if info.id not in running
+            and not info.archived_at
+            and info.has_activity
+            and not Path(info.workspace).is_relative_to(conductor)
+        ]
+        stopped.sort(key=lambda info: info.updated, reverse=True)
+        for number, info in enumerate(stopped):
+            unseen = unread.has(idled.get(info.id), info.id, info.turns)
+            is_pinned = pinned.has(info.id)
+            done_at = done.since(info.id, info.turns, used=0.0)
+            just_done = time.time() - done_at < JUST_DONE_SECONDS
+            listed = number < SESSION_LIMIT or unseen or is_pinned or just_done
+            if listed or number < SESSION_LIMIT + TODO_LIMIT:
+                row = self._row(None, info, unseen, is_pinned, done, unread.read_at(info.id))
+                if listed or row.get("done") is False:
+                    rows.append(row)
         return sorted(rows, key=_place)
 
     def set_unread(self, identity: str, unread: bool, mark: str | None = None) -> bool:

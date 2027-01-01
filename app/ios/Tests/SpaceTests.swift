@@ -81,20 +81,22 @@ struct SpaceTests {
         let gateway = gateway(try defaults())
         defer { gateway.disconnect() }
         gateway.connect(to: try server("Mac", "ws://127.0.0.1:9"))
-        gateway.receive(.projects([Project(path: "/a", name: "a"), Project(path: "/b", name: "b")]))
-        gateway.receive(.sessions(
-            [session("1", in: ["H"], path: "/a"), session("2", in: ["W"], path: "/b")], spaces: [work, home]))
+        gateway.receive(.projects([
+            Project(path: "/a", name: "a", spaces: ["H"]), Project(path: "/b", name: "b", spaces: ["W"]),
+        ]))
+        // Not saved yet, so it is listed in every Space. That says nothing of where its project belongs.
+        gateway.receive(.sessions([session("1", in: nil, path: "/a")], spaces: [work, home]))
         #expect(gateway.projectsBySpace.map(\.path) == ["/a", "/b"])
         gateway.space = work
         #expect(gateway.projectsBySpace.map(\.path) == ["/b", "/a"])
     }
 
     @Test func aSpaceAlwaysHasAMark() {
-        #expect(home.symbol != nil && home.title == "Home")
-        #expect(work.symbol != nil)
-        #expect(Space(id: "x", name: "X", icon: "no.such.symbol").symbol != nil)
+        #expect(home.symbol() != nil && home.title == "Home")
+        #expect(work.symbol(needsUser: true) != nil)
+        #expect(Space(id: "x", name: "X", icon: "no.such.symbol").symbol() != nil)
         let emoji = Space(id: "e", name: "Garden", icon: "🌱")
-        #expect(emoji.symbol == nil && emoji.title == "🌱 Garden")
+        #expect(emoji.symbol(needsUser: true) == nil && emoji.title == "🌱 Garden")
     }
 
     @Test func aPinThatFailsSaysWhy() async throws {
