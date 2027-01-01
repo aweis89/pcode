@@ -133,7 +133,7 @@ struct SessionSeed: Equatable {
             configDir: cfgDir,
             environment: environment
         )
-        // `merged` already includes user preferences; Python's unset default ("activity-panel") shows thinking.
+        // `merged` already includes user preferences; Python's unset default hides thinking.
         let showThinking = ThinkingVisibility.isShown(optionalMode: merged["show_thinking"] as? String) ?? false
 
         return SessionSeed(

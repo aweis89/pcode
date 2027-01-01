@@ -64,6 +64,7 @@ def setup() -> None:
     media = root / script.SANDBOX_MEDIA.removeprefix("~/")
     shutil.copytree(CHECKOUT / "media", media)
     shots.pcode("config", "set", "model", shots.MODEL, cwd=root / "acme-shop")
+    shots.pcode("config", "set", "show_thinking", "scrollback", cwd=root / "acme-shop")
     shots.defaults("delete", shots.BUNDLE_ID)
     shots.defaults("write", shots.BUNDLE_ID, "NSWindow Frame PCodeWorkspace", shots.FRAME)
     shots.defaults("write", shots.BUNDLE_ID, "SUEnableAutomaticChecks", "-bool", "false")

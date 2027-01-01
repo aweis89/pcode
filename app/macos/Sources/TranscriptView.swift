@@ -285,6 +285,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     var foldsThoughts: Bool = TranscriptPreferences.shared.foldThoughts {
         didSet {
             guard foldsThoughts != oldValue else { return }
+            noteThinkingChange(from: ThinkingDisplay(shown: showThinking, folds: oldValue))
             relayThoughts()
             syncProjectedItems(
                 revealNewIDs: [], foldSnapshot: nil, settlePresentationToggle: true,
@@ -297,10 +298,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
 
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
-    private var animateShowThinkingChanges = true
+    var animateShowThinkingChanges = true
     var showThinking: Bool = ThinkingVisibility.loadDefaultFromPreferences() {
         didSet {
             guard showThinking != oldValue else { return }
+            noteThinkingChange(from: ThinkingDisplay(shown: oldValue, folds: foldsThoughts))
             syncProjectedItems(
                 revealNewIDs: [], foldSnapshot: nil,
                 animateShift: animateShowThinkingChanges,
@@ -311,19 +313,11 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             onShowThinkingChange?(showThinking)
         }
     }
+    /// The last display here that wasn't every thought, which the thinking toggle goes back to.
+    var thinkingBeforeShown: ThinkingDisplay?
     /// Told when `showThinking` changes, from any source (host, `/show-thinking`, the toggle).
     var onShowThinkingChange: ((Bool) -> Void)?
 
-    /// Update `showThinking`, optionally without row-shift animation (used when
-    /// syncing a newly attached transcript to its host's mode).
-    func setShowThinking(_ shown: Bool, animate: Bool) {
-        flushPendingProjection()
-        guard shown != showThinking else { return }
-        let previous = animateShowThinkingChanges
-        animateShowThinkingChanges = animate
-        defer { animateShowThinkingChanges = previous }
-        showThinking = shown
-    }
     /// Framing for prompt rows; changing it re-measures, since padding and the `.bar`/`.band` weight differ per style.
     var promptStyle: PromptStyle = TranscriptPreferences.shared.promptStyle {
         didSet {

@@ -245,6 +245,7 @@ def setup(args: argparse.Namespace) -> None:
     shutil.rmtree(ROOT, ignore_errors=True)
     world.build()
     pcode("config", "set", "model", MODEL, cwd=ROOT)
+    pcode("config", "set", "show_thinking", "scrollback", cwd=ROOT)
     flagged = seed_sessions()
     seed_tasks(flagged["keep_edits"][0] if flagged["keep_edits"] else "")
     # What the app remembers: its bundle ID's defaults, not a file under ROOT.

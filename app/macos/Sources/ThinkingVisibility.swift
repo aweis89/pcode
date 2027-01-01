@@ -19,6 +19,9 @@ enum ThinkingDisplay: String, CaseIterable {
         }
     }
 
+    /// Where the thinking toggle goes from here, `before` being what it goes back to.
+    func toggled(before: ThinkingDisplay) -> ThinkingDisplay { self == .shown ? before : .shown }
+
     /// What the thinking toggle does from here, `before` being what it goes back to.
     func toggleLabel(before: ThinkingDisplay) -> String {
         guard self == .shown else { return "Show thinking" }

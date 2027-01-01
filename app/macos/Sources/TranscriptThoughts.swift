@@ -2,6 +2,32 @@ import AppKit
 
 /// Which thoughts are folded, and when one folds on its own (`ThinkingCardView.Look`).
 extension TranscriptDocumentView {
+    /// Update `showThinking`, optionally without row-shift animation (used when
+    /// syncing a newly attached transcript to its host's mode).
+    func setShowThinking(_ shown: Bool, animate: Bool) {
+        flushPendingProjection()
+        guard shown != showThinking else { return }
+        let previous = animateShowThinkingChanges
+        animateShowThinkingChanges = animate
+        defer { animateShowThinkingChanges = previous }
+        showThinking = shown
+    }
+
+    /// Show thinking as `display`. Folding goes first, so that moving between hidden and every
+    /// thought doesn't pass through auto-collapse. Hidden thoughts keep the setting's folding.
+    func setThinking(_ display: ThinkingDisplay) {
+        switch display {
+        case .shown: foldsThoughts = false
+        case .autoCollapsed: foldsThoughts = true
+        case .hidden: break
+        }
+        showThinking = display != .hidden
+    }
+
+    func noteThinkingChange(from old: ThinkingDisplay) {
+        if old != .shown { thinkingBeforeShown = old }
+    }
+
     /// Finished work holds the turn's thoughts, so it stays open while every thought shows.
     var foldsFinishedWorkNow: Bool {
         let showsEveryThought = showThinking && !foldsThoughts

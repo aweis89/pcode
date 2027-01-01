@@ -22,7 +22,8 @@ struct ClosedSessionComposerTray: View {
     var sessionID: String? = nil
     /// The session's name, shown on the strip's left as the open editor does when idle.
     let plan: [PlanItem]
-    let showsThinking: Bool
+    let thinking: ThinkingDisplay
+    let thinkingBeforeShown: ThinkingDisplay
     let onToggleThinking: () -> Void
     let onWake: (PeekWakeAction) -> Void
     @ObservedObject private var typography = Typography.shared
@@ -158,7 +159,7 @@ struct ClosedSessionComposerTray: View {
                     popoverShown: Binding(get: { false }, set: { _ in onWake(.openMCPPopover) }),
                     session: nil, colorScheme: colorScheme)
             }
-            ThinkingToggle(shown: showsThinking, action: onToggleThinking)
+            ThinkingToggle(display: thinking, before: thinkingBeforeShown, action: onToggleThinking)
         }
         .fixedSize()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statusWidth = $0 }

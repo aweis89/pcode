@@ -52,6 +52,11 @@ final class SessionPane: ObservableObject, Identifiable {
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = ThinkingVisibility.loadDefaultFromPreferences()
+    /// What the thinking toggle goes back to from showing every thought.
+    @MainActor var thinkingBeforeShown: ThinkingDisplay {
+        transcriptScrollView?.transcriptDocumentView.thinkingBeforeShown
+            ?? TranscriptPreferences.shared.thinkingBeforeShown
+    }
     /// All readable media assets and attachments in this session's transcript.
     @Published private(set) var sessionAssets: [SessionAsset] = []
 

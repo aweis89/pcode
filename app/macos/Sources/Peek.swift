@@ -2403,7 +2403,10 @@ private struct ClosedSessionPeekCard<Header: View>: View {
     let onWake: (PeekWakeAction) -> Void
     var workspace: Workspace? = nil
 
-    @State private var showsThinking: Bool? = nil
+    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
+    /// How thinking shows in this card, once its toggle is used. Sessions keep their own.
+    @State private var chosenThinking: ThinkingDisplay?
+    @State private var thinkingBeforeShown: ThinkingDisplay?
     /// The reader left the result to read the transcript.
     @State private var readsTranscript = false
 
@@ -2441,8 +2444,8 @@ private struct ClosedSessionPeekCard<Header: View>: View {
         }
     }
 
-    private var effectiveShowThinking: Bool {
-        showsThinking ?? currentSeed.showThinking
+    private var thinking: ThinkingDisplay {
+        chosenThinking ?? ThinkingDisplay(shown: currentSeed.showThinking, folds: transcriptPrefs.foldThoughts)
     }
 
     var body: some View {
@@ -2469,11 +2472,12 @@ private struct ClosedSessionPeekCard<Header: View>: View {
                 seed: currentSeed,
                 sessionID: target.sessionID,
                 plan: currentPlan,
-                showsThinking: effectiveShowThinking,
+                thinking: thinking,
+                thinkingBeforeShown: thinkingBeforeShown ?? transcriptPrefs.thinkingBeforeShown,
                 onToggleThinking: {
-                    let preferences = TranscriptPreferences.shared
-                    let current = ThinkingDisplay(shown: effectiveShowThinking, folds: preferences.foldThoughts)
-                    showsThinking = preferences.changeThinking(from: current) != .hidden
+                    let current = thinking
+                    chosenThinking = current.toggled(before: thinkingBeforeShown ?? transcriptPrefs.thinkingBeforeShown)
+                    if current != .shown { thinkingBeforeShown = current }
                 },
                 onWake: onWake
             )
@@ -2543,7 +2547,7 @@ private struct ClosedSessionPeekCard<Header: View>: View {
             searchMatch: target.searchMatch,
             theme: theme,
             typography: typography,
-            showThinking: effectiveShowThinking,
+            thinking: thinking,
             onForkSessionFromTurn: onForkFromTurn
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2558,12 +2562,14 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
     let searchMatch: SearchMatch?
     let theme: TranscriptTheme
     let typography: Typography
-    let showThinking: Bool
+    let thinking: ThinkingDisplay
     let onForkSessionFromTurn: ((String, Int?, String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func applyJournal(to doc: TranscriptDocumentView) {
+        doc.setThinking(thinking)
+        let showThinking = thinking != .hidden
         doc.pathLinkBaseDirectoriesProvider = { [directory] in [directory] }
         if let prepared = journal.prepared {
             doc.setPreparedHistory(prepared, showThinking: showThinking, pinToBottom: true)
@@ -2592,7 +2598,7 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
         context.coordinator.lastSearchMatch = searchMatch
         context.coordinator.lastTheme = theme
         context.coordinator.lastTypographySnapshot = typography.snapshot
-        context.coordinator.lastShowThinking = showThinking
+        context.coordinator.lastThinking = thinking
         return scrollView
     }
 
@@ -2611,13 +2617,13 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
             coord.lastSessionID = sessionID
             coord.lastJournalID = journal.id
             coord.lastSearchMatch = searchMatch
-            coord.lastShowThinking = showThinking
+            coord.lastThinking = thinking
             applyJournal(to: doc)
             return
         }
-        if coord.lastShowThinking != showThinking {
-            coord.lastShowThinking = showThinking
-            doc.setShowThinking(showThinking, animate: false)
+        if coord.lastThinking != thinking {
+            coord.lastThinking = thinking
+            doc.setThinking(thinking)
         }
         if coord.lastSearchMatch != searchMatch {
             coord.lastSearchMatch = searchMatch
@@ -2631,7 +2637,7 @@ private struct PeekSettledTranscriptView: FillingRepresentable {
         var lastSearchMatch: SearchMatch?
         var lastTheme: TranscriptTheme?
         var lastTypographySnapshot: TypographySnapshot?
-        var lastShowThinking: Bool = false
+        var lastThinking = ThinkingDisplay.hidden
     }
 }
 

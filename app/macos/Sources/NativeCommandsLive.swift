@@ -81,6 +81,11 @@ extension NativeCommands.Context {
                 MainActor.assumeIsolated {
                     pane?.transcriptScrollView?.transcriptDocumentView.showThinking
                 }
+            },
+            thinkingBeforeShown: { [weak pane] in
+                MainActor.assumeIsolated {
+                    pane?.transcriptScrollView?.transcriptDocumentView.thinkingBeforeShown
+                }
             })
     }
 }
@@ -230,12 +235,12 @@ extension NativeCommands {
             MainActor.assumeIsolated {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
-        case .setThinking(let shown):
+        case .setThinking(let display):
             if let hostID = session.hostID, !hostID.isEmpty {
-                ThinkingVisibility.remember(shown, forHostID: hostID)
+                ThinkingVisibility.remember(display != .hidden, forHostID: hostID)
             }
             MainActor.assumeIsolated {
-                pane?.transcriptScrollView?.transcriptDocumentView.showThinking = shown
+                pane?.transcriptScrollView?.transcriptDocumentView.setThinking(display)
             }
         case .todo(let text):
             guard let workspace else { return }

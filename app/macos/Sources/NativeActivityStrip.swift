@@ -23,6 +23,8 @@ struct NativeActivityStrip: View {
     var agentsStore: InspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
+    /// What that toggle goes back to from showing every thought.
+    var thinkingBeforeShown = ThinkingDisplay.hidden
     /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden
     /// over Peek's result, which shows no thinking, and in Conductor's panel, which keeps
     /// to the main composer's controls.
@@ -80,6 +82,9 @@ struct NativeActivityStrip: View {
         showsBtwPill && density.showsSide(active: status.btwRunning > 0 || status.btwReady > 0 || btwDrawer.isOpen)
     }
 
+    private var thinkingDisplay: ThinkingDisplay {
+        ThinkingDisplay(shown: showsThinking, folds: transcriptPrefs.foldThoughts)
+    }
     private var offersThinking: Bool { showsThinkingToggle ?? interactive }
 
     private var hasJobs: Bool {
@@ -148,8 +153,7 @@ struct NativeActivityStrip: View {
                 }
                 if sideHidden { Button("Open Side Thread") { session.toggleBtw() } }
                 if offersThinking {
-                    let display = ThinkingDisplay(shown: showsThinking, folds: transcriptPrefs.foldThoughts)
-                    Button(display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)) {
+                    Button(thinkingDisplay.toggleLabel(before: thinkingBeforeShown)) {
                         session.toggleThinking()
                     }
                 }
@@ -273,7 +277,7 @@ struct NativeActivityStrip: View {
             }
 
             if offersThinking, density.showsThinking {
-                ThinkingToggle(shown: showsThinking) { session.toggleThinking() }
+                ThinkingToggle(display: thinkingDisplay, before: thinkingBeforeShown) { session.toggleThinking() }
                     .layoutPriority(0.9)
             }
 
@@ -402,20 +406,19 @@ struct JobsStripPill: View {
 /// Pill that shows every thought, or goes back to what was there before, on the trailing edge of
 /// the status strip above the composer.
 struct ThinkingToggle: View {
-    /// Whether thinking shows at all, in full or folded.
-    let shown: Bool
+    let display: ThinkingDisplay
+    /// What it goes back to from showing every thought.
+    let before: ThinkingDisplay
     let action: () -> Void
 
-    @ObservedObject private var transcriptPrefs: TranscriptPreferences = .shared
     @State private var hovered = false
     @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
-        let display = ThinkingDisplay(shown: shown, folds: transcriptPrefs.foldThoughts)
-        let label = display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)
+        let label = display.toggleLabel(before: before)
         Button(action: action) {
             HStack(spacing: 3.5) {
-                Image(systemName: shown ? "eye" : "eye.slash")
+                Image(systemName: display != .hidden ? "eye" : "eye.slash")
                     .font(.system(size: 9.5, weight: .semibold))
                 if density.showsLabels {
                     Text("Thinking")

@@ -70,6 +70,7 @@ final class TranscriptPreferences: ObservableObject {
         static let foldFinishedWork = "PCodeTranscriptFoldFinishedWork"
         static let foldSections = "PCodeTranscriptFoldSections"
         static let foldThoughts = "PCodeTranscriptFoldThoughts"
+        static let foldThoughtsBeforeShown = "PCodeTranscriptFoldThoughtsBeforeShown"
         static let thinkingBeforeShown = "PCodeTranscriptThinkingBeforeShown"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
@@ -140,7 +141,8 @@ final class TranscriptPreferences: ObservableObject {
         }
     }
 
-    /// What the thinking toggle goes back to from showing every thought.
+    /// What the thinking toggle goes back to from showing every thought, in a transcript that
+    /// hasn't shown anything else (`TranscriptDocumentView.thinkingBeforeShown`).
     @Published private(set) var thinkingBeforeShown: ThinkingDisplay {
         didSet {
             guard thinkingBeforeShown != oldValue else { return }
@@ -148,19 +150,24 @@ final class TranscriptPreferences: ObservableObject {
         }
     }
 
-    /// Move from `current` to `wanted`, or without one, toggle between showing every thought
-    /// and what was there before. Returns the new display; whether thinking shows at all is
-    /// the session's to apply.
+    /// Move a session from `current` to `wanted`, or without one, toggle between showing every
+    /// thought and what it had `before`. Returns the new display; whether thinking shows at all
+    /// is the session's to apply.
     @discardableResult
-    func changeThinking(from current: ThinkingDisplay, to wanted: ThinkingDisplay? = nil) -> ThinkingDisplay {
-        let next = wanted ?? (current == .shown ? thinkingBeforeShown : .shown)
+    func changeThinking(
+        from current: ThinkingDisplay, before: ThinkingDisplay? = nil, to wanted: ThinkingDisplay? = nil
+    ) -> ThinkingDisplay {
+        let next = wanted ?? current.toggled(before: before ?? thinkingBeforeShown)
         switch next {
-        case .shown: foldThoughts = false
+        case .shown:
+            if current != .shown { defaults.set(foldThoughts, forKey: Keys.foldThoughtsBeforeShown) }
+            foldThoughts = false
+            if current != .shown { thinkingBeforeShown = current }
         case .autoCollapsed: foldThoughts = true
-        // Folding is for every session, so undo what showing this one did to the others.
-        case .hidden: if wanted == nil { foldThoughts = true }
+        case .hidden:
+            // Folding is for every session, so undo what showing this one did to the others.
+            if wanted == nil { foldThoughts = defaults.object(forKey: Keys.foldThoughtsBeforeShown) as? Bool ?? true }
         }
-        if next == .shown, current != .shown { thinkingBeforeShown = current }
         return next
     }
 

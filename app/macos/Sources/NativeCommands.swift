@@ -46,7 +46,7 @@ enum NativeCommands {
         /// A text file in the Session Inspector's built-in editor (`/links`).
         case inspectFile(path: String, startLine: Int?, endLine: Int?)
         /// Update the active transcript's thinking visibility immediately (`/show-thinking`).
-        case setThinking(Bool)
+        case setThinking(ThinkingDisplay)
         /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
         case todo(String?)
         /// Bare `/browser`: show or hide the browser shared with this session's agent.
@@ -123,6 +123,8 @@ enum NativeCommands {
         var perform: (Action) -> Void
         /// Current transcript thinking visibility, when a native transcript is mounted.
         var showThinking: () -> Bool? = { nil }
+        /// What that transcript's thinking toggle goes back to, if it has shown anything else.
+        var thinkingBeforeShown: () -> ThinkingDisplay? = { nil }
         var openLink: (URL) -> Bool = { url in
             guard SystemURLHandler.isSessionLink(url) else { return NSWorkspace.shared.open(url) }
             MainActor.assumeIsolated { SystemURLHandler.shared.open(url) }
@@ -312,14 +314,15 @@ enum NativeCommands {
             let preferences = TranscriptPreferences.shared
             let isShown = context.showThinking() ?? ThinkingVisibility.isShown(mode: context.state().thinkingMode)
             let display = preferences.changeThinking(
-                from: ThinkingDisplay(shown: isShown, folds: preferences.foldThoughts), to: wanted)
+                from: ThinkingDisplay(shown: isShown, folds: preferences.foldThoughts),
+                before: context.thinkingBeforeShown(), to: wanted)
             let mode = display == .hidden ? "off" : "scrollback"
             // Tell the host so it asks the provider for what the mode needs and syncs any
             // attached terminals, and update this pane's transcript directly so detached/stopped
             // sessions and live panes re-render without waiting on a round-trip.
             context.notify("set_thinking", [mode])
             context.savePreference("show_thinking", mode)
-            context.perform(.setThinking(display != .hidden))
+            context.perform(.setThinking(display))
             context.toast("Thinking: \(display.rawValue).")
         case .groupTools(let wanted):
             let preferences = TranscriptPreferences.shared

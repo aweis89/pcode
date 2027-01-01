@@ -157,6 +157,15 @@ struct NativeCommandsTests {
         // Turned off in Settings, it goes back to collapsing.
         preferences.foldThoughts = false
         #expect(preferences.changeThinking(from: .shown) == .autoCollapsed)
+
+        // A transcript goes back to its own, whatever another did since.
+        #expect(preferences.changeThinking(from: .shown, before: .hidden) == .hidden)
+
+        // With collapsing off, showing and hiding again leaves it off for the other sessions.
+        preferences.foldThoughts = false
+        preferences.changeThinking(from: .hidden)
+        #expect(preferences.changeThinking(from: .shown, before: .hidden) == .hidden)
+        #expect(!preferences.foldThoughts)
     }
 
     @Test func shellWords() {
@@ -229,7 +238,7 @@ struct NativeCommandsTests {
         let context = Self.context(recorder, showThinking: { currentShown })
 
         #expect(NativeCommands.run("/show-thinking off", context: context))
-        #expect(recorder.actions == [.setThinking(false)])
+        #expect(recorder.actions == [.setThinking(.hidden)])
         #expect(recorder.notified.last?.0 == "set_thinking")
         #expect((recorder.notified.last?.1.first as? String) == "off")
         #expect(recorder.savedPreferences.last?.0 == "show_thinking")
@@ -239,7 +248,7 @@ struct NativeCommandsTests {
         // Bare `/show-thinking` reads current transcript visibility even when state.thinkingMode is empty.
         currentShown = false
         #expect(NativeCommands.run("/show-thinking", context: context))
-        #expect(recorder.actions.last == .setThinking(true))
+        #expect(recorder.actions.last == .setThinking(.shown))
         #expect((recorder.notified.last?.1.first as? String) == "scrollback")
         #expect(!TranscriptPreferences.shared.foldThoughts)
         #expect(recorder.toasts.last == "Thinking: on.")

@@ -1027,7 +1027,7 @@ struct NativeSessionPaneContent: View {
                             mcpPopoverShown: $mcpPopoverShown, planShown: showsPlanDrawer || inlinePlan != nil,
                             interactive: interactive, session: session, btwDrawer: session.btwDrawer,
                             commandsStore: pane.commandsStore, agentsStore: pane.agentsStore,
-                            showsThinking: pane.showsThinking,
+                            showsThinking: pane.showsThinking, thinkingBeforeShown: pane.thinkingBeforeShown,
                             showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
                             viewingWorker: workerID != nil, hidesEditor: hideComposer,
                             colorScheme: colorScheme, showsCompactStop: session.isTurnRunning && interactive,

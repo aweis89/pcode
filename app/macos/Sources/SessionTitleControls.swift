@@ -161,7 +161,7 @@ struct SessionTitleControls: View {
 
     private var thinkingButton: some View {
         let display = ThinkingDisplay(shown: pane.showsThinking, folds: transcriptPrefs.foldThoughts)
-        let label = display.toggleLabel(before: transcriptPrefs.thinkingBeforeShown)
+        let label = display.toggleLabel(before: pane.thinkingBeforeShown)
         return Button { session.toggleThinking() } label: {
             TitleBarGlyph(symbol: pane.showsThinking ? "eye" : "eye.slash")
         }

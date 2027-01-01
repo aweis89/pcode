@@ -129,9 +129,8 @@ def launch(turns: dict[str, list[list]], *, model: str, preferences: dict | None
 
     # run.py's own overrides (`--iterm` picks the palette) win over the scene's.
     overrides = json.loads(os.environ.get("SCREENSHOT_PREFERENCES", "{}"))
-    preferences = {**(preferences or {}), **overrides}
-    if preferences:
-        save_preferences(**preferences)
+    # Thinking is hidden by default; the scenes that have some show it.
+    save_preferences(**{"show_thinking": "scrollback", **(preferences or {}), **overrides})
     # The status line reads effort support from the model's profile and the
     # context window from a catalog keyed by the real model name.
     from pydantic_ai.profiles.anthropic import anthropic_model_profile

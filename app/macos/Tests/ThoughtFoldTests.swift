@@ -63,15 +63,17 @@ import Testing
             note("Done.")
             reducer.apply(.turnEnded(status: .complete), reveal: false)
         }
+        doc.setThinking(.shown)
         finishTurn()
         for hides in [false, true] {
-            doc.foldsThoughts = true
-            doc.showThinking = !hides
+            let folded: ThinkingDisplay = hides ? .hidden : .autoCollapsed
+            doc.setThinking(.autoCollapsed)
+            doc.setThinking(folded)
             #expect(thoughts.isEmpty)
             #expect(doc.items.contains { $0.id.hasPrefix("turn-work-") })
 
-            doc.foldsThoughts = false
-            doc.showThinking = true
+            doc.setThinking(.shown)
+            #expect(doc.thinkingBeforeShown == folded)
             #expect(thoughts.count == 1)
             #expect(card?.look == .open)
             #expect(!doc.items.contains { $0.id.hasPrefix("turn-work-") })
