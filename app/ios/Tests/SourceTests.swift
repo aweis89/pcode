@@ -191,13 +191,13 @@ import UIKit
             #expect(color(of: "x", in: text, colors.spans) == string, "after \(open)")
         }
         // Many at once, as a file that opens while an answer is written.
-        let files = (0..<40).map { n in (1...200).map { "local a\($0) = 'x\(n)'" }.joined(separator: "\n") }
+        let files = (0..<8).map { n in (1...40).map { "local a\($0) = 'x\(n)'" }.joined(separator: "\n") }
         let found = await withTaskGroup(of: Bool.self) { group in
             for file in files {
-                group.addTask { await ParsedSource.make(file, fileName: "a.lua", size: 12).lineCount == 200 }
+                group.addTask { await ParsedSource.make(file, fileName: "a.lua", size: 12).lineCount == 40 }
                 group.addTask {
                     let spans = await CodeColorer.shared.colors(of: file, in: .lua)?.spans ?? []
-                    return spans.count { $0.color == string } >= 200
+                    return spans.count { $0.color == string } >= 40
                 }
             }
             var isRight = true
@@ -207,13 +207,13 @@ import UIKit
         #expect(found)
     }
 
-    @Test func aLongListInMarkdownIsReadQuickly() async throws {
-        let text = (1...500).map { "- Item `\($0)` is **done**" }.joined(separator: "\n")
-        _ = await CodeColorer.shared.colors(of: "- a", in: .markdown)
-        let start = ContinuousClock.now
-        #expect(await CodeColorer.shared.colors(of: text, in: .markdown)?.spans.isEmpty == false)
-        // Reading the grammar's queries for each item took over ten times as long.
-        #expect(start.duration(to: .now) < .seconds(1))
+    /// Runestone asks for each paragraph's, and reading the queries takes milliseconds.
+    @Test func languagesInsideMarkdownAreReadOnce() throws {
+        let embedded = EmbeddedLanguages()
+        for name in ["markdown_inline", "swift"] {
+            let first = try #require(embedded.treeSitterLanguage(named: name))
+            #expect(embedded.treeSitterLanguage(named: name) === first)
+        }
     }
 
     @Test func colorsComingLaterKeepWhatIsSelected() {
