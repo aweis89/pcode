@@ -141,7 +141,7 @@ struct Model: Decodable, Identifiable, Hashable {
 /// One row of a conversation. A row sent again with the same `id` replaces the first.
 struct Row: Decodable, Identifiable, Equatable {
     let id: String
-    /// `prompt`, `answer`, `tool` or `note`. Text, so a newer server's kind still decodes.
+    /// `prompt`, `answer`, `thinking`, `tool` or `note`. Text, so a newer server's kind still decodes.
     let kind: String
     var text: String
     var title: String?
@@ -150,7 +150,7 @@ struct Row: Decodable, Identifiable, Equatable {
     var label: String?
     /// Whether an answer is its turn's last. Nil from a pcode that doesn't say.
     var final: Bool?
-    /// How long the turn a final answer ends took.
+    /// How long a thought or the turn a final answer ends took.
     var seconds: Double?
     /// Steps of a prompt's turn that the Mac left out.
     var omitted: Int?

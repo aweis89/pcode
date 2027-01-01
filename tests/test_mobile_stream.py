@@ -11,7 +11,7 @@ from test_session_host import host_dir as host_dir
 from pcode import mobile
 from pcode.mobile import Transcript
 from pcode.rpc import encode
-from pcode.runtime import Message, TextDelta, ToolStarted
+from pcode.runtime import Message, TextDelta, Thinking, ThinkingDelta, ToolStarted
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +91,71 @@ def test_only_what_is_new_of_an_answer_is_sent_to_an_app_that_adds_it(appends):
         assert phone._written == {}
 
     asyncio.run(run())
+
+
+def test_thinking_appends_then_settles_apart_from_the_answer():
+    async def run():
+        app, transcript = App(), Transcript()
+        phone = connection(app)
+        transcript.call("turn_started", ["hi"], {})
+        say(transcript, ThinkingDelta("Check"))
+        await phone._send_transcript("s", transcript)
+        assert app.rows["r1"] == {
+            "id": "r1",
+            "kind": "thinking",
+            "text": "Check",
+            "state": "running",
+        }
+        app.take()
+        say(transcript, ThinkingDelta(" this"))
+        await phone._send_changed("s", transcript)
+        [frame] = app.take()
+        assert (frame["rows"], frame["appended"]) == ([], {"r1": " this"})
+        say(transcript, Thinking("Check this.", elapsed_seconds=1.5), TextDelta("Yes"))
+        await phone._send_changed("s", transcript)
+        assert app.rows["r1"] == {
+            "id": "r1",
+            "kind": "thinking",
+            "text": "Check this.",
+            "state": "done",
+            "seconds": 1.5,
+        }
+        assert app.rows["r2"]["kind"] == "answer"
+        assert list(phone._written) == ["r2"]
+        assert list(app.rows.values()) == transcript.rows
+
+    asyncio.run(run())
+
+
+def test_replayed_thoughts_are_display_text_only_and_trim_before_answers():
+    transcript = Transcript()
+    transcript.load(
+        [
+            {"kind": "turn_started", "prompt": "hi"},
+            {"kind": "Thinking", "text": "", "signature": "hidden"},
+            {"kind": "Thinking", "text": "First", "signature": "hidden"},
+            {"kind": "Thinking", "text": "Then", "elapsed_seconds": 0.5},
+            {"kind": "Message", "markdown": "Yes"},
+            {"kind": "turn_completed"},
+        ]
+    )
+    prompt, first, second, answer = transcript.rows
+    assert first == {"id": "r1", "kind": "thinking", "text": "First", "state": "done"}
+    assert second["seconds"] == 0.5 and answer["final"]
+    assert not transcript.trim(2)
+    assert transcript.rows == [prompt, answer] and "omitted" not in prompt
+
+
+def test_unfinished_thinking_stops_at_an_answer_or_cancellation():
+    transcript = Transcript()
+    say(transcript, ThinkingDelta("First"), Message("Yes"), ThinkingDelta("Then"))
+    transcript.call("cancelled", [], {})
+    assert [(row["kind"], row["state"]) for row in transcript.rows] == [
+        ("thinking", "done"),
+        ("answer", "done"),
+        ("thinking", "done"),
+        ("note", "stopped"),
+    ]
 
 
 def test_rows_of_another_conversation_with_the_same_names_are_not_added_to():

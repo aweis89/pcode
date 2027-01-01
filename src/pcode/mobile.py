@@ -1254,7 +1254,7 @@ class _Connection:
     def _note_written(self, rows: list[dict]) -> None:
         """Remember `rows` as they are sent, if they are still being written."""
         for row in rows:
-            if row["kind"] == "answer" and row.get("state") == "running":
+            if row["kind"] in ("answer", "thinking") and row.get("state") == "running":
                 self._written[row["id"]] = dict(row)
             else:
                 self._written.pop(row["id"], None)

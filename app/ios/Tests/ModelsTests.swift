@@ -179,6 +179,42 @@ struct ModelsTests {
         Row(id: id, kind: kind, text: id, state: state, label: kind == "tool" ? id : nil, final: final)
     }
 
+    @Test func thinkingStreamsThenFoldsWithoutCountingAsAnAction() {
+        var transcript = Transcript(session: "s")
+        transcript.apply(.rows(session: "s", rows: [row("ask", "prompt"), row("t", "thinking", state: "running")]))
+        transcript.apply(.rows(session: "s", rows: [], appended: ["t": "hought"]))
+        let live = TranscriptItem.items(transcript.rows, isWorking: true)
+        guard case .work(let work) = live.last else { Issue.record("Missing live work"); return }
+        #expect(work.inlineThoughts.map(\.text) == ["thought"])
+        #expect(work.summary.isEmpty)
+
+        transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done"), row("reply", "answer")]))
+        let folded = TranscriptItem.items(transcript.rows, isWorking: false)
+        guard case .work(let settled) = folded[1] else { Issue.record("Missing settled work"); return }
+        #expect(settled.inlineThoughts.isEmpty && settled.listed.map(\.id) == ["t"])
+        let shown = TranscriptItem.items(transcript.rows, isWorking: false, thinking: .shown)
+        guard case .work(let expanded) = shown[1] else { Issue.record("Missing expanded work"); return }
+        #expect(expanded.inlineThoughts.map(\.id) == ["t"])
+        #expect(TranscriptItem.reading(of: shown)?.start == "reply")
+        let hidden = TranscriptItem.items(transcript.rows, isWorking: false, thinking: .hidden)
+        #expect(hidden.map(\.id) == ["ask", "reply"])
+    }
+
+    @Test func aWarningDoesNotCollapseAThoughtStillStreamingAboveIt() {
+        var transcript = Transcript(session: "s")
+        transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "running")]))
+        transcript.apply(.rows(session: "s", rows: [row("retry", "note", state: "warning")]))
+        transcript.apply(.rows(session: "s", rows: [], appended: ["t": "hought"]))
+        func inline() -> [String] {
+            let items = TranscriptItem.items(transcript.rows, isWorking: true)
+            guard case .work(let work) = items.first else { return [] }
+            return work.inlineThoughts.map(\.text)
+        }
+        #expect(inline() == ["thought"])
+        transcript.apply(.rows(session: "s", rows: [row("t", "thinking", state: "done")]))
+        #expect(inline().isEmpty)
+    }
+
     @Test func aLongConversationIsLaidOutFromItsLatestTurns() {
         func turn(_ id: String, _ size: Int) -> [TranscriptItem] {
             [.prompt(Row(id: "ask \(id)", kind: "prompt", text: "?")),
