@@ -6,9 +6,20 @@ import SwiftUI
 /// A closing sheet reports that it closed, also when it was the window's new size
 /// that closed it. Keep this in `@State`, so those reports are judged by where it is now.
 struct SessionInspector: Equatable {
+    /// Detail container width at or above which `/btw` docks as a right-hand column
+    /// (covers 13" portrait iPad at 1024 pt and 11" landscape iPad with sidebar at ~882 pt,
+    /// while 11" portrait iPad at 834 pt and iPhone use an interactive sheet).
+    static let sideSplitThreshold: CGFloat = 880
+
+    /// Column width for a docked `/btw` side panel, leaving at least ~540 pt for main.
+    static func sideColumnWidth(for detailWidth: CGFloat) -> CGFloat {
+        min(380, max(340, detailWidth - 540))
+    }
+
     enum Panel: Equatable {
         case work(Work)
         case changes
+        case side
     }
 
     /// Stays after closing, so that what slides away is not empty.
@@ -17,17 +28,23 @@ struct SessionInspector: Equatable {
     /// Stays until the sheet is gone, for the same reason.
     private(set) var file: Changes.File?
     private(set) var inColumn = false
+    private(set) var sideInColumn = false
     private var isOpen = false
     private var isFileOpen = false
 
-    var showsColumn: Bool { isOpen && inColumn }
+    /// Whether the active panel docks beside the conversation instead of opening in a sheet.
+    var activePanelInColumn: Bool {
+        panel == .side ? sideInColumn : inColumn
+    }
+
+    var showsColumn: Bool { isOpen && activePanelInColumn }
 
     /// Over the column it only holds a diff, so closing it goes back to the column.
     var showsSheet: Bool {
-        get { isOpen && (!inColumn || isFileOpen) }
+        get { isOpen && (!activePanelInColumn || isFileOpen) }
         set {
             guard !newValue else { return }
-            if inColumn { isFileOpen = false } else { close() }
+            if activePanelInColumn { isFileOpen = false } else { close() }
         }
     }
 
@@ -58,10 +75,11 @@ struct SessionInspector: Equatable {
         isOpen = false
     }
 
-    mutating func place(inColumn: Bool) {
+    mutating func place(inColumn: Bool, sideInColumn: Bool? = nil) {
         // A diff on its way out must not come back in the sheet the panel moves to.
         if !isFileOpen { file = nil }
         self.inColumn = inColumn
+        self.sideInColumn = sideInColumn ?? inColumn
     }
 
     mutating func sheetClosed() {
@@ -100,23 +118,33 @@ struct InspectorSheet<Content: View>: View {
     /// Whether the window is more than a phone's width.
     let isWide: Bool
     @Binding var inspector: SessionInspector
+    @Binding var sideDetent: PresentationDetent
     @ViewBuilder let content: Content
 
+    private var isSide: Bool { inspector.panel == .side }
+
     var body: some View {
-        NavigationStack(path: $inspector.path) {
+        if isSide {
             content
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { done }
-                .navigationDestination(for: Changes.File.self) { file in
-                    FileDiffView(session: session, file: file)
-                        .toolbar { done }
-                        // The files are in the column behind, and Done goes back to them.
-                        .navigationBarBackButtonHidden(inspector.inColumn)
-                }
+                .presentationDetents([.medium, .large], selection: $sideDetent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationDragIndicator(.visible)
+        } else {
+            NavigationStack(path: $inspector.path) {
+                content
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { done }
+                    .navigationDestination(for: Changes.File.self) { file in
+                        FileDiffView(session: session, file: file)
+                            .toolbar { done }
+                            // The files are in the column behind, and Done goes back to them.
+                            .navigationBarBackButtonHidden(inspector.activePanelInColumn)
+                    }
+            }
+            .presentationDetents(isWide ? [.large] : [.medium, .large])
+            .presentationSizing(.page)
         }
-        .presentationDetents(isWide ? [.large] : [.medium, .large])
-        .presentationSizing(.page)
     }
 
     private var done: some ToolbarContent {

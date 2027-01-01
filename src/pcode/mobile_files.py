@@ -278,6 +278,37 @@ class AnswerFiles:
                 found.append((row, names))
         return found
 
+    def reset_rows(self) -> None:
+        """Allow main transcript rows to be scanned again without dropping side-thread files."""
+        self._seen = {key for key in self._seen if key.startswith("aside:")}
+
+    def take_asides(self, asides: list[dict]) -> list[tuple[dict, list[str]]]:
+        """Side questions with pasted pictures or finished answers showing files."""
+        found = []
+        for aside in asides:
+            identity = str(aside.get("id", ""))
+            if not identity:
+                continue
+            names: list[str] = []
+            question = str(aside.get("question", ""))
+            if "/pcode/pastes/" in question:
+                from pcode.prompt_images import pasted_images
+
+                names.extend(pasted_images(question))
+            settled = aside.get("status") != "running"
+            if settled:
+                names.extend(shown_files(str(aside.get("answer", ""))))
+            names = list(dict.fromkeys(names))
+            key = f"aside:{identity}:{'done' if settled else 'q'}"
+            if key in self._seen:
+                continue
+            self._seen.add(key)
+            if names:
+                self._names.update(names)
+                aside["media"] = [{"path": name, "pending": True} for name in names]
+                found.append((aside, names))
+        return found
+
     def answer(self, message: dict) -> dict:
         """The piece of a file the phone's `message` asks for, or why it can't have it."""
         name, stamp = str(message.get("path", "")), str(message.get("stamp", ""))

@@ -81,4 +81,35 @@ struct SessionInspectorTests {
         #expect(inspector.showsSheet)
         #expect(inspector.path == [file])
     }
+
+    @Test func sidePanelUsesDetailWidthThresholdIndependentlyOfChanges() {
+        var inspector = SessionInspector()
+        // 13" portrait iPad: window < 1120 so Work/Changes stay in sheet,
+        // but detail width is 1024 >= 880 so /btw docks in a column.
+        inspector.place(inColumn: false, sideInColumn: true)
+        inspector.show(.side)
+        #expect(inspector.showsColumn)
+        #expect(!inspector.showsSheet)
+
+        // Switching to Changes uses the 1120 rule (sheet) and closes the side column.
+        inspector.show(.changes)
+        #expect(!inspector.showsColumn)
+        #expect(inspector.showsSheet)
+
+        // Moving to 11" portrait (detail width 834 < 880) moves /btw to a sheet without closing it.
+        inspector.show(.side)
+        #expect(inspector.showsColumn)
+        inspector.place(inColumn: false, sideInColumn: false)
+        #expect(!inspector.showsColumn)
+        #expect(inspector.showsSheet)
+        #expect(inspector.panel == .side)
+    }
+
+    @Test func sideColumnWidthClampsBetween340And380() {
+        #expect(SessionInspector.sideSplitThreshold == 880)
+        #expect(SessionInspector.sideColumnWidth(for: 880) == 340)
+        #expect(SessionInspector.sideColumnWidth(for: 882) == 342)
+        #expect(SessionInspector.sideColumnWidth(for: 1024) == 380)
+        #expect(SessionInspector.sideColumnWidth(for: 1194) == 380)
+    }
 }
