@@ -1108,7 +1108,7 @@ struct ModelsTests {
         #expect(SessionSection.sections(from: [legacyRunning, legacyUnread, legacyNeeds], group: reloaded.group(of:))
             .map(\.group) == [.needs, .unread, .running])
 
-        // Pinned read/unread sessions go in Pinned above Needs You; active status (Needs You, Running) wins over pins.
+        // Pinned sessions stay in Pinned whatever their status, sorted by it.
         let pinnedRead = Session(
             id: "p1", title: "Pinned read", project: "pcode", model: "", state: "idle", unseen: false,
             updated: 90, host: nil, group: "read", mark: "1:complete", pinned: true)
@@ -1122,19 +1122,26 @@ struct ModelsTests {
             id: "p4", title: "Pinned waiting", project: "pcode", model: "", state: "waiting", unseen: false,
             updated: 98, host: nil, group: "needs", mark: "1:waiting", pinned: true)
         let pinnedSections = SessionSection.sections(
-            from: [read, pinnedRead, pinnedUnread, pinnedRunning, pinnedNeeds], group: gateway.group(of:))
-        #expect(pinnedSections.map(\.group) == [.pinned, .needs, .running, .read])
-        #expect(pinnedSections[0].sessions.map(\.id) == ["p1", "p2"])
+            from: [read, pinnedRead, pinnedRunning, pinnedUnread, pinnedNeeds], group: gateway.group(of:),
+            pinnedRank: { gateway.pinnedRank($0) })
+        #expect(pinnedSections.map(\.group) == [.pinned, .read])
+        #expect(pinnedSections[0].sessions.map(\.id) == ["p4", "p2", "p3", "p1"])
+        // While stepping, one just read keeps its place, but not one that is running.
+        #expect(gateway.pinnedRank(pinnedRead, asUnread: true) == gateway.pinnedRank(pinnedUnread))
+        #expect(gateway.pinnedRank(pinnedRunning, asUnread: true) == gateway.pinnedRank(pinnedRunning))
+        // Their rows still show what they are doing.
+        #expect([pinnedNeeds, pinnedUnread, pinnedRunning, pinnedRead].map(gateway.look(of:))
+            == [.needs, .pinned, .running, .pinned])
         #expect(gateway.isUnread(pinnedUnread) && !gateway.isUnread(pinnedRead))
         #expect(gateway.isPinned(pinnedRunning) && gateway.isPinned(pinnedNeeds))
 
-        // A pinned failed session moves from Needs You to Pinned once seen, without unread styling.
+        // A pinned failed session stops asking for attention once seen, without unread styling.
         let pinnedFailed = Session(
             id: "pf1", title: "Pinned failed", project: "pcode", model: "", state: "failed", unseen: false,
             updated: 97, host: nil, group: "needs", mark: "1:failed:97", pinned: true)
-        #expect(reloaded.group(of: pinnedFailed) == .needs)
+        #expect(reloaded.group(of: pinnedFailed) == .pinned && reloaded.look(of: pinnedFailed) == .needs)
         reloaded.markRead(pinnedFailed)
-        #expect(reloaded.group(of: pinnedFailed) == .pinned && !reloaded.isUnread(pinnedFailed))
+        #expect(reloaded.look(of: pinnedFailed) == .pinned && !reloaded.isUnread(pinnedFailed))
 
         // Legacy active sessions with unseen=true are never styled as unread.
         let legacyActiveUnseen = Session(

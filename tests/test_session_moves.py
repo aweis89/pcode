@@ -30,9 +30,9 @@ from test_session_host import host_dir as host_dir
 
 from pcode.app import PreviewApp
 from pcode.controller import SessionController
-from pcode.host_protocol import host_log_path
+from pcode.host_protocol import LINE_LIMIT, host_log_path, socket_path
 from pcode.queue_holds import HoldKind
-from pcode.remote import HostError, HostLaunch, request_host
+from pcode.remote import HostError, HostLaunch, SessionUnreachable, request_host
 from pcode.session_connection import Exit, State
 from pcode.sessions import SavedSession, is_open
 from pcode.ui import create_prompt
@@ -52,6 +52,7 @@ def flags(app) -> set[str]:
     named = {
         State.HANDED_OVER: "moved_to_host",
         State.REPLACING: "restarting",
+        State.RECONNECTING: "reconnecting",
         Exit.STOP_HOST: "host_stopped",
         Exit.DETACH: "detach_requested",
         Exit.ENDED: "session_over",
@@ -1794,5 +1795,201 @@ def test_a_prompt_typed_after_the_host_has_gone_is_not_lost(play):
         await stage.type("typed after")
         await stage.settled()
         assert stage.fate("typed after") == ["shown"] and not app.activity.busy
+
+    play(scenario)
+
+
+# --- A session on another machine (`pcode env attach`) ---
+
+
+class Link:
+    """The way to host A "on another machine": a channel that drops, and is asked for again."""
+
+    def __init__(self, monkeypatch) -> None:
+        monkeypatch.setattr("pcode.session_connection.RECONNECT_DELAYS", (0.0,))
+        self.writer = None
+        self.tries: list[str] = []
+        self.offline = asyncio.Event()  # Set: the machine cannot be reached.
+        self.gone = ""  # Why it will not come back.
+
+    def launch(self) -> HostLaunch:
+        return HostLaunch(
+            A,
+            opener=self._open,
+            where="in dev",
+            reopen=self._reopen,
+            come_back=lambda session: f"pcode env attach dev -c {session}",
+        )
+
+    async def _open(self):
+        reader, self.writer = await asyncio.open_unix_connection(
+            str(socket_path(A)), limit=LINE_LIMIT
+        )
+        return reader, self.writer
+
+    async def _reopen(self, session: str) -> HostLaunch:
+        self.tries.append(session)
+        if self.gone:
+            raise SessionUnreachable(self.gone)
+        if self.offline.is_set():
+            raise HostError("ssh: no route to host")
+        return self.launch()
+
+    def drop(self, *, offline: bool = False) -> None:
+        if offline:
+            self.offline.set()
+        self.writer.close()
+
+
+def test_a_dropped_link_is_made_again_and_what_was_typed_meanwhile_arrives_once(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.drop(offline=True)
+        await stage.seen("Lost the connection to the session in dev")
+        await stage.until(lambda: len(link.tries) > 2)  # It keeps trying.
+        assert flags(app) == {"reconnecting"}
+        await stage.type("typed offline")
+        link.offline.clear()
+        await stage.seen("Reconnected to the session in dev")
+        await stage.seen("Echo: typed offline")
+        assert stage.asked() == {A: ["hello", "typed offline"]}
+        assert set(link.tries) == {host.entry.session_id}
+        assert flags(app) == set() and "has exited" not in stage.shown()
+
+    play(scenario)
+
+
+def test_a_session_whose_machine_stopped_says_how_to_come_back(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.gone = "dev is stopped."
+        link.drop()
+        session = host.entry.session_id
+        await stage.seen(f"Come back to it with: pcode env attach dev -c {session}")
+        assert "dev is stopped" in stage.shown()
+        await stage.type("typed after")
+        await stage.settled()
+        assert stage.fate("typed after") == ["shown"] and not app.activity.busy
+        assert len(link.tries) == 1
+
+    play(scenario)
+
+
+def test_what_was_typed_for_a_lost_session_is_not_sent_to_the_one_shown_instead(play):
+    async def scenario(stage):
+        await stage.host(A)
+        await stage.host(B)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.drop(offline=True)
+        await stage.seen("Lost the connection")
+        await stage.type("meant for dev", f"/attach {B}")
+        await stage.seen(f"Switched to session {B}")
+        await stage.say("meant for b")
+        tries = len(link.tries)
+        await stage.settled()
+        assert stage.asked() == {A: ["hello"], B: ["meant for b"]}
+        assert stage.fate("meant for dev") == ["shown"]
+        assert shows(app) == B and len(link.tries) <= tries + 1
+
+    play(scenario)
+
+
+def test_quitting_while_reconnecting_leaves_the_session_running_there(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.drop(offline=True)
+        await stage.seen("Lost the connection")
+        quit_now(app)
+        await stage.left()
+        assert not host.stopped.is_set() and not tidies_worktree(app)
+        assert f"pcode env attach dev -c {host.entry.session_id}" in stage.shown()
+
+    play(scenario)
+
+
+def test_restart_and_fork_are_refused_for_a_session_on_another_machine(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        await stage.open(on=link.launch())
+        await stage.say("hello")
+        await stage.type("/restart")
+        await stage.seen("/restart is not supported there yet")
+        await stage.type("/fork try it")
+        await stage.seen("/fork is not supported there yet")
+        await stage.say("still here")
+        assert not host.stopped.is_set() and set(stage.hosts) == {A}
+
+    play(scenario)
+
+
+def test_what_was_sent_into_a_dead_link_is_named_not_lost_or_sent_twice(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        await stage.until(lambda: not app.controller.unconfirmed)  # The host has that one.
+        # The link is dead and nothing says so yet: what is written to it goes nowhere.
+        stage.monkeypatch.setattr(link.writer, "write", lambda data: None)
+        await stage.type("into the void")
+        await stage.settled()
+        link.drop()
+        await stage.seen("These may not have arrived")
+        await stage.seen("Reconnected to the session in dev")
+        await stage.say("after")
+        assert stage.asked() == {A: ["hello", "after"]}
+        said = stage.shown().split("These may not have arrived")[1]
+        assert "into the void" in said and "hello" not in said.split("Reconnected")[0]
+        assert not host.stopped.is_set()
+
+    play(scenario)
+
+
+def test_why_reconnecting_fails_is_said_once_and_stop_does_not_claim_to_have_stopped_it(play):
+    async def scenario(stage):
+        host = await stage.host(A)
+        link = Link(stage.monkeypatch)
+        await stage.open(on=link.launch())
+        await stage.say("hello")
+        link.drop(offline=True)
+        await stage.until(lambda: len(link.tries) > 3)
+        await stage.seen("Still reconnecting: ssh: no route to host")
+        assert stage.shown().count("no route to host") == 1
+        await stage.type("/stop")
+        await stage.left()
+        assert "could not be told to stop" in stage.shown()
+        assert "Stopped the session" not in stage.shown() and not host.stopped.is_set()
+
+    play(scenario)
+
+
+def test_another_session_can_be_shown_while_a_lost_one_is_slow_to_answer(play):
+    async def scenario(stage):
+        await stage.host(A)
+        await stage.host(B)
+        link = Link(stage.monkeypatch)
+        app = await stage.open(on=link.launch())
+        await stage.say("hello")
+        hold = stage.hold(link, "_open")
+        link.drop()
+        await hold.reached.wait()
+        await stage.type(f"/attach {B}")
+        await stage.seen(f"Switched to session {B}")
+        hold.go()
+        await stage.settled()
+        await stage.say("meant for b")
+        assert shows(app) == B and stage.asked() == {A: ["hello"], B: ["meant for b"]}
 
     play(scenario)

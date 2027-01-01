@@ -362,7 +362,9 @@ extension Workspace {
         let listed = rows.map(\.key), keys = sidebarList.orderAroundReadSelection(listed) ?? listed
         let current = keys.firstIndex { $0 == sidebarList.selectedRowKey } ?? (offset > 0 ? -1 : 0)
         let key = keys[(current + offset + keys.count) % keys.count]
-        if let row = rows.first(where: { $0.key == key }) { choose(row) }
+        guard let row = rows.first(where: { $0.key == key }) else { return }
+        sidebarList.willStep(to: key)
+        choose(row)
     }
 
     // MARK: Panes

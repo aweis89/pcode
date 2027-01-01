@@ -2415,6 +2415,7 @@ extension SidebarTests {
             makeGroupCandidate("running-earlier", isStarred: true, activity: .running, runningSince: t1),
             makeGroupCandidate("failed-later", activity: .failed, isUnread: true, finishedAt: t2),
             makeGroupCandidate("idle-pinned", isStarred: true, recencyDate: t1),
+            makeGroupCandidate("pinned-unread", isStarred: true, isUnread: true, finishedAt: t1),
             makeGroupCandidate("pinned-new", isStarred: true, recencyDate: t3),
             makeGroupCandidate("unread-newer", isUnread: true, finishedAt: t3),
             makeGroupCandidate("waiting-earlier", isStarred: true, activity: .waiting, waitingSince: t2),
@@ -2423,11 +2424,12 @@ extension SidebarTests {
             makeGroupCandidate("draft", isDraft: true),
         ]
         #expect(SidebarGrouping.flatSections(candidates) == [
-            .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
-            .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
+            // Pins stay together whatever their status, and are sorted by it.
+            .init(kind: .pinned, ids: ["waiting-earlier", "pinned-unread", "running-earlier", "pinned-new", "idle-pinned"]),
+            .init(kind: .needsYou, ids: ["waiting-later", "failed-earlier", "failed-later"]),
             .init(kind: .drafts, ids: ["draft"]),
             .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
-            .init(kind: .running, ids: ["running-earlier", "running-later"]),
+            .init(kind: .running, ids: ["running-later"]),
             .init(kind: .read, ids: ["idle-new", "idle-old"]),
         ])
     }
@@ -2808,6 +2810,12 @@ extension SidebarTests {
             )
         )
         #expect(collapsedKeys == ["n1", "u2"])
+
+        // A pin that needs the user stays in reach.
+        #expect(SidebarKeyboardNavigation.visibleFlatKeys(
+            sections: sections, selectedKey: nil,
+            visibility: .init(pinnedCollapsed: true, needingUser: ["p2"], unreadCollapsed: true, runningCollapsed: true)
+        ) == ["p2", "n1"])
 
         // Expanded Read respects historyLimit while keeping selected row reachable.
         let expandedRead = SidebarKeyboardNavigation.visibleFlatKeys(

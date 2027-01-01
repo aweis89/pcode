@@ -5,10 +5,10 @@ extension Gateway {
     func unreadTarget(_ session: Session) -> Bool? {
         let group = statusGroup(of: session)
         if isUnread(session) {
-            guard group == .unread || group == .pinned else { return nil }
+            guard group == .unread else { return nil }
             return (syncsRead ? status == .connected : session.mark != nil) ? false : nil
         }
-        guard group == .read || group == .pinned, session.group != "needs",
+        guard group == .read, session.group != "needs",
               syncsRead, status == .connected else { return nil }
         return true
     }
@@ -109,7 +109,7 @@ struct SessionTitle: View {
                         MachineMark(state: gateway.state(of: server)).scaleEffect(0.8)
                     }
                     if let row, origin == nil {
-                        if row.group == "needs", gateway.group(of: row) == .needs {
+                        if row.group == "needs", gateway.look(of: row) == .needs {
                             if row.state == "failed" {
                                 Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
                             } else if gateway.question(for: session) != nil {
