@@ -190,7 +190,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   sent on a tap, as it is then. The phone keeps the last eight in memory and asks with their `stamp`.
 - **Only named files in the session's own folders can be opened,** judged after following links.
   Files that usually hold secrets, `.git` and a session in the home folder are left out. A name
-  without its folders counts when one tracked file fits it. In a worktree that is gone, the main
+  without its folders counts when one file that Git does not ignore fits it. In a worktree that is gone, the main
   checkout's copy opens and says so.
 - **Runestone draws source files,** read only. It is pinned to 0.5.2 with `TreeSitterLanguages`
   0.1.10: later grammars need Runestone's `main`. Its `goToLine` and `scrollRangeToVisible` lay out

@@ -92,7 +92,7 @@ struct Work: Identifiable, Equatable {
     var listed: [Listed] {
         steps.reduce(into: []) { listed, step in
             if step.kind == "tool", let last = listed.last?.step, last.kind == "tool",
-               last.name == step.name, last.state == step.state {
+               last.name == step.name, last.state == step.state, last.opensSamePlace(as: step) {
                 listed[listed.count - 1].times += 1
             } else {
                 listed.append(Listed(step: step))
@@ -114,6 +114,14 @@ struct Work: Identifiable, Equatable {
 }
 
 extension Row {
+    /// Whether both lead to the same lines, or neither anywhere.
+    func opensSamePlace(as other: Row) -> Bool {
+        guard let mine = sources?.first, let theirs = other.sources?.first else {
+            return sources?.first == other.sources?.first
+        }
+        return mine.isSamePlace(as: theirs)
+    }
+
     /// Like the Mac's ThinkingPayload.caption, only an explicit, plain title qualifies.
     /// A short sentence, a link or a heading with a body still needs the Markdown view.
     var thoughtCaption: String? {

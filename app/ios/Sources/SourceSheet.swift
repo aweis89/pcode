@@ -17,6 +17,7 @@ struct SourceSheet: View {
     @AppStorage("wrapsSource") private var wraps = false
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 13
     @State private var content = Content.loading
+    @State private var attempt = 0
     @State private var reader = SourceReaderModel()
 
     var body: some View {
@@ -44,7 +45,7 @@ struct SourceSheet: View {
                     } description: {
                         Text(problem)
                     } actions: {
-                        Button("Try Again") { Task { await load() } }
+                        Button("Try Again") { attempt += 1 }
                     }
                 }
             }
@@ -53,7 +54,7 @@ struct SourceSheet: View {
             .toolbar { toolbar }
         }
         .presentationSizing(.page)
-        .task { await load() }
+        .task(id: attempt) { await load() }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {

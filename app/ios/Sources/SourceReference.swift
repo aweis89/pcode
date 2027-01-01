@@ -21,6 +21,20 @@ struct SourceReference: Decodable, Hashable, Identifiable {
 }
 
 extension SourceReference {
+    private enum Key: CodingKey { case text, path, line, end, at }
+
+    /// A line that makes no sense costs only itself, not the whole conversation.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        self.init(
+            text: try values.decode(String.self, forKey: .text), path: try values.decode(String.self, forKey: .path),
+            line: try? values.decodeIfPresent(Int.self, forKey: .line),
+            end: try? values.decodeIfPresent(Int.self, forKey: .end),
+            at: try? values.decodeIfPresent(Double.self, forKey: .at))
+    }
+
+    func isSamePlace(as other: Self) -> Bool { path == other.path && line == other.line && end == other.end }
+
     private static let scheme = "pcode-source"
 
     /// Only for links within the app. What it leads to is up to the Mac, which checks the path.

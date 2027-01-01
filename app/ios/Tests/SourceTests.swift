@@ -43,6 +43,22 @@ import UIKit
         #expect(SourceReference(url: URL(string: "https://example.com/?path=a")!) == nil)
     }
 
+    @Test func aLineThatMakesNoSenseCostsOnlyItself() throws {
+        let json = #"{"id":"r0","kind":"answer","text":"a","sources":[{"text":"a","path":"a","line":99999999999999999999}]}"#
+        let row = try JSONDecoder().decode(Row.self, from: Data(json.utf8))
+        #expect(row.sources == [reference("a")])
+    }
+
+    @Test func onlyStepsThatOpenTheSameLinesAreToldOnce() {
+        func read(_ id: String, _ line: Int?, at: Double) -> Row {
+            var source = reference("a.py", line: line)
+            source.at = at
+            return Row(id: id, kind: "tool", text: "a.py", state: "done", label: "Read a.py", sources: [source])
+        }
+        let work = Work(id: "w", steps: [read("1", 3, at: 1), read("2", 3, at: 2), read("3", 40, at: 3)])
+        #expect(work.listed.map(\.times) == [2, 1])
+    }
+
     @Test func linesStayInsideTheFile() {
         #expect(reference("a", line: 3, end: 9).lines(of: 20) == 3...9)
         #expect(reference("a", line: 3, end: 99).lines(of: 20) == 3...20)

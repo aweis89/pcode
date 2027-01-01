@@ -158,6 +158,12 @@ def check_privacy(real: Path) -> None:
         )
 
 
+def may_read(real: Path) -> bool:
+    """Whether macOS is known to let this service read `real`, without asking anyone."""
+    folder = mac_privacy.guarded(real)
+    return folder is None or _answers.get(folder, ("", 0.0))[0] == mac_privacy.READABLE
+
+
 @contextlib.contextmanager
 def _opened(name: str) -> Iterator[tuple[int, Path, os.stat_result]]:
     """The file an answer calls `name`: open, its real path, and what the system says of it."""

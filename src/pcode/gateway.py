@@ -503,7 +503,7 @@ _INERT_GIT = (
 )  # fmt: skip
 
 
-def inert_git(workspace: str | Path, *args: str) -> str:
+def inert_git(workspace: str | Path, *args: str, timeout: float = 30) -> str:
     """Run git on `workspace` with nothing in its config able to run code; stdout or ""."""
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -515,7 +515,7 @@ def inert_git(workspace: str | Path, *args: str) -> str:
         ["git", *_INERT_GIT, "-C", str(workspace), *args],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
         env=env,
     )
     return result.stdout.strip() if result.returncode == 0 else ""

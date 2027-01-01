@@ -24,14 +24,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import logging
 import os
 import re
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote
 
 from pcode import session_changes
 from pcode.compare_block import PAGES
@@ -40,8 +45,8 @@ from pcode.mobile_files import (
     KINDS,
     PIECE_BYTES,
     FileRefused,
-    check_privacy,
     location,
+    may_read,
     opened_file,
     stamp_of,
 )
@@ -61,6 +66,14 @@ _FIND_SECONDS = 5.0
 
 # Nobody writes longer ones, and the time to search one grows with its square.
 _MAX_LINE = 2_000
+_MAX_TEXT = 100_000
+# A longer number is no line, and may not fit the ones a phone counts with.
+_MAX_LINE_NUMBER = 9_999_999
+# How long the list of a project's files is good for, when a name isn't on it.
+_INDEX_SECONDS = 10.0
+
+# Apart from the threads that send files, so a disk that never answers holds up none of those.
+_finders = ThreadPoolExecutor(2, thread_name_prefix="sources")
 
 _FENCE = re.compile(r"[ \t>]*(`{3,}|~{3,})(.*)")
 _LINK = re.compile(r"(!?)\[(?:[^\[\]\\]|\\.)*\]\([ \t]*(?:<([^<>\n]+)>|([^\s<>()]+))[^()\n]*\)")
@@ -70,12 +83,15 @@ _NAMED = re.compile(r"(?<![\w/.~@+-])((?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]*\w)" + _LI
 _TARGET = re.compile(r"(.+?)" + _LINES)
 # Files known by a name without a dot. Any other such word is only a word.
 _PLAIN_NAMES = {"Makefile", "Dockerfile", "Justfile", "Procfile", "Gemfile", "Rakefile"}
+# Also what merely may: nobody misses one of these on a phone.
 _SECRET = re.compile(
-    r"\.env(?!\.(example|sample|template)$)(\..+)?|\.envrc.*|\.netrc|\.npmrc|\.pypirc"
-    r"|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|kubeconfig.*|.*\.(pem|key|p12|pfx|tfvars|tfstate)"
-    r"|credentials(\.json)?|secrets?\.(ya?ml|json|toml|ini|env|txt)",
+    r"(.*\.)?env(?!\.(example|sample|template)$)(\..+)?|\.envrc.*|\.dev\.vars.*|\.netrc|\.npmrc"
+    r"|\.pypirc|\.pgpass|\.git-credentials|\.vault-token|id_(rsa|dsa|ecdsa|ed25519).*|kubeconfig.*"
+    r"|.*\.(pem|key|p12|pfx|jks|keystore)|.*\.(tfvars|tfstate)(\..+)?|service[-_]?account.*\.json"
+    r"|(.*[-_])?credentials(\.\w+)?|auth\.json|secrets?\.(ya?ml|json|toml|ini|env|txt)",
     re.I,
 )
+_SECRET_FOLDERS = {".git", ".ssh", ".aws", ".kube", ".docker", ".gnupg"}
 
 
 class Reference(NamedTuple):
@@ -90,10 +106,10 @@ class Reference(NamedTuple):
 
 def _reference(match: re.Match) -> Reference:
     path, line, end, hash_line, hash_end = match.groups()
-    first, last = line or hash_line, end or hash_end
-    return Reference(
-        match[0], path, int(first) if first else None, int(last) if first and last else None
-    )
+    first, last = int(line or hash_line or 0), int(end or hash_end or 0)
+    if not 0 < first <= _MAX_LINE_NUMBER:
+        return Reference(match[0], path)
+    return Reference(match[0], path, first, last if 0 < last <= _MAX_LINE_NUMBER else None)
 
 
 def _prose(markdown: str) -> Iterator[str]:
@@ -120,7 +136,7 @@ def references(markdown: str) -> list[Reference]:
             found.append(_reference(named))
         return " "
 
-    for line in _prose(markdown):
+    for line in _prose(markdown[:_MAX_TEXT]):
         for match in _NAMED.finditer(_URL.sub(" ", _LINK.sub(link, line[:_MAX_LINE]))):
             path = match[1]
             if "/" in path or "." in path or path in _PLAIN_NAMES:
@@ -167,14 +183,37 @@ class _Folders:
                 wanted.append(root)
             wanted.append(main)
         home = Path.home().resolve()
+        above = [folder for folder in (home, *home.parents) if folder.exists()]
         for folder in dict.fromkeys([*wanted, project]):
             # Of a session in the home folder itself, everything would be its own.
-            if folder.is_dir() and not home.is_relative_to(folder.resolve()):
+            if folder.is_dir() and not any(map(folder.samefile, above)):
                 folders.places.append(folder)
         return folders
 
+    def may_hold(self, name: str) -> bool:
+        """Whether the absolute path `name` is in one of them as it is written. Anywhere else can
+        be a disk that never answers, so this doesn't look."""
+        path = os.path.normpath(os.path.expanduser(unquote(name.removeprefix("file://"))))
+        roots = [root for root, _ in self.gone] + self.places
+        return any(
+            Path(path).is_relative_to(each) for root in roots for each in (root, root.resolve())
+        )
+
     def holds(self, real: Path) -> bool:
-        return any(real.is_relative_to(place.resolve()) for place in self.places)
+        # The same folder can be written in another case.
+        return any(
+            real.is_relative_to(place.resolve()) or any(map(place.samefile, real.parents))
+            for place in self.places
+        )
+
+    def allow(self, real: Path) -> bool:
+        """Whether a phone may have the file at `real`, which has no links in it."""
+        if any(part.casefold() in _SECRET_FOLDERS for part in real.parts):
+            return False
+        # Pictures, clips and the like are shown, not read. A page or a drawing has a source.
+        if _SECRET.fullmatch(real.name) or real.suffix.lower() in KINDS - PAGES - {".svg"}:
+            return False
+        return self.holds(real)
 
     def name(self, path: Path) -> str:
         """`path` from the folder it is in, for people."""
@@ -199,6 +238,28 @@ def named_in(row: dict, target: tuple[str, int | None, int | None] | None) -> li
     return [Reference(target[0], *target)] if target else []
 
 
+def _listed(place: Path) -> dict[str, list[str]]:
+    """The files in `place` that Git doesn't ignore, by their last part."""
+    index: dict[str, list[str]] = {}
+    try:
+        listing = inert_git(
+            place, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=3
+        )
+    except subprocess.SubprocessError, UnicodeDecodeError:
+        return index
+    names = set(listing.split("\0"))
+    for name in names if len(names) <= _MAX_INDEXED else ():
+        index.setdefault(name.rpartition("/")[2], []).append(name)
+    return index
+
+
+def _path_of(file: int, known: Path) -> Path:
+    """Where the open `file` is, as the disk spells it."""
+    if sys.platform != "darwin":
+        return known.resolve()
+    return Path(os.fsdecode(fcntl.fcntl(file, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
+
+
 class SourceFiles:
     """The files the open session's conversation names. `find` and `answer` block, and can be
     called from any thread."""
@@ -209,19 +270,35 @@ class SourceFiles:
         self._names: set[str] = set()
         # Paths by their last part, of the folder they were listed in.
         self._index: tuple[Path, dict[str, list[str]]] | None = None
+        self._indexed = 0.0
+        # Looking took too long once, and would again.
+        self._is_stuck = False
 
     async def name(self, transcript: Transcript, rows: list[dict] | None = None) -> None:
         """Say in each of `rows`, or all of them, which files its words name."""
         rows = transcript.rows if rows is None else rows
-        named = [
-            (row["id"], found, transcript.times.get(row["id"]))
+        targets, times = transcript.targets, transcript.times
+        # As they are now: the thread must not see them change.
+        wanted = [
+            (dict(row), targets.get(row["id"]), times.get(row["id"]))
             for row in rows
-            if "sources" not in row and (found := named_in(row, transcript.targets.get(row["id"])))
+            if "sources" not in row
+            and row.get("state") == "done"
+            and (row["kind"] == "answer" or row["id"] in targets)
         ]
-        if not named:
+        if not wanted or self._is_stuck:
             return
+
+        def look() -> dict[str, list]:
+            return self.find((row["id"], named_in(row, target), at) for row, target, at in wanted)
+
         try:
-            sources = await asyncio.wait_for(asyncio.to_thread(self.find, named), _FIND_SECONDS)
+            finding = asyncio.get_running_loop().run_in_executor(_finders, look)
+            sources = await asyncio.wait_for(finding, _FIND_SECONDS)
+        except TimeoutError:
+            logger.warning("Looking for the files a conversation names took too long")
+            self._is_stuck = True
+            return
         except Exception:
             # An odd name or a slow disk must not cost the phone the conversation.
             logger.exception("Could not look for the files a conversation names")
@@ -255,6 +332,8 @@ class SourceFiles:
     def _source(self, name: str, folders: _Folders) -> _Source | None:
         """The file the conversation calls `name`, or None if there is none a phone may have."""
         try:
+            if name.startswith(("/", "~", "file:")) and not folders.may_hold(name):
+                return None
             path = location(name)
             if path.is_absolute():
                 options = [(path, False)]
@@ -281,31 +360,31 @@ class SourceFiles:
         if not path.is_file():
             return None
         real = path.resolve(strict=True)
-        if not folders.holds(real) or ".git" in real.parts:
-            return None
-        if any(_SECRET.fullmatch(each.name) for each in (path, real)):
-            return None
-        # Pictures, clips and the like are shown, not read. A page or a drawing has a source.
-        if real.suffix.lower() in KINDS - PAGES - {".svg"}:
+        if _SECRET.fullmatch(path.name) or not folders.allow(real):
             return None
         return _Source(Path(os.path.normpath(path)), real, moved)
 
     def _only(self, path: Path, folders: _Folders) -> Path | None:
-        """The one tracked file whose path ends in `path`: answers often leave out folders."""
+        """The one file Git doesn't ignore whose path ends in `path`: answers often leave out
+        folders."""
         place = folders.places[0]
-        if self._index is None or self._index[0] != place:
-            index: dict[str, list[str]] = {}
-            try:
-                check_privacy(place.resolve())
-                names = inert_git(place, "ls-files", "-z").split("\0")
-            except FileRefused, subprocess.SubprocessError, UnicodeDecodeError:
-                names = []
-            for name in names if len(names) <= _MAX_INDEXED else ():
-                index.setdefault(name.rpartition("/")[2], []).append(name)
-            self._index = place, index
+        # Listing a folder macOS guards would put a question on the Mac nobody asked for.
+        if not may_read(place.resolve()):
+            return None
         wanted = f"/{path.as_posix()}"
-        ending = [each for each in self._index[1].get(path.name, ()) if f"/{each}".endswith(wanted)]
-        return place / ending[0] if len(ending) == 1 else None
+
+        def ending() -> list[str]:
+            if self._index is None or self._index[0] != place:
+                return []
+            return [
+                each for each in self._index[1].get(path.name, ()) if f"/{each}".endswith(wanted)
+            ]
+
+        # A new file isn't on the list yet.
+        if not (found := ending()) and time.monotonic() > self._indexed + _INDEX_SECONDS:
+            self._index, self._indexed = (place, _listed(place)), time.monotonic()
+            found = ending()
+        return place / found[0] if len(found) == 1 else None
 
     def answer(self, message: dict) -> dict:
         """The piece of a file the phone's `message` asks for, or why it can't have it.
@@ -322,6 +401,9 @@ class SourceFiles:
             return {"error": "This file is no longer on your Mac."}
         try:
             with opened_file(source.real) as (file, info):
+                # A folder above it can have become a link since it was looked at.
+                if not folders.allow(_path_of(file, source.real)):
+                    return {"error": "This file is no longer on your Mac."}
                 now, size = stamp_of(info), info.st_size
                 about = {
                     "stamp": now,

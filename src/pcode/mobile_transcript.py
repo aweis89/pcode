@@ -65,7 +65,8 @@ class Transcript:
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
-        # By row: the file a step is about and the lines it read, and when the row was last touched.
+        # By row: the file a step is about and the lines it read, and when the step began or
+        # any other row was last touched.
         self.targets: dict[str, tuple[str, int | None, int | None]] = {}
         self.times: dict[str, float] = {}
         self._changed: dict[str, dict] = {}
@@ -127,7 +128,7 @@ class Transcript:
 
     def _touch(self, row: dict) -> None:
         self._changed[row["id"]] = row
-        if self._now is not None:
+        if self._now is not None and row["id"] not in self.targets:
             self.times[row["id"]] = self._now
 
     def _end_text(self, *, unless: str = "") -> None:
@@ -402,7 +403,11 @@ class Transcript:
                 state="running",
             )
             if fields.get("name") in _FILE_TOOLS and (path := fields.get("detail")):
-                self.targets[self._tools[call_id]["id"]] = path, None, None
+                row = self._tools[call_id]["id"]
+                self.targets[row] = path, None, None
+                # Of a call replayed to us, now is not when it was.
+                if began := _timestamp(fields.get("started_at")):
+                    self.times[row] = began
         elif kind in ("ToolSummary", "JobFinished"):
             if (row := self._tools.get(fields.get("call_id", ""))) is not None:
                 if (target := self.targets.get(row["id"])) and (lines := _lines_read(fields)):

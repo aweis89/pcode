@@ -1,13 +1,15 @@
+import asyncio
 import base64
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from pcode import session_changes
+from pcode import mac_privacy, mobile_files, mobile_sources, session_changes
 from pcode.mobile_sessions import Found
 from pcode.mobile_sources import PIECE_BYTES, SourceFiles, named_in, references
 from pcode.mobile_transcript import Transcript
@@ -57,6 +59,7 @@ def ask(files: SourceFiles, path: str, stamp: str = "", offset=0, session: str =
         ("[the code](src/a.py#L3-L9)", [("src/a.py#L3-L9", "src/a.py", 3, 9)]),
         ("[x](/tmp/p/a.py:7)", [("/tmp/p/a.py:7", "/tmp/p/a.py", 7, None)]),
         ("It is in src/a.py.", [("src/a.py", "src/a.py", None, None)]),
+        ("a.py:99999999999999999999", [("a.py:99999999999999999999", "a.py", None, None)]),
         ("run `pytest tests/test_a.py -k x`", [("tests/test_a.py", "tests/test_a.py", None, None)]),
         ("the `Makefile` here", [("Makefile", "Makefile", None, None)]),
         ("![shot](/tmp/a.png) and https://example.com/src/a.py", []),
@@ -84,7 +87,7 @@ def test_only_files_that_are_there_become_links(project):
     assert ask(files, "src/app/gateway.py", session="other")["error"]
 
 
-def test_a_short_name_is_the_one_tracked_file_it_can_be(project):
+def test_a_short_name_is_the_one_file_it_can_be(project):
     write(project / "a/same.py", "")
     write(project / "b/same.py", "")
     track(project)
@@ -108,6 +111,89 @@ def test_files_outside_the_project_and_secrets_stay_on_the_mac(project, tmp_path
         "`secrets.yaml` `.git/config.txt` `harmless.txt` `shot.png` `.env.example` `secrets.py`"
     )
     assert [each["path"] for each in find(session(project), text)] == [".env.example", "secrets.py"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["prod.env", "a.tfvars.json", "a.tfstate.backup", ".pgpass", ".aws/config", ".kube/config",
+     ".docker/config.json", "service-account.json", ".ssh/id_ed25519_work", "auth.json",
+     ".GIT/config", ".Ssh/config"],
+)  # fmt: skip
+def test_more_that_may_hold_a_secret(project, name):
+    write(project / name, "token")
+    assert find(session(project), f"`{name}`") == []
+
+
+def test_git_is_refused_however_it_is_written(project):
+    track(project)
+    files = session(project)
+    files._names.add(".GIT/config")
+    assert find(files, "`.GIT/config`") == []
+    assert "data" not in ask(files, ".GIT/config")
+
+
+def test_a_path_outside_is_refused_without_a_look_at_the_disk(project, monkeypatch):
+    looked = []
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: looked.append(str(path)) or is_file(path))
+    files = session(project)
+    assert len(find(files, f"`/Volumes/dead/a.py` `~/b.py` `{project}/README.md`")) == 1
+    assert looked == [str(project / "README.md")]
+
+
+def test_a_folder_that_becomes_a_link_is_not_followed(project, tmp_path, monkeypatch):
+    write(tmp_path / "other/gateway.py", "private")
+    files = session(project)
+    find(files, "`src/app/gateway.py`")
+    check = files._source
+
+    def swapped(name, folders):
+        source = check(name, folders)
+        (project / "src/app").rename(project / "src/old")
+        (project / "src/app").symlink_to(tmp_path / "other")
+        return source
+
+    monkeypatch.setattr(files, "_source", swapped)
+    assert "data" not in ask(files, "src/app/gateway.py")
+
+
+def test_a_new_file_is_found_by_its_short_name(project, monkeypatch):
+    track(project)
+    files = session(project)
+    assert find(files, "`new.py`") == []
+    write(project / "src/new.py", "")
+    monkeypatch.setattr(mobile_sources, "_INDEX_SECONDS", -1.0)
+    assert len(find(files, "`new.py`")) == 1
+
+
+def test_a_guarded_folder_is_not_listed_until_it_is_allowed(project, monkeypatch):
+    track(project)
+    monkeypatch.setattr(mac_privacy, "guarded", lambda _: "Documents")
+    monkeypatch.setattr(mac_privacy, "access", lambda _: pytest.fail("asked"))
+    monkeypatch.setattr(mobile_files, "_answers", {})
+    files = session(project)
+    assert find(files, "`gateway.py`") == []
+    mobile_files._answers["Documents"] = mac_privacy.READABLE, 0.0
+    assert len(find(files, "`gateway.py`")) == 1
+
+
+def test_a_disk_that_never_answers_is_waited_for_once(project, monkeypatch):
+    monkeypatch.setattr(mobile_sources, "_FIND_SECONDS", 0.05)
+    release, calls = threading.Event(), []
+    files = session(project)
+    monkeypatch.setattr(files, "find", lambda rows: calls.append(1) or release.wait(5) or {})
+    transcript = Transcript()
+    transcript.record({"kind": "Message", "markdown": "`README.md`"})
+
+    async def twice():
+        await files.name(transcript)
+        await files.name(transcript)
+
+    try:
+        asyncio.run(twice())
+    finally:
+        release.set()
+    assert calls == [1]
 
 
 def test_a_session_in_the_home_folder_opens_nothing(project, monkeypatch):
