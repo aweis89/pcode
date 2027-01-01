@@ -716,7 +716,6 @@ async def compact_in_context(
     messages,
     *,
     usage: RunUsage,
-    focus: str | None = None,
     window: int | None = None,
     facts: Facts = Facts(),
 ):
@@ -747,7 +746,6 @@ async def compact_in_context(
     request = CompactionRequest(
         reason="threshold",
         messages=list(messages),
-        focus=focus,
         conversation_request=CompactionModelRequest(
             model=metered, settings=request_context.model_settings, parameters=parameters
         ),
@@ -1194,7 +1192,6 @@ class WorkerCompaction(AutoCompaction):
         super().__init__(
             SimpleNamespace(
                 session=None,
-                request_parameters=None,
                 compaction_notice=lambda text: None,
             ),
             SimpleNamespace(
