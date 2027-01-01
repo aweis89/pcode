@@ -680,11 +680,12 @@ class RemoteController:
 
         async def confirm() -> None:
             try:
-                await self.peer.request("received")
+                # Any request does: the host takes in what was sent before it first.
+                await self.peer.request("peek")
             except ConnectionError:
                 return
             except RemoteError:
-                pass  # An older host: it answered, so it has what came before too.
+                pass  # It answered, so it has what came before too.
             self.unconfirmed.pop(number, None)
 
         task = asyncio.create_task(confirm())
