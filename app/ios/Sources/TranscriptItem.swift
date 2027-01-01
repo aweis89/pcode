@@ -25,9 +25,37 @@ struct Work: Identifiable, Equatable {
         return work
     }
 
-    var inlineThoughts: [Row] {
-        // A warning can close this group without ending the thought streaming above it.
-        steps.filter { $0.kind == "thinking" && (thinking == .shown || $0.state == "running") }
+    /// Keep the first row's identity as more titles arrive, including while expanded.
+    struct InlineThought: Identifiable {
+        let first: Row
+        var captions: [String]
+        var id: String { first.id }
+    }
+
+    var inlineThoughts: [InlineThought] {
+        guard thinking != .hidden else { return [] }
+        var result: [InlineThought] = []
+        var joinsTitles = false
+        for step in steps where step.kind != "tool" {
+            // A warning can close this group without ending the thought streaming above it.
+            guard step.kind == "thinking", thinking == .shown || step.state == "running" else {
+                joinsTitles = false
+                continue
+            }
+            if let caption = step.thoughtCaption {
+                if caption.isEmpty { continue } // No words yet; keep the previous title.
+                if joinsTitles {
+                    result[result.count - 1].captions.append(caption)
+                } else {
+                    result.append(InlineThought(first: step, captions: [caption]))
+                }
+                joinsTitles = true
+            } else {
+                result.append(InlineThought(first: step, captions: []))
+                joinsTitles = false
+            }
+        }
+        return result
     }
 
     private var tools: [Row] { steps.filter { $0.kind == "tool" } }
@@ -82,6 +110,35 @@ struct Work: Identifiable, Equatable {
 }
 
 extension Row {
+    /// Like the Mac's ThinkingPayload.caption, only an explicit, plain title qualifies.
+    /// A short sentence, a link or a heading with a body still needs the Markdown view.
+    var thoughtCaption: String? {
+        guard text.utf8.count <= 400 else { return nil }
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if state == "running", line.isEmpty || line == "*" || line == "**" { return "" }
+        guard !line.contains(where: \.isNewline) else { return nil }
+        let title: Substring
+        if let match = line.wholeMatch(of: /\*\*([^*]+)\*{0,2}/) {
+            // A strong span may still be arriving, or have been cut off.
+            title = match.1
+        } else if let match = line.wholeMatch(of: /__([^_]+)__/) {
+            title = match.1
+        } else if let match = line.wholeMatch(of: /#{1,6}\s+(.+?)(?:\s+#+)?/) {
+            title = match.1
+        } else {
+            return nil
+        }
+        guard title.count <= 96, title.first != " ", title.last != " " else { return nil }
+        let caption = String(title)
+        // Only parse ambiguous titles: keep file_names, but don't print literal _emphasis_.
+        if title.contains(where: { "*_`[<\\&~".contains($0) }) {
+            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            guard let parsed = try? AttributedString(markdown: caption, options: options),
+                  parsed.characters.elementsEqual(title) else { return nil }
+        }
+        return caption
+    }
+
     /// A tool call in words, also from a pcode that sends none.
     var name: String {
         label ?? [title, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
@@ -127,7 +184,7 @@ enum TranscriptItem: Identifiable, Equatable {
         // A long one is folded.
         case .prompt(let row): 40 + min(row.text.utf8.count, 320)
         case .answer(let row), .note(let row): 40 + row.text.utf8.count
-        case .work(let work): 60 + work.inlineThoughts.reduce(0) { $0 + $1.text.utf8.count }
+        case .work(let work): 60 + work.inlineThoughts.reduce(0) { $0 + $1.first.text.utf8.count }
         }
     }
 
