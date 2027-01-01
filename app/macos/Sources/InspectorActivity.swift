@@ -80,6 +80,14 @@ struct ActivityEntry: Identifiable, Equatable, Sendable {
         let turnTitle: String?
         let entries: [ActivityEntry]
 
+        var summary: String {
+            let tools = entries.filter { $0.kind == .command }.count
+            let agents = entries.count - tools
+            return [tools > 0 ? "\(tools) \(tools == 1 ? "tool" : "tools")" : nil,
+                    agents > 0 ? "\(agents) \(agents == 1 ? "agent" : "agents")" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+
         var id: String {
             if let turnIndex { return "turn-\(turnIndex)" }
             return "turn-ungrouped"
@@ -176,26 +184,27 @@ struct ActivityEntry: Identifiable, Equatable, Sendable {
 
     /// Groups already-sorted settled entries by turn (preserving newest-turn-first order).
     static func turnGroups(from settledEntries: [ActivityEntry]) -> [TurnGroup] {
-        var groups: [TurnGroup] = []
-        for entry in settledEntries {
-            if let last = groups.last, last.turnIndex == entry.turnIndex {
-                let updated = TurnGroup(
-                    turnIndex: last.turnIndex,
-                    turnID: last.turnID ?? entry.turnID,
-                    turnTitle: last.turnTitle ?? entry.turnTitle,
-                    entries: last.entries + [entry]
-                )
-                groups[groups.count - 1] = updated
-            } else {
-                groups.append(TurnGroup(
-                    turnIndex: entry.turnIndex,
-                    turnID: entry.turnID,
-                    turnTitle: entry.turnTitle,
-                    entries: [entry]
-                ))
-            }
+        let grouped = Dictionary(grouping: settledEntries, by: \.turnIndex)
+        var seen = Set<Int?>()
+        return settledEntries.compactMap { entry in
+            guard seen.insert(entry.turnIndex).inserted, let rows = grouped[entry.turnIndex] else { return nil }
+            return TurnGroup(
+                turnIndex: entry.turnIndex,
+                turnID: rows.lazy.compactMap(\.turnID).first,
+                turnTitle: rows.lazy.compactMap(\.turnTitle).first,
+                entries: rows)
         }
-        return groups
+    }
+
+    /// Flat results so a failed child is findable even under a folded, successful parent.
+    static func failures(
+        agents: [InspectorAgentItem], commands: [InspectorCommandItem], filter: ActivityFilter,
+        includeWorkerCommands: Bool, toolFilter: ActivityToolFilter
+    ) -> [ActivityEntry] {
+        merged(
+            agents: agents.filter { $0.status == .failed },
+            commands: commands.filter { $0.failureNote != nil },
+            filter: filter, includeWorkerCommands: includeWorkerCommands, toolFilter: toolFilter)
     }
 
     /// How many agents and commands are still going: the tab's running indicator.
@@ -458,7 +467,7 @@ struct AgentSubtreeChip: View {
         guard isFolded else { return nil }
         switch rollup {
         case .waiting: return .pcodeAttention
-        case .failed: return .pcodeError
+        case .failed: return .secondary
         case .running: return .pcodeRunning
         case .settled, nil: return nil
         }
@@ -547,8 +556,7 @@ extension SessionPane {
 
 // MARK: - Shared row
 
-/// How loudly a row asks for attention. Settled fast successes recede so that running,
-/// failing and slow work stands out in a long list.
+/// Live work leads; settled rows share a quieter treatment, regardless of exit status.
 enum ActivityRowProminence: Equatable, Sendable {
     /// Settled and unremarkable: secondary text, faint duration.
     case quiet
@@ -589,14 +597,7 @@ enum ActivityRowProminence: Equatable, Sendable {
 
     var isQuiet: Bool { self == .quiet }
 
-    /// The status color washed over the row, if any.
-    var tint: Color? {
-        switch self {
-        case .failed: return .pcodeError
-        case .nonZeroExit: return .pcodeAttention
-        case .quiet, .normal, .running, .slow: return nil
-        }
-    }
+    var muted: Bool { self != .running }
 }
 
 /// A row's duration, right-aligned in monospaced digits. Slow ones read louder.
@@ -619,12 +620,26 @@ struct ActivityDurationText: View {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var activityRowHovered = false
+}
+
+/// Reveal secondary controls on hover, keeping keyboard and VoiceOver access in place.
+struct ActivitySecondaryAction: ViewModifier {
+    @Environment(\.activityRowHovered) private var hovered
+    @Environment(\.accessibilityShowButtonShapes) private var showButtons
+    @Environment(\.isFocused) private var focused
+
+    func body(content: Content) -> some View {
+        content.opacity(hovered || focused || showButtons ? 1 : 0.55)
+    }
+}
+
 /// An Activity row, its inset separator and optional expanded detail.
 struct ActivityCard<Header: View, Detail: View>: View {
     let isSelected: Bool
     let isExpanded: Bool
     let isFirst: Bool
-    var tint: Color?
     /// An outline row's tree lines; the header and detail sit to the right of them.
     var rails: ActivityRails?
     @ViewBuilder let header: () -> Header
@@ -633,6 +648,7 @@ struct ActivityCard<Header: View, Detail: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     /// The header as laid out: an open row's title can wrap, which moves its status mark.
     @State private var headerHeight: CGFloat?
+    @State private var hovered = false
 
     /// The rails with their elbow at the header's measured middle.
     private var placedRails: ActivityRails? {
@@ -658,14 +674,15 @@ struct ActivityCard<Header: View, Detail: View>: View {
                         .onChange(of: geometry.size.height) { headerHeight = $0 }
                 })
                 .padding(.leading, indent)
-                .background(tint.map { $0.opacity(isDark ? 0.10 : 0.07) } ?? .clear)
             if isExpanded {
                 Divider().opacity(0.5).padding(.leading, indent)
                 detail()
+                    .environment(\.activityRowHovered, hovered)
                     .background(Color.primary.opacity(isDark ? 0.025 : 0.02))
                     .padding(.leading, indent)
             }
         }
+        .onHover { hovered = $0 }
         .overlay {
             if let rails = placedRails {
                 ActivityRailsShape(rails: rails)
@@ -739,22 +756,27 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
     }
 
     var body: some View {
+        let muted = prominence.muted && !isExpanded
         Button(action: action) {
             HStack(alignment: .center, spacing: Self.spacing) {
-                status()
-
-                Image(systemName: kindSystemImage)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
-                    .accessibilityHidden(true)
+                Group {
+                    if prominence == .running {
+                        status()
+                    } else {
+                        Image(systemName: kindSystemImage)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 16, height: 14)
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(titleIsCode
                             ? .system(size: 11.5, design: .monospaced)
-                            : .system(size: 12, weight: .medium))
-                        .foregroundStyle(prominence.isQuiet && !isExpanded && subtitle == nil ? .secondary : .primary)
+                            : .system(size: 12, weight: muted ? .regular : .medium))
+                        .foregroundStyle(Color.primary.opacity(muted ? 0.78 : 1))
                         .lineLimit(isExpanded && !titleIsCode ? 3 : 1)
                         .truncationMode(.tail)
                     if let subtitle {
@@ -811,22 +833,32 @@ struct ActivityRowHeader<Status: View, Trailing: View>: View {
     private static var trailingPadding: CGFloat { 9 }
 }
 
-/// A small label chip in a row's trailing area: a worker id, `BG`, an exit code.
+/// A result is metadata, not a warning: even an expected search miss can exit nonzero.
+struct ActivityNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
+}
+
+/// A small label chip in a row's trailing area: a worker id or `BG`.
 struct ActivityChip: View {
     let text: String
-    var tint: Color?
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(text)
             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-            .foregroundStyle(tint ?? Color.secondary)
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 4.5)
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill((tint ?? Color.primary).opacity(colorScheme == .dark ? 0.14 : 0.09))
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09))
             )
     }
 }
@@ -858,6 +890,7 @@ struct InspectorActivityView: View {
     @State var selectedEntryID: String?
     /// A focus from the transcript whose agent or command the store doesn't have yet.
     @State private var pendingFocusEntryID: String?
+    @State private var failuresOnly = false
 
     // Agents (used by the extension in InspectorAgents.swift).
     @FocusState var focusedReplyAgentID: String?
@@ -979,11 +1012,19 @@ struct InspectorActivityView: View {
     }
 
     var body: some View {
-        let outline = AgentOutline(agents: agentsStore.agents)
-        let entries = entries(outline: outline)
+        let failures = ActivityEntry.failures(
+            agents: agentsStore.agents, commands: commandsStore.commands, filter: state.activityFilter,
+            includeWorkerCommands: includeWorkerCommands, toolFilter: state.activityToolFilter)
+        let filtering = failuresOnly && !failures.isEmpty
+        let outline = filtering
+            ? AgentOutline(nodes: failures.filter { $0.kind == .agent }.map {
+                AgentOutline.Node(id: $0.itemID, parentID: nil, status: .failed)
+            })
+            : AgentOutline(agents: agentsStore.agents)
+        let entries = filtering ? failures : entries(outline: outline)
         return GeometryReader { geometry in
             VStack(spacing: 0) {
-                toolbar(entries: entries, outline: outline)
+                toolbar(entries: entries, outline: outline, failureCount: failures.count, compact: geometry.size.width < 420)
                     .panelControlsInset()
                 Divider().opacity(0.6)
                 if let composer {
@@ -998,9 +1039,12 @@ struct InspectorActivityView: View {
             focusAgent(state.focusedAgentID)
             focusCommand(state.focusedCommandID)
         }
+        .onChange(of: failures.isEmpty) { if $0 { failuresOnly = false } }
+        .onChange(of: state.activityFilter) { _ in failuresOnly = false }
         .onChange(of: state.focusedAgentID) { focusAgent($0) }
         .onChange(of: state.focusedCommandID) { focusCommand($0) }
         .onChange(of: state.activityRevealToken) { _ in
+            failuresOnly = false
             focusAgent(state.focusedAgentID)
             focusCommand(state.focusedCommandID)
         }
@@ -1175,7 +1219,9 @@ struct InspectorActivityView: View {
         .accessibilityValue(activeToolFilter.title)
     }
 
-    private func toolbar(entries: [ActivityEntry], outline: AgentOutline) -> some View {
+    private func toolbar(
+        entries: [ActivityEntry], outline: AgentOutline, failureCount: Int, compact: Bool
+    ) -> some View {
         let activeCount = state.activityFilter == .agents ? agentsStore.activeCount
             : state.activityFilter == .commands ? entries.filter(\.isActive).count
             : ActivityEntry.activeCount(agents: agentsStore.agents, commands: commandsStore.commands)
@@ -1195,17 +1241,34 @@ struct InspectorActivityView: View {
 
             Spacer(minLength: 2)
 
-            if activeCount > 0 {
+            if activeCount > 0 && !failuresOnly {
                 HStack(spacing: 5) {
                     InspectorPulseDot(pulsing: true)
-                    Text("\(activeCount) running")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(activeCount) running").fixedSize()
+                        Text("\(activeCount)").fixedSize()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
                 }
                 .transition(.opacity)
                 .accessibilityElement(children: .combine)
+            }
+
+            if failureCount > 0 && !compact {
+                Button { failuresOnly.toggle() } label: {
+                    Text("\(failureCount) failed")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(failuresOnly ? .primary : .secondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 19)
+                        .background(Color.primary.opacity(failuresOnly ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(failuresOnly ? "Show all results" : "Show only failures and nonzero exits")
+                .accessibilityAddTraits(failuresOnly ? .isSelected : [])
             }
 
             if showToolFilterMenu {
@@ -1214,8 +1277,13 @@ struct InspectorActivityView: View {
 
             if !entries.isEmpty {
                 Menu {
+                    if compact && failureCount > 0 {
+                        Toggle("Failures and nonzero exits (\(failureCount))", isOn: $failuresOnly)
+                        Divider()
+                    }
                     Button("Expand All") {
                         withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) {
+                            setAllTurns(entries, expanded: true)
                             for row in displayRows(entries, outline: outline) {
                                 switch row {
                                 case .agent(let agent):
@@ -1228,6 +1296,7 @@ struct InspectorActivityView: View {
                     }
                     Button("Collapse All") {
                         withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) {
+                            setAllTurns(entries, expanded: false)
                             for row in displayRows(entries, outline: outline) {
                                 switch row {
                                 case .agent(let agent):
@@ -1290,7 +1359,8 @@ struct InspectorActivityView: View {
             let activeEntries = entries.filter(\.isActive)
             let settledEntries = entries.filter { !$0.isActive }
             let turnGroups = ActivityEntry.turnGroups(from: settledEntries)
-            let showTurnHeaders = turnGroups.filter { $0.turnIndex != nil }.count > 1
+            let newest = entries.compactMap(\.turnIndex).max()
+            let showTurnHeaders = !failuresOnly && turnGroups.contains { $0.turnIndex != nil && $0.turnIndex != newest }
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1310,22 +1380,20 @@ struct InspectorActivityView: View {
                                 case .command: return commandsStore.command(for: entry.itemID)?.status == .succeeded
                                 }
                             }
-                            sectionHeading(completed ? "Completed" : "History")
+                            sectionHeading(failuresOnly ? "Failures" : (completed ? "Completed" : "History"))
                                 .padding(.top, activeEntries.isEmpty ? 0 : 10)
                         }
                         ForEach(turnGroups) { group in
                             let hasHeader = showTurnHeaders && group.turnIndex != nil
                             let isFirstRun = activeEntries.isEmpty && group.id == turnGroups.first?.id
-                            if hasHeader, let turnIndex = group.turnIndex {
-                                turnGroupHeader(
-                                    turnIndex: turnIndex,
-                                    turnTitle: group.turnTitle,
-                                    turnID: group.turnID,
-                                    // At the very top the stack's own padding already spaces it.
-                                    topPadding: isFirstRun ? 6 : 10
-                                )
+                            if hasHeader, let index = group.turnIndex {
+                                let expanded = state.expandedActivityTurns[index] ?? (index == newest)
+                                turnGroupHeader(group, index: index, expanded: expanded)
+                                    .padding(.top, isFirstRun ? 0 : 6)
+                                if expanded { rows(group.entries, outline: outline) }
+                            } else {
+                                rows(group.entries, outline: outline, gapBefore: !showTurnHeaders || isFirstRun ? 0 : 10)
                             }
-                            rows(group.entries, outline: outline, gapBefore: !showTurnHeaders || hasHeader || isFirstRun ? 0 : 10)
                         }
                     }
                     .padding(8)
@@ -1356,45 +1424,60 @@ struct InspectorActivityView: View {
         }
     }
 
-    @ViewBuilder
-    private func turnGroupHeader(
-        turnIndex: Int, turnTitle: String?, turnID: String?, topPadding: CGFloat
-    ) -> some View {
-        let label: String = {
-            if let turnTitle, !turnTitle.isEmpty {
-                return "Turn \(turnIndex) · \(turnTitle)"
-            }
-            return "Turn \(turnIndex)"
-        }()
-        if let turnID, !turnID.isEmpty {
+    private func setAllTurns(_ entries: [ActivityEntry], expanded: Bool) {
+        let indices = Set(entries.compactMap(\.turnIndex))
+        guard !failuresOnly, indices.count > 1 else { return }
+        state.expandedActivityTurns.merge(indices.map { ($0, expanded) }) { _, new in new }
+        if !expanded {
+            state.focusedAgentID = nil
+            state.focusedCommandID = nil
+        }
+    }
+
+    private func turnGroupHeader(_ group: ActivityEntry.TurnGroup, index: Int, expanded: Bool) -> some View {
+        HStack(spacing: 6) {
             Button {
-                actions.scrollToTurn(turnID)
-            } label: {
-                HStack(spacing: 4) {
-                    Text(label)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
+                state.expandedActivityTurns[index] = !expanded
+                if expanded {
+                    // Remounting the inspector must not re-reveal a row the reader just hid.
+                    if let id = state.focusedAgentID, agentsStore.outlineTurnIndex(for: id) == index {
+                        state.focusedAgentID = nil
+                    }
+                    if let id = state.focusedCommandID, commandsStore.command(for: id)?.turnIndex == index {
+                        state.focusedCommandID = nil
+                    }
                 }
-                .padding(.horizontal, 2)
-                .padding(.top, topPadding)
-                .padding(.bottom, 4)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .frame(width: 10)
+                    Text(group.turnTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "Turn \(index)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text(group.summary)
+                        .font(.system(size: 10))
+                        .fixedSize()
+                }
+                .frame(height: 25)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Scroll transcript to Turn \(turnIndex)")
-        } else {
-            Text(label)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 2)
-                .padding(.top, topPadding)
-                .padding(.bottom, 4)
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .help(expanded ? "Collapse turn \(index)" : "Expand turn \(index)")
+            if let id = group.turnID, !id.isEmpty {
+                Button { actions.scrollToTurn(id) } label: {
+                    Image(systemName: "arrow.up.backward.square")
+                        .font(.system(size: 11))
+                        .frame(width: 20, height: 22)
+                }
+                .help("Scroll transcript to Turn \(index)")
+                .accessibilityLabel("Show turn \(index) in transcript")
+            }
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to id: String?, animated: Bool) {
@@ -1406,7 +1489,7 @@ struct InspectorActivityView: View {
         }
     }
 
-    /// A run of rows on one shared surface; `gapBefore` separates it from what's above.
+    /// A run of rows; `gapBefore` separates it from what's above.
     private func rows(
         _ entries: [ActivityEntry], outline: AgentOutline, gapBefore: CGFloat = 0
     ) -> some View {
@@ -1451,8 +1534,7 @@ struct InspectorActivityView: View {
         return ActivityCard(
             isSelected: selectedEntryID == ActivityEntry.id(command: item.id),
             isExpanded: isExpanded,
-            isFirst: isFirst,
-            tint: prominence.tint
+            isFirst: isFirst
         ) {
             ActivityRowHeader(
                 title: item.displayTitle,
@@ -1464,7 +1546,7 @@ struct InspectorActivityView: View {
                 statusLabel: Self.statusLabel(for: item),
                 isExpanded: isExpanded,
                 prominence: prominence,
-                status: { commandStatusIcon(for: item.status) },
+                status: { ProgressView().controlSize(.mini).tint(.pcodeRunning) },
                 trailing: {
                     if let parentWorkerID, !parentWorkerID.isEmpty {
                         ActivityChip(text: parentWorkerID)
@@ -1472,9 +1554,7 @@ struct InspectorActivityView: View {
                     if item.isShell && item.isBackgroundJob {
                         ActivityChip(text: "BG")
                     }
-                    if item.isShell, let code = item.exitCode, code != 0 {
-                        ActivityChip(text: "exit \(code)", tint: item.status == .failed ? .pcodeError : .pcodeAttention)
-                    }
+                    if let note = item.failureNote { ActivityNote(text: note) }
                     commandElapsedLabel(for: item)
                 },
                 action: { toggleCommand(item) }
@@ -1510,7 +1590,7 @@ struct InspectorActivityView: View {
         case .running: return "Running"
         case .succeeded: return "Succeeded"
         case .exitedNonZero: return item.exitCode.map { "Exited \($0)" } ?? "Exited non-zero"
-        case .failed: return "Failed"
+        case .failed: return item.exitCode.map { "Failed, exit \($0)" } ?? "Failed"
         }
     }
 
@@ -1599,11 +1679,12 @@ struct InspectorActivityView: View {
     /// agents above it so its row is in the list.
     private func focusAgent(_ targetID: String?) {
         guard let targetID else { return }
-        guard agentsStore.agents.contains(where: { $0.id == targetID }) else {
+        guard agentsStore.agent(for: targetID) != nil else {
             pendingFocusEntryID = ActivityEntry.id(agent: targetID)
             return
         }
         pendingFocusEntryID = nil
+        if let index = agentsStore.outlineTurnIndex(for: targetID) { state.expandedActivityTurns[index] = true }
         selectedEntryID = ActivityEntry.id(agent: targetID)
         expandedAgentIDs.insert(targetID)
         for ancestorID in agentsStore.ancestorIDs(of: targetID) {
@@ -1629,6 +1710,7 @@ struct InspectorActivityView: View {
             state.activityToolFilter = .all
         }
         pendingFocusEntryID = nil
+        if let index = command.turnIndex { state.expandedActivityTurns[index] = true }
         selectedEntryID = ActivityEntry.id(command: targetID)
         if !expandedCommandIDs.contains(targetID) {
             expandedCommandIDs.insert(targetID)

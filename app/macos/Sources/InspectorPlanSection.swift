@@ -14,6 +14,7 @@ struct InspectorPlanSection: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var headerHovered = false
+    @State private var interacting = false
     /// Lit briefly when the plan shortcut points here instead of floating a second copy.
     @State private var highlighted = false
 
@@ -40,7 +41,17 @@ struct InspectorPlanSection: View {
             .overlay(PlanRevealHighlight(isOn: highlighted))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Plan")
-            .onAppear { state.setPlanSurface(.activity, mounted: true) }
+            .onAppear {
+                state.updatePlanDisclosure(complete: PlanProgress.isComplete(items), interacting: false)
+                state.setPlanSurface(.activity, mounted: true)
+            }
+            .onHover { inside in
+                interacting = inside
+                state.updatePlanDisclosure(complete: PlanProgress.isComplete(items), interacting: inside)
+            }
+            .onChange(of: PlanProgress.isComplete(items)) { _, complete in
+                state.updatePlanDisclosure(complete: complete, interacting: interacting)
+            }
             .onDisappear { state.setPlanSurface(.activity, mounted: false) }
             .onChange(of: state.planRevealToken) { _, _ in
                 PlanRevealHighlight.flash($highlighted, reduceMotion: reduceMotion)
@@ -51,6 +62,7 @@ struct InspectorPlanSection: View {
     // MARK: - Header
 
     private func header(_ items: [PlanItem]) -> some View {
+        let complete = PlanProgress.isComplete(items)
         return Button {
             withAnimation(Motion.disclosure(reduceMotion: reduceMotion)) { state.isPlanExpanded.toggle() }
         } label: {
@@ -61,17 +73,22 @@ struct InspectorPlanSection: View {
                     .rotationEffect(.degrees(state.isPlanExpanded ? 90 : 0))
                     .frame(width: 10)
 
-                Text("Plan")
+                if complete {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Text(complete ? "Plan complete" : "Plan")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
 
                 Spacer(minLength: 6)
 
-                PlanProgressBar(
-                    fraction: PlanProgress.fraction(items) ?? 0,
-                    tint: PlanProgress.isComplete(items) ? .secondary : .pcodeRunning)
-                    .frame(width: 76, height: 3)
-                    .accessibilityHidden(true)
+                if !complete {
+                    PlanProgressBar(fraction: PlanProgress.fraction(items) ?? 0, tint: .pcodeRunning)
+                        .frame(width: 76, height: 3)
+                        .accessibilityHidden(true)
+                }
                 Text(PlanProgress.countLabel(items))
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)

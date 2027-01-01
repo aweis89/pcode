@@ -26,7 +26,7 @@ Click any sub-agent row to expand its detail card in place:
 
 - Summary bar with total tool count, token usage (`12.4k tok`), git branch name for an isolated worktree worker (`task-w1`; see [worker worktrees](../tools.md#worker-worktrees)), and **Show in Transcript**.
 - Full brief (collapsible when different from the row title) and the worker's own live **Plan (n/m)** checklist.
-- Live **Activity** stream showing the worker's streamed text, thinking, and every nested tool call in order (with a red failure count if any call failed). It opens automatically while the worker runs and stays open after completion if you were watching. File links inside open directly in [Files](files.md).
+- Live **Activity** stream showing the worker's streamed text, thinking, and every nested tool call in order (with a count of failed calls). It opens automatically while the worker runs and stays open after completion if you were watching. File links inside open directly in [Files](files.md).
 - Rendered Markdown **Report** once finished, with clickable file links, copyable code blocks, and automatic loading of large spilled reports from disk.
 
 ### Answering and steering without interrupting the parent
@@ -50,7 +50,9 @@ Because nested workers are managed by their own parent rather than the session's
 
 The **Tools** view logs every shell command, background job, MCP call, external tool, and `!command` run (see [`!command`](../commands.md#running-a-command-yourself-command)). File edits stay in [Files](files.md) and reads stay in [the transcript](transcript.md).
 
-Active workers and running commands stay pinned under **Active** in start order so rows do not shuffle while you read. Finished work groups by turn (newest turn first; click a turn header to jump there in the transcript). Fast successful commands (under 10 seconds) visually recede so running work, slow commands, non-zero exits (tinted orange with `exit N`), and failures (tinted red) stand out.
+Active workers and running commands stay pinned under **Active** in start order. Finished work groups by turn, newest first. Click a turn heading to expand or collapse it, or use the arrow at the right to jump to the transcript. Older turns start folded; Activity remembers your choices for the session.
+
+A small `exit N` or `failed` beside the duration marks nonzero exits and failed calls, including attempts that later succeeded on retry. Click the **failed** count to isolate those rows in the current view, then click again to return. In narrow panels, use **… → Failures and nonzero exits**.
 
 When a session uses multiple tool types, calls multiple MCP servers, or runs tools inside sub-agents, the toolbar filter menu adds:
 
@@ -71,6 +73,8 @@ Run `/jobs` in the composer for the **Jobs** sheet (**Watch** / **Unwatch**, **S
 ## Size-weighted Plan progress
 
 When the agent creates a plan, a **Plan** section pins above the activity list across every filter (**All**, **Sub-agents**, **Tools**) and scrolls internally around the active or next blocked step so long checklists never push workers off screen.
+
+Collapse the plan to keep just the current step visible. Finished plans fold to **Plan complete** unless you explicitly opened the checklist or are still pointing at it.
 
 The progress bar weights steps by size (`S` = 1, `M` = 3, `L` = 8, unsized steps counted as `M`), credits an in-progress step at half its weight, and leaves cancelled steps out, while the `n/m` header stays a plain step count.
 

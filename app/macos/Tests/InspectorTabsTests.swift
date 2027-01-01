@@ -612,7 +612,7 @@ struct InspectorTabsTests {
     func nestedSubAgentsFormHierarchyWithoutDuplicatingParentToolCalls() {
         let store = InspectorAgentsStore()
         let t0 = Date(timeIntervalSince1970: 2_000)
-
+        store.apply(.turnStarted(prompt: "Coordinate", isSide: false, runID: "first"), now: t0)
         store.apply(
             .toolStarted(
                 callID: "root-1",
@@ -624,6 +624,7 @@ struct InspectorTabsTests {
             ),
             now: t0
         )
+        store.apply(.turnStarted(prompt: "Delegate", isSide: false, runID: "second"), now: t0)
         store.apply(
             .toolStarted(
                 callID: "child-1",
@@ -651,6 +652,8 @@ struct InspectorTabsTests {
         #expect(AgentOutline(agents: store.agents).rows(under: "root-1").map(\.agentID)
             == ["root-1", "child-1"])
         #expect(store.ancestorIDs(of: "child-1") == ["root-1"])
+        #expect(store.agent(for: "child-1")?.turnIndex == 2)
+        #expect(store.outlineTurnIndex(for: "child-1") == 1)
         // Nested sub-agent is rendered as a child agent card, not duplicated as a plain tool row.
         #expect(store.agent(for: "root-1")?.nestedCalls.isEmpty == true)
         #expect(store.agent(for: "child-1")?.nestedCalls.count == 1)
@@ -2088,6 +2091,7 @@ struct InspectorTabsTests {
         #expect(groups[0].turnIndex == 2)
         #expect(groups[0].turnID == "turn-2")
         #expect(groups[0].turnTitle == "Second turn prompt")
+        #expect(groups[0].summary == "1 tool · 1 agent")
         #expect(groups[0].entries.map(\.id) == ["agent:agent-2a", "command:cmd-2b"])
         #expect(groups[1].turnIndex == 1)
         #expect(groups[1].turnID == "turn-1")
@@ -2135,16 +2139,39 @@ struct InspectorTabsTests {
         #expect(P.forCommand(status: .succeeded, elapsedSeconds: nil) == .quiet)
         #expect(P.forCommand(status: .succeeded, elapsedSeconds: 65) == .slow)
         #expect(P.forCommand(status: .running, elapsedSeconds: nil) == .running)
-        // A failure stays loud however quick it was, and however slow.
+        // Preserve the outcome without emphasizing the whole row.
         #expect(P.forCommand(status: .exitedNonZero, elapsedSeconds: 0.1) == .nonZeroExit)
         #expect(P.forCommand(status: .failed, elapsedSeconds: 30) == .failed)
-        #expect(P.nonZeroExit.tint == .pcodeAttention)
-        #expect(P.failed.tint == .pcodeError)
-        #expect(P.quiet.tint == nil && P.slow.tint == nil && P.running.tint == nil)
+        #expect(P.nonZeroExit.muted && P.failed.muted && P.quiet.muted)
+        #expect(!P.running.muted)
     }
 
     @Test
-    func agentProminenceNeverQuiet() {
+    func failureFilterIncludesNonzeroExitsAndNestedFailuresWithinScope() {
+        let commands = [
+            InspectorCommandItem(id: "exit", command: "check", status: .exitedNonZero, exitCode: 90),
+            InspectorCommandItem(id: "retry", command: "check", status: .succeeded),
+            InspectorCommandItem(id: "child", parentCallID: "worker", command: "test", status: .failed),
+            InspectorCommandItem(id: "live", command: "build"),
+        ]
+        let agents = [
+            InspectorAgentItem(id: "worker", role: "review", status: .completed),
+            InspectorAgentItem(id: "nested", parentAgentID: "worker", role: "check", status: .failed),
+        ]
+        func matches(_ filter: ActivityFilter, workers: Bool = false) -> Set<String> {
+            Set(ActivityEntry.failures(
+                agents: agents, commands: commands, filter: filter,
+                includeWorkerCommands: workers, toolFilter: .all).map(\.itemID))
+        }
+        #expect(commands.compactMap(\.failureNote) == ["exit 90", "failed"])
+        #expect(matches(.all) == ["exit", "nested"])
+        #expect(matches(.agents) == ["nested"])
+        #expect(matches(.commands) == ["exit"])
+        #expect(matches(.commands, workers: true) == ["exit", "child"])
+    }
+
+    @Test
+    func agentProminenceTracksActivity() {
         typealias P = ActivityRowProminence
         #expect(P.forAgent(status: .running) == .running)
         #expect(P.forAgent(status: .waiting) == .running)
