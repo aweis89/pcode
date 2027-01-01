@@ -245,6 +245,30 @@ struct UsageEstimateTests {
         #expect(store.windows(forModel: model).first?.isEstimated == false)
     }
 
+    @Test @MainActor func aPlanThatStopsReportingLimitsShowsWhereToLookInstead() throws {
+        let scratch = ScratchLedger()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        scratch.add(ts: t0.timeIntervalSince1970 - 60, cost: 10, provider: "openai-codex")
+        let answer = #"{"provider":"openai-codex","windows":[],"manage_url":"https://chatgpt.com/#settings/Usage"}"#
+        let limits = ProviderUsage(
+            provider: "openai-codex",
+            windows: [UsageWindow(
+                key: "5h", label: "5h", usedPercent: 40, resetAt: t0.timeIntervalSince1970 + 3600)])
+        var results = [limits, try JSONDecoder().decode(ProviderUsage.self, from: Data(answer.utf8))]
+        let store = UsageStore(ttl: 300, cacheDefaults: nil, ledger: scratch.ledger) { _, _, done in
+            done(.success(results.removeFirst()))
+        }
+        let model = "openai-codex:gpt-6.2-sol"
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
+        #expect(store.windows(forModel: model).count == 1)
+
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(301))
+        #expect(store.windows(forModel: model).isEmpty)
+        let shown = try #require(store.displayUsage(forProvider: "openai-codex"))
+        #expect(shown.manageURL?.host() == "chatgpt.com")
+        #expect(store.errorByProvider["openai-codex"] == nil)
+    }
+
     @Test @MainActor func baselinesSurviveReloadAndClearOnAccountSwitch() throws {
         let scratch = ScratchLedger()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)

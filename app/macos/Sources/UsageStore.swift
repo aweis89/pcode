@@ -346,17 +346,26 @@ struct ProviderUsage: Equatable, Codable {
     let windows: [UsageWindow]
     let groups: [UsageGroup]?
     let email: String?
+    /// Where the provider shows this plan's usage, when it doesn't tell pcode (ChatGPT).
+    let manageURL: URL?
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, windows, groups, email
+        case manageURL = "manage_url"
+    }
 
     init(
         provider: String,
         windows: [UsageWindow],
         groups: [UsageGroup]? = nil,
-        email: String? = nil
+        email: String? = nil,
+        manageURL: URL? = nil
     ) {
         self.provider = provider
         self.windows = windows
         self.groups = groups
         self.email = email
+        self.manageURL = manageURL
     }
 
     static func normalizedEmail(_ raw: String?) -> String? {
@@ -697,7 +706,7 @@ final class UsageStore: ObservableObject {
     nonisolated static func displayName(for provider: String) -> String {
         switch provider {
         case "claude": return "Claude Code"
-        case "openai-codex": return "Codex"
+        case "openai-codex": return "ChatGPT"
         case "antigravity": return "Antigravity"
         case "grok": return "Grok Build"
         default: return provider
@@ -707,7 +716,7 @@ final class UsageStore: ObservableObject {
     nonisolated static func shortName(for provider: String) -> String {
         switch provider {
         case "claude": return "Claude"
-        case "openai-codex": return "Codex"
+        case "openai-codex": return "ChatGPT"
         case "antigravity": return "AGY"
         case "grok": return "Grok"
         default: return provider
@@ -1010,7 +1019,11 @@ final class UsageStore: ObservableObject {
                 switch result {
                 case .success(let usage):
                     let email = usage.displayEmail
-                    if usage.hasLimits {
+                    if usage.hasLimits || usage.manageURL != nil {
+                        if !usage.hasLimits {
+                            // Limits read before the provider stopped telling.
+                            self.clearBaselines(profileID: requestProfileID, provider: provider)
+                        }
                         let existingEmail = isCurrent
                             ? (self.usageByProvider[provider]?.displayEmail
                                 ?? ProviderUsage.normalizedEmail(self.emailByProvider[provider]))
@@ -1271,7 +1284,8 @@ final class UsageStore: ObservableObject {
                     provider: provider,
                     windows: usage.windows.map { project($0, group: nil) },
                     groups: usage.groups,
-                    email: usage.email)
+                    email: usage.email,
+                    manageURL: usage.manageURL)
             }
             if projected != usage {
                 estimated[provider] = projected

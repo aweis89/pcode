@@ -290,6 +290,48 @@ def test_a_push_carries_uncommitted_work_and_never_overwrites_work_done_there(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("arrives", [True, False])
+def test_a_chatgpt_login_made_here_ends_up_there(short_home, config_dir, monkeypatch, arrives):
+    from pcode import codex_login
+    from pcode.envs.cli import login_chatgpt
+
+    login = codex_login.Credentials(
+        client_id="client",
+        subject="subject",
+        access_token="access",
+        refresh_token="refresh",
+        id_token="id",
+        scopes=["chatgpt.tokens.use.direct"],
+        expires_at=9999999999,
+        ext_agent_host_id="here",
+    )
+
+    async def signed_in(**_):
+        return login
+
+    revoked = []
+    monkeypatch.setattr(codex_login, "login_for_transfer", signed_in)
+    monkeypatch.setattr("pcode.chatgpt_oauth.revoke", lambda *args: revoked.append(args) or True)
+    there = short_home / auth.REMOTE_CONFIG / "chatgpt-credentials.json"
+    if not arrives:
+        there.parent.mkdir(parents=True)
+        (there.parent / "chatgpt-host.json").write_text("damaged")
+    env = LocalProvider("t", {"path": str(short_home), "pcode_command": PCODE})
+    if arrives:
+        assert asyncio.run(login_chatgpt(env)) == 0
+        saved = json.loads(there.read_text())
+        assert saved["refresh_token"] == "refresh"
+        assert saved["ext_agent_host_id"].startswith("urn:uuid:")
+        assert there.stat().st_mode & 0o777 == 0o600
+        assert not revoked
+    else:
+        with pytest.raises(EnvError) as raised:
+            asyncio.run(login_chatgpt(env))
+        assert "access" not in str(raised.value) and not there.exists()
+        assert revoked == [("client", "refresh")]
+    assert not codex_login.have_credentials()
+
+
 def test_a_session_starts_in_an_environment_and_attaches_over_the_bridge(
     repo, short_home, config_dir, monkeypatch
 ):

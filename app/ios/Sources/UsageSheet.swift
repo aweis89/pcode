@@ -30,9 +30,9 @@ struct UsageSheet: View {
 
     private var emptyDescription: String {
         if gateway.usageProfiles.count > 1, let active = activeProfile {
-            return "Claude, Codex, Antigravity and Grok subscriptions signed in for \(active.name) on your Mac show here."
+            return "Claude, Antigravity and Grok subscriptions signed in for \(active.name) on your Mac show here."
         }
-        return "Claude, Codex, Antigravity and Grok subscriptions signed in on your Mac show here."
+        return "Claude, Antigravity and Grok subscriptions signed in on your Mac show here."
     }
 
     var body: some View {

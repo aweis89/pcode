@@ -423,8 +423,8 @@ def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsy
     assert not any("API value" in line for line in usage.claude_lines(claude_text, now=now))
 
     # No plan meter is available. Never substitute an estimate from the ledger.
-    with pytest.raises(usage.UsageUnavailable, match="ChatGPT settings"):
-        usage.usage_summary("openai-codex")
+    monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["default"])
+    assert usage.usage_summary("openai-codex")["windows"] == []
     assert not any("API value" in line for line in usage.codex_usage())
 
     r5_iso = datetime.fromtimestamp(now + 2 * 3600, tz=UTC).isoformat()

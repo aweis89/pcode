@@ -92,10 +92,13 @@ def test_claude_usage_needs_the_claude_extra(monkeypatch):
         usage.claude_usage()
 
 
-def test_chatgpt_usage_directs_to_settings():
+def test_chatgpt_usage_directs_to_settings(monkeypatch):
+    with pytest.raises(usage.UsageUnavailable, match="/login openai-codex"):
+        usage.codex_usage()
+    monkeypatch.setattr("pcode.accounts.configured_profiles", lambda _: ["work"])
     assert "chatgpt.com" in usage.codex_usage()[0]
-    with pytest.raises(usage.UsageUnavailable, match="ChatGPT settings"):
-        usage.codex_usage_summary()
+    summary = usage.usage_summary("openai-codex")
+    assert summary["windows"] == [] and summary["manage_url"].startswith("https://chatgpt.com/")
 
 
 def _script(path: Path, body: str) -> str:
@@ -332,7 +335,7 @@ def test_report_keeps_going_when_one_provider_fails(monkeypatch):
     assert usage.usage_report() == [
         "Claude Code",
         "  No Claude Code login.",
-        "Codex",
+        "ChatGPT",
         "  Plan: plus",
         "Antigravity",
         "  Gemini Models (5h): 10% used",

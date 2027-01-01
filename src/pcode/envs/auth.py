@@ -6,8 +6,9 @@ provider says how its login reaches an environment, never the environment:
 - API-key providers (`anthropic`, `openai`, `google`, `openrouter`, ... every
   `pcode.models.ENV_PROVIDERS` entry): their variables, from this terminal's
   environment.
-- `openai-codex`: never copy ChatGPT credentials between hosts. Each user-controlled
-  host needs its own sign-in and host ID.
+- `openai-codex`: this machine's login is never copied, as two machines refreshing one
+  token sign each other out. `pcode env login NAME openai-codex` signs in here, in the
+  browser, and sends that new session there.
 - `google-cloud`: the Application Default Credentials file and project.
 - `claude`, `antigravity`: their CLIs keep logins in this machine's keychain,
   so nothing is copied; the official login runs in the environment instead

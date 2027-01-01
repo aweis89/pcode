@@ -71,8 +71,10 @@ from pcode.conversation_tree import ConversationTree
 from pcode.diagnostics import (
     error_details,
     mixed_code_error,
+    plan_error_message,
     provider_context,
     quota_message,
+    refused,
     transient,
     transport_types,
 )
@@ -2616,6 +2618,10 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
 
     if is_google_refresh_error(error):
         return f"Google Cloud credentials expired. {GOOGLE_CLOUD_LOGIN_HINT}"
+    if (plan := plan_error_message(error)) is not None:
+        return plan
+    if (reason := refused(error)) is not None:
+        return f"The provider refused this request (HTTP 403): {reason}"
     if "Credential" in name or "Authentication" in name:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:

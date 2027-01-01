@@ -144,6 +144,8 @@ def _error_details(error: BaseException, seen: set[int]) -> dict:
         result["setting"] = setting
     body = getattr(error, "body", None)
     if isinstance(body, dict):
+        if isinstance(body.get("detail"), str):
+            result["provider_detail"] = redact(body["detail"])[:4000]
         detail = body.get("error", body)
         if isinstance(detail, dict):
             for key in ("message", "code", "param", "type"):
@@ -266,7 +268,76 @@ def provider_context(model) -> dict[str, str]:
     return result
 
 
+# https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
+CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage"
+PLAN_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+PLAN_INVALID_USER_CODE = "subscription_sharing_invalid_user"
+_PLAN_BUSY = (
+    "ChatGPT could not check your plan just now. Your sign-in is fine; retry in a few minutes."
+)
+_PLAN_UNAUTHORIZED = (
+    "OpenAI did not authorize Pcode for this ChatGPT request. Signing in again won't help; "
+    "choose another model with /model. See the saved session diagnostics."
+)
+_PLAN_MESSAGES = {
+    PLAN_LIMIT_CODE: (
+        "ChatGPT usage limit reached, for your plan or for Pcode. Review it at "
+        f"{CHATGPT_USAGE_URL}, or choose another model with /model."
+    ),
+    PLAN_INVALID_USER_CODE: (
+        "ChatGPT did not accept this sign-in. Retry; if it keeps failing, run "
+        "`/login openai-codex`."
+    ),
+    "subscription_sharing_user_not_eligible": (
+        "This ChatGPT account or workspace can't use its plan in Pcode. Signing in again "
+        "won't help; choose another model with /model."
+    ),
+    "subscription_sharing_usage_unavailable": _PLAN_BUSY,
+    "subscription_sharing_user_unavailable": _PLAN_BUSY,
+    "subscription_sharing_unsupported_capability": (
+        "ChatGPT plans don't support something in this request{param}. Choose another model "
+        "with /model. See the saved session diagnostics."
+    ),
+    "subscription_sharing_route_not_supported": _PLAN_UNAUTHORIZED,
+    "chatpass_v2_scope_not_authorized": _PLAN_UNAUTHORIZED,
+    "chatpass_v2_invalid_authorization_context": _PLAN_UNAUTHORIZED,
+}
+
+
+def _details(error: BaseException):
+    detail = error_details(error)
+    while detail:
+        yield detail
+        detail = detail.get("cause", detail.get("context", {}))
+
+
+def plan_error_code(error: BaseException) -> str | None:
+    """Why OpenAI refused a ChatGPT plan request, when it is one of its documented codes."""
+    codes = (detail.get("provider_code") for detail in _details(error))
+    return next((code for code in codes if code in _PLAN_MESSAGES), None)
+
+
+def plan_error_message(error: BaseException) -> str | None:
+    code = plan_error_code(error)
+    if code is None:
+        return None
+    param = next((d["provider_param"] for d in _details(error) if d.get("provider_param")), "")
+    return _PLAN_MESSAGES[code].replace("{param}", f" ({param[:100]})" if param else "")
+
+
+def refused(error: BaseException) -> str | None:
+    """What the provider said with a 403, where a new sign-in would change nothing.
+
+    OpenAI turns away a plan request before it has an error code with `{"detail": ...}`.
+    """
+    for detail in _details(error):
+        if detail.get("status") == 403 and "provider_detail" in detail:
+            return detail["provider_detail"]
+    return None
+
+
 QUOTA_MARKERS = (
+    PLAN_LIMIT_CODE,
     "insufficient_quota",
     "no credits remaining",
     "credit balance is too low",
