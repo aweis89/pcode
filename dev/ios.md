@@ -206,9 +206,18 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language
   wait until it is clear what they are (`MarkdownBlock.parse(isStreaming:)`).
-- **Both apps use `MarkdownSettler` and `RevealQueue`** (`app/shared/Streaming`). The phone's
-  parser marks safe blank lines; a list can continue across one. `TextReveal` moves a mask over
-  newly appended prose, not the text itself. A replacement or final row shows immediately.
+- **Both apps use `MarkdownSettler`, `RevealQueue` and `SmoothScrollGlide`** (`app/shared/Streaming`).
+  The phone's parser marks safe blank lines; a list can continue across one.
+- **An answer is written out in reading order** (`AnswerReveal`). One queue covers all its blocks: a
+  mask uncovers each text, and markers, tables and figures show once the text above them has. What
+  was there when the reader came is not written out again. SwiftUI sets a text's new width up to a
+  frame after its new content, so a changed width means measure again, not a rotation.
+- **Following scrolls in one motion** (`PageGlide`), which sets the scroll view's offset itself.
+  Animating `ScrollPosition` for each line restarted the motion each time, with jumps of up to 70 points
+  in a frame. `TranscriptOpeningTests` samples every frame; set `TEST_RUNNER_PCODE_SCROLL_TRACE` to a
+  path to keep the samples.
+- **120 Hz needs `CADisableMinimumFrameDurationOnPhone`** in `Info.plist`. Without it iPhones hold
+  display links to 60 Hz. The simulator always runs at 60, so check this on a phone.
 - **It scrolls along only from the end.** An answer is read from the "Worked"
   line above it (`TranscriptItem.reading`): a finished one opens there, and one coming in stops
   following there, once, instead of running off the top. Latest goes on past it.

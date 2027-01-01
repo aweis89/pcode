@@ -17,8 +17,8 @@ summary is in [docs/transcript.md](../docs/transcript.md#how-far-behind-the-mode
 
 ## At current model speeds
 
-These timings are for the Mac. The iPhone uses the same reveal queue, but measures lines with
-UIKit and scrolls with SwiftUI rather than the Mac's `SmoothScrollGlide`.
+These timings are for the Mac. The iPhone uses the same reveal queue and scroll glide
+(`AnswerReveal`, `PageGlide`), but measures lines with UIKit and gets its text in batches every 0.1 s.
 
 Live thought bodies use the same open ink sweep as prose in `typed`. The benchmark models
 prose, not the timing of thought deltas or their transition into folded rows.

@@ -13,7 +13,7 @@ struct TranscriptView: View {
     }
 
     /// Not observed: it changes with every frame of a scroll.
-    private final class Place {
+    @MainActor private final class Place {
         /// As it is now.
         var extent: Extent?
         /// The reader asked for the very top, with older turns still to come.
@@ -23,6 +23,8 @@ struct TranscriptView: View {
         var awaited: String?
         /// Where that scroll goes.
         var target: CGFloat?
+
+        let glide = PageGlide()
 
         func wait(for id: String?) { (awaited, target) = (id, nil) }
     }
@@ -80,8 +82,6 @@ struct TranscriptView: View {
     @State private var start: Mark?
     /// The answer that following has stopped at or been sent past. Each stops it once.
     @State private var passed: String?
-    /// On the way to where `held` begins, which older turns coming in above would throw off.
-    @State private var isStopping = false
     /// The answer the view rests at since following stopped there, until the reader moves it.
     @State private var held: String?
     @State private var lastResize: ContinuousClock.Instant?
@@ -268,7 +268,9 @@ struct TranscriptView: View {
                             item.id == reading?.start
                                 ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
                         } action: { mark in
-                            if let mark { start = mark }
+                            guard let mark else { return }
+                            start = mark
+                            place.glide.stop?.y = mark.y
                         }
                 }
                 if let opening { bubble(opening, isFirst: items.isEmpty) }
@@ -299,6 +301,7 @@ struct TranscriptView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.content))
+            .background { PageFinder { [place] in place.glide.page = $0 } }
             // Not before it is where reading starts, or it is seen to jump there.
             .opacity(isLanding ? 0 : 1)
         }
@@ -334,13 +337,15 @@ struct TranscriptView: View {
             if held != nil, let start, new.room == old.room, new.offset < old.offset, new.left > old.left,
                new.top < start.y - Self.nearEnd { held = nil }
             guard isFollowing, hasLanded else { return }
-            if new.text > old.text, let reading, stops(at: reading, in: new) {
-                stop(at: reading)
-            } else if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
-                // Follow incoming lines at the reveal's pace, not in network-sized jumps.
-                withAnimation(.linear(duration: RevealQueue.openCatchUpSeconds)) {
-                    position.scrollTo(edge: .bottom)
-                }
+            let stop = reading.flatMap { stops(at: $0, in: new) ? $0 : nil }
+            if new.text != old.text, new.room == old.room, !reduceMotion, place.glide.page != nil,
+               place.glide.isActive || new.text > old.text && transcript?.isWorking == true {
+                // Follow incoming lines in one motion, not in network-sized jumps.
+                place.glide.stop = stop.flatMap { reading in start.map { ($0.y, { rest(at: reading) }) } }
+                place.glide.follow()
+            } else if new.text > old.text, let stop {
+                rest(at: stop)
+                position.scrollTo(id: stop.start, anchor: .top)
             } else if old.text != new.text || old.room != new.room {
                 position.scrollTo(edge: .bottom)
             } else if new.offset < old.offset, new.left > Self.nearEnd {
@@ -355,8 +360,10 @@ struct TranscriptView: View {
         }
         .onScrollPhaseChange { _, phase in
             isMoving = phase != .idle
+            place.glide.isSuspended = isMoving
             switch phase {
             case .tracking, .interacting:
+                place.glide.cancel()
                 isFollowing = false
                 place.wantsTop = false
                 held = nil
@@ -365,6 +372,8 @@ struct TranscriptView: View {
                 // Not after a jump of our own: the text may have grown past it.
                 if isScrolling { isFollowing = isAtEnd }
                 isScrolling = false
+                // The text may have grown past where a jump went.
+                if isFollowing, hasLanded, !reduceMotion, transcript?.isWorking == true { place.glide.follow() }
             default: break
             }
         }
@@ -571,20 +580,11 @@ struct TranscriptView: View {
         return extent.top <= start.y && extent.top + extent.left > start.y
     }
 
-    private func stop(at reading: TranscriptItem.Reading) {
+    /// Following ends here, for the reader to go on from.
+    private func rest(at reading: TranscriptItem.Reading) {
         isFollowing = false
         passed = reading.answer
         held = reading.answer
-        isStopping = true
-        withAnimation(reduceMotion ? nil : .linear(duration: RevealQueue.openCatchUpSeconds)) {
-            position.scrollTo(id: reading.start, anchor: .top)
-        }
-        Task {
-            // A scroll to the end already under way can carry on a line or two past it.
-            try? await Task.sleep(for: .seconds(RevealQueue.openCatchUpSeconds + 0.1))
-            if held == reading.answer { position.scrollTo(id: reading.start, anchor: .top) }
-            isStopping = false
-        }
     }
 
     /// Where to start reading: a finished answer, under its line of work, else what is
@@ -642,7 +642,7 @@ struct TranscriptView: View {
     /// Not under a moving finger. Nor while following an answer still coming in, which scrolls
     /// by itself all the time, at the end and far from what is missing.
     private var canLayOutOlder: Bool {
-        hasLanded && laidOut != .all && !isMoving && !isStopping && !(isFollowing && transcript?.isWorking == true)
+        hasLanded && laidOut != .all && !isMoving && !(isFollowing && transcript?.isWorking == true)
     }
 
     /// Cancelled when `canLayOutOlder` no longer holds, and run again once it does.
@@ -706,6 +706,7 @@ struct TranscriptView: View {
     private func scrollToEnd() {
         isFollowing = true
         held = nil
+        place.glide.stop = nil
         withAnimation { position.scrollTo(edge: .bottom) }
     }
 

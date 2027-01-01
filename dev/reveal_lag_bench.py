@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SOURCE = Path(__file__).parents[1] / "app/macos/Sources/TranscriptStreaming.swift"
+SOURCE = Path(__file__).parents[1] / "app/shared/Streaming"
 SPEEDS = ["60", "80", "110", "128", "170", "200", "255", "330", "800"]
 
 PRELUDE = """\
@@ -147,13 +147,11 @@ for speed in CommandLine.arguments.dropFirst().compactMap(Double.init) {
 
 
 def main() -> None:
-    source = SOURCE.read_text()
-    queue = (SOURCE.parents[2] / "shared/Streaming/RevealQueue.swift").read_text()
-    start = source.index("struct SmoothScrollGlide:")
-    end = source.index("/// Per-frame Markdown block differ")
+    files = ("RevealQueue.swift", "SmoothScrollGlide.swift")
+    pacing = "".join((SOURCE / name).read_text() for name in files)
     with tempfile.TemporaryDirectory() as folder:
         program = Path(folder) / "main.swift"
-        program.write_text(PRELUDE + queue + source[start:end] + DRIVER)
+        program.write_text(PRELUDE + pacing + DRIVER)
         binary = Path(folder) / "bench"
         subprocess.run(["swiftc", "-O", str(program), "-o", str(binary)], check=True)
         subprocess.run([str(binary), *(sys.argv[1:] or SPEEDS)], check=True)

@@ -1,13 +1,22 @@
 import Foundation
 
-/// A cache for one running answer. The server can replace a row as well as append to it.
+/// A cache for one running answer, and what writes it out.
+/// The server can replace a row as well as append to it.
 /// Finished answers bypass this cache and get one definitive, non-streaming parse.
-final class AnswerStream {
+@MainActor final class AnswerStream {
     private let settler = MarkdownSettler()
     private var settled: [MarkdownBlock] = []
+    /// Goes on for a moment after the answer is complete.
+    let reveal = AnswerReveal()
+    /// An answer longer than this was there before the reader came.
+    private static let beginning = 240
 
     func blocks(for markdown: String) -> [MarkdownBlock] {
         let bytes = markdown.utf8
+        let isFirst = settler.fullMarkdown.isEmpty
+        if isFirst ? bytes.count <= Self.beginning : !bytes.elementsEqual(settler.fullMarkdown.utf8) {
+            reveal.isLive = true
+        }
         if !bytes.starts(with: settler.fullMarkdown.utf8) {
             settler.reset()
             settled.removeAll()

@@ -6,10 +6,15 @@ import UIKit
 struct MarkdownText: View, Equatable {
     let markdown: String
     /// More of it is still to come.
-    var isStreaming = false
+    let isStreaming: Bool
     /// What the Mac says of the files it shows (`Row.media`).
-    var media: [MediaFile]?
+    let media: [MediaFile]?
     @State private var stream: AnswerStream?
+
+    init(markdown: String, isStreaming: Bool = false, media: [MediaFile]? = nil) {
+        (self.markdown, self.isStreaming, self.media) = (markdown, isStreaming, media)
+        _stream = State(initialValue: isStreaming ? AnswerStream() : nil)
+    }
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.isStreaming == b.isStreaming && a.markdown == b.markdown && a.media == b.media
@@ -18,9 +23,10 @@ struct MarkdownText: View, Equatable {
     var body: some View {
         let blocks = isStreaming ? stream?.blocks(for: markdown) : nil
         BlockStack(blocks: blocks ?? MarkdownBlock.parse(markdown, isStreaming: isStreaming), isStreaming: isStreaming)
-            .onChange(of: isStreaming, initial: true) { _, running in
-                if running != (stream != nil) { stream = running ? AnswerStream() : nil }
+            .onChange(of: isStreaming) { _, running in
+                if running { stream = AnswerStream() } else { stream?.reveal.finishText() }
             }
+            .environment(\.answerReveal, stream?.reveal)
             .textSelection(.enabled)
             .environment(\.answerFiles, AnswerFiles(media, isStreaming: isStreaming))
     }
@@ -65,14 +71,22 @@ struct RenderedBlock: View, Equatable {
 
     var body: some View {
         switch block {
+        // These are written out, and a list's markers each wait for their own turn.
+        case .text, .heading, .list: content
+        default: content.revealsInTurn()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch block {
         case .text(let text):
-            TranscriptText(text: MarkdownText.inline(text), spacing: 2, isGrowing: isGrowing)
+            TranscriptText(text: MarkdownText.inline(text), spacing: 2)
         case .heading(let level, let text):
             TranscriptText(text: MarkdownText.inline(text), style: level < 3 ? .title3 : .headline, weight: .semibold)
                 .padding(.top, isFirst ? 0 : 7)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
-            ListBlock(items: items, isGrowing: isGrowing)
+            ListBlock(items: items)
         case .table(let table):
             TableBlock(table: table, isGrowing: isGrowing).equatable()
         case .code(let language, let code, let isOpen):
@@ -163,7 +177,6 @@ private extension MarkdownCallout {
 
 private struct ListBlock: View {
     let items: [MarkdownBlock.Item]
-    let isGrowing: Bool
     @Environment(\.answerFiles) private var files
 
     var body: some View {
@@ -176,11 +189,12 @@ private struct ListBlock: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 12, alignment: .trailing)
-                        TranscriptText(text: MarkdownText.inline(text), spacing: 2, isGrowing: isGrowing && index == items.count - 1)
+                            .revealsInTurn()
+                        TranscriptText(text: MarkdownText.inline(text), spacing: 2)
                     }
                     .accessibilityElement(children: .combine)
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, file in
-                        AnswerFile(reference: file, isAlone: false).padding(.leading, 20)
+                        AnswerFile(reference: file, isAlone: false).padding(.leading, 20).revealsInTurn()
                     }
                 }
                 .padding(.leading, CGFloat(min(item.depth, 4)) * 18)
