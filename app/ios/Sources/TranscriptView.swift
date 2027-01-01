@@ -13,7 +13,7 @@ struct TranscriptView: View {
     }
 
     /// Not observed: it changes with every frame of a scroll.
-    private final class Place {
+    @MainActor private final class Place {
         /// As it is now.
         var extent: Extent?
         /// The reader asked for the very top, with older turns still to come.
@@ -23,6 +23,10 @@ struct TranscriptView: View {
         var awaited: String?
         /// Where that scroll goes.
         var target: CGFloat?
+
+        let glide = PageGlide()
+        /// Was following when a finger came down, which may only be a tap.
+        var wasFollowing = false
 
         func wait(for id: String?) { (awaited, target) = (id, nil) }
     }
@@ -53,7 +57,20 @@ struct TranscriptView: View {
     @State private var isTyping = false
     @State private var isDictating = false
     @State private var inspector = SessionInspector()
+    @State private var detailWidth: CGFloat = 0
+    @State private var sideThread = ""
+    @State private var isSideTyping = false
+    @State private var sideDetent: PresentationDetent = .medium
+    @State private var sidePicked: MessageQuote?
+    @State private var sideToast: SideReadyNotice?
+    @State private var referenceSessionDraft: ReferenceDraft?
     @State private var picked: MessageQuote?
+
+    private struct ReferenceDraft: Identifiable {
+        let id = UUID()
+        let project: String?
+        let text: String
+    }
     @State private var forkTarget: ForkTarget?
     /// The fork to open once the sheet that made it is gone.
     @State private var forked: String?
@@ -80,8 +97,6 @@ struct TranscriptView: View {
     @State private var start: Mark?
     /// The answer that following has stopped at or been sent past. Each stops it once.
     @State private var passed: String?
-    /// On the way to where `held` begins, which older turns coming in above would throw off.
-    @State private var isStopping = false
     /// The answer the view rests at since following stopped there, until the reader moves it.
     @State private var held: String?
     @State private var lastResize: ContinuousClock.Instant?
@@ -98,19 +113,48 @@ struct TranscriptView: View {
             thinking: thinking)
     }
 
+    private var sideInColumn: Bool {
+        detailWidth >= SessionInspector.sideSplitThreshold
+    }
+
+    private var sideColumnWidth: CGFloat {
+        SessionInspector.sideColumnWidth(for: detailWidth)
+    }
+
+    private var canUseSide: Bool {
+        gateway.hasAsides && transcript?.ended == nil && launch == nil
+    }
+
     var body: some View {
         let items = conversationItems
         // Keep the column in our own layout: a system inspector can dismiss itself
         // during rotation before the window has reported its new width.
+        // Measure the full detail container before the split so opening `/btw` never
+        // oscillates its own `>= 880 pt` docking threshold.
         HStack(spacing: 0) {
             conversation(items).opensSources(of: session)
             if inspector.showsColumn {
                 Divider()
-                InspectorColumn(title: panelTitle(items), close: { inspector.close() }) { panelContent(items) }
-                    .frame(width: 340)
-                    .background(Color(.secondarySystemBackground))
+                if inspector.panel == .side, let transcript {
+                    SideThreadView(
+                        session: session,
+                        transcript: transcript,
+                        thread: $sideThread,
+                        isDocked: true,
+                        isTyping: $isSideTyping,
+                        onClose: { closeSide() },
+                        onQuoteToMain: { addQuoteToMain($0) },
+                        onReferenceInNewSession: { openReferenceSession($0) }
+                    )
+                    .frame(width: sideColumnWidth)
+                } else {
+                    InspectorColumn(title: panelTitle(items), close: { inspector.close() }) { panelContent(items) }
+                        .frame(width: 340)
+                        .background(Color(.secondarySystemBackground))
+                }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -121,6 +165,15 @@ struct TranscriptView: View {
                         ? { startFork(turn: nil, excerpt: nil) } : nil)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if canUseSide {
+                    SideThreadButton(
+                        isOpen: inspector.panel == .side && (inspector.showsColumn || inspector.showsSheet),
+                        runningCount: transcript?.runningSideCount ?? 0,
+                        unreadCount: transcript?.unreadSideCount ?? 0,
+                        threadCount: transcript?.sideThreads.count ?? 0,
+                        action: { toggleSide() }
+                    )
+                }
                 if let changes = transcript?.changes, !changes.isEmpty {
                     ChangesButton(changes: changes, isWorking: transcript?.isWorking == true) {
                         inspector.show(.changes)
@@ -143,6 +196,12 @@ struct TranscriptView: View {
             }
         }
         .sheet(isPresented: $showingUsage) { UsageSheet() }
+        .sheet(item: $referenceSessionDraft) { draft in
+            NewSessionView(initialProject: draft.project, initialText: draft.text) { newSession in
+                referenceSessionDraft = nil
+                onOpen(newSession)
+            }
+        }
         // The fork takes this view's place. Doing that under a sheet still closing leaves the
         // sheet up, emptied and ready to fork again.
         .sheet(item: $forkTarget, onDismiss: openFork) { target in
@@ -151,21 +210,74 @@ struct TranscriptView: View {
                 forkTarget = nil
             }
         }
-        .sheet(isPresented: $inspector.showsSheet, onDismiss: { inspector.sheetClosed() }) {
+        .sheet(isPresented: $inspector.showsInspectorSheet, onDismiss: { inspector.sheetClosed() }) {
             InspectorSheet(
-                session: session, title: panelTitle(items), isWide: sizeClass == .regular, inspector: $inspector
+                session: session, title: panelTitle(items), isWide: sizeClass == .regular,
+                inspector: $inspector
             ) { panelContent(items) }
         }
-        .onChange(of: roomForInspector, initial: true) { _, inColumn in inspector.place(inColumn: inColumn) }
+        .sheet(isPresented: $inspector.showsSideSheet) {
+            if let transcript {
+                SideThreadView(
+                    session: session,
+                    transcript: transcript,
+                    thread: $sideThread,
+                    isDocked: false,
+                    isTyping: $isSideTyping,
+                    onClose: { closeSide() },
+                    onQuoteToMain: { addQuoteToMain($0) },
+                    onReferenceInNewSession: { openReferenceSession($0) }
+                )
+                .presentationDetents([.medium, .large], selection: $sideDetent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .onChange(of: roomForInspector, initial: true) { _, inColumn in
+            inspector.place(inColumn: inColumn, sideInColumn: sideInColumn)
+        }
+        .onChange(of: sideInColumn, initial: true) { _, docked in
+            inspector.place(inColumn: roomForInspector, sideInColumn: docked)
+        }
+        .onChange(of: isSideTyping) { _, typing in
+            if typing, inspector.showsSideSheet {
+                sideDetent = .large
+            }
+        }
+        .onChange(of: gateway.sideReadyNotice) { _, notice in
+            guard let notice, notice.session == gateway.key(session) else { return }
+            let viewingThatThread = inspector.panel == .side
+                && (inspector.showsColumn || inspector.showsSheet)
+                && sideThread == notice.thread
+            if viewingThatThread {
+                gateway.markSideThreadRead(notice.thread, in: session)
+                gateway.sideReadyNotice = nil
+            } else {
+                sideToast = notice
+            }
+        }
+        .task(id: sideToast) {
+            guard sideToast != nil, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+            sideToast = nil
+        }
+        .focusedSceneValue(\.sideThread, canUseSide ? SideThreadActions(
+            toggle: { toggleSide() },
+            next: { nextSideThread() },
+            canNext: inspector.panel == .side
+                && (inspector.showsColumn || inspector.showsSheet)
+                && (transcript?.sideThreads.count ?? 0) > (sideThread.isEmpty ? 0 : 1)
+        ) : nil)
         .environment(\.quoteSelection, transcript?.ended == nil ? $picked : nil)
+        .environment(\.sideQuoteSelection, canUseSide ? $sidePicked : nil)
         .onChange(of: picked) { _, quote in
             guard let quote else { return }
             picked = nil
-            guard let transcript, transcript.ended == nil else { return }
-            gateway.addQuote(quote, to: session)
-            gateway.foldQuestion(in: session)
-            inspector.close()
-            isTyping = true
+            addQuoteToMain(quote)
+        }
+        .onChange(of: sidePicked) { _, quote in
+            guard let quote else { return }
+            sidePicked = nil
+            addQuoteToSide(quote)
         }
         .task(id: canLayOutOlder) { await layOutOlder() }
         .task(id: gateway.isTranscriptCurrent) {
@@ -234,6 +346,7 @@ struct TranscriptView: View {
                         canEdit: gateway.canEdit && gateway.status == .connected
                             && transcript?.ended == nil && transcript?.preview == nil && !gateway.isSubmittingEdit(for: session),
                         canQuote: transcript?.ended == nil,
+                        canSideQuote: canUseSide,
                         toFinish: item.id == reading?.answer ? toFinish : nil,
                         ci: item.id == reading?.answer ? transcript?.ciLine : nil,
                         open: { inspector.show(.work($0)) },
@@ -256,6 +369,13 @@ struct TranscriptView: View {
                                 try? await Task.sleep(for: .milliseconds(150))
                                 isTyping = true
                             }
+                        },
+                        sideQuote: { text in
+                            guard let quote = MessageQuote(text, from: .prompt) else { return }
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                addQuoteToSide(quote)
+                            }
                         })
                         .onGeometryChange(for: Mark?.self) { [below] geometry in
                             item.id == below || item.id == items[first].id
@@ -268,7 +388,9 @@ struct TranscriptView: View {
                             item.id == reading?.start
                                 ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
                         } action: { mark in
-                            if let mark { start = mark }
+                            guard let mark else { return }
+                            start = mark
+                            place.glide.stop?.y = mark.y
                         }
                 }
                 if let opening { bubble(opening, isFirst: items.isEmpty) }
@@ -299,6 +421,7 @@ struct TranscriptView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.content))
+            .background { PageFinder { [place] in place.glide.page = $0 } }
             // Not before it is where reading starts, or it is seen to jump there.
             .opacity(isLanding ? 0 : 1)
         }
@@ -334,13 +457,14 @@ struct TranscriptView: View {
             if held != nil, let start, new.room == old.room, new.offset < old.offset, new.left > old.left,
                new.top < start.y - Self.nearEnd { held = nil }
             guard isFollowing, hasLanded else { return }
-            if new.text > old.text, let reading, stops(at: reading, in: new) {
-                stop(at: reading)
-            } else if new.text > old.text, new.room == old.room, transcript?.isWorking == true, !reduceMotion {
-                // Follow incoming lines at the reveal's pace, not in network-sized jumps.
-                withAnimation(.linear(duration: RevealQueue.openCatchUpSeconds)) {
-                    position.scrollTo(edge: .bottom)
-                }
+            let stop = reading.flatMap { stops(at: $0, in: new) ? $0 : nil }
+            if new.text != old.text, new.room == old.room, !reduceMotion, place.glide.page != nil,
+               place.glide.isActive || new.text > old.text && transcript?.isWorking == true {
+                // Follow incoming lines in one motion, not in network-sized jumps.
+                place.glide.stop = stop.flatMap { reading in start.map { ($0.y, { rest(at: reading) }) } }
+                place.glide.follow()
+            } else if new.text > old.text, let stop {
+                rest(at: stop)
             } else if old.text != new.text || old.room != new.room {
                 position.scrollTo(edge: .bottom)
             } else if new.offset < old.offset, new.left > Self.nearEnd {
@@ -355,19 +479,27 @@ struct TranscriptView: View {
         }
         .onScrollPhaseChange { _, phase in
             isMoving = phase != .idle
+            place.glide.isSuspended = isMoving
             switch phase {
             case .tracking, .interacting:
+                place.glide.cancel()
+                place.wasFollowing = phase == .tracking && (isFollowing || place.wasFollowing)
                 isFollowing = false
                 place.wantsTop = false
                 held = nil
                 isScrolling = true
             case .idle:
                 // Not after a jump of our own: the text may have grown past it.
-                if isScrolling { isFollowing = isAtEnd }
+                // The page can trail the end by more than `nearEnd` while text comes in fast.
+                if isScrolling { isFollowing = isAtEnd || place.wasFollowing }
+                place.wasFollowing = false
                 isScrolling = false
+                // The text may have grown past where a jump went.
+                if isFollowing, hasLanded, !reduceMotion, transcript?.isWorking == true { place.glide.follow() }
             default: break
             }
         }
+        .onDisappear { place.glide.cancel() }
         .onChange(of: transcript?.isLoaded == true, initial: true) { _, isLoaded in
             guard isLoaded, !hasLanded else { return }
             laidOut = tail(of: items)
@@ -411,8 +543,37 @@ struct TranscriptView: View {
         }
         .overlay(alignment: .top) {
             // Over the text, not above it: the reader's place must not move.
-            if transcript?.isLoaded == true, !gateway.isTranscriptCurrent,
-               gateway.status != .connected || transcript?.preview == nil && isSlow { staleNotice }
+            VStack(spacing: 6) {
+                if transcript?.isLoaded == true, !gateway.isTranscriptCurrent,
+                   gateway.status != .connected || transcript?.preview == nil && isSlow { staleNotice }
+                if let sideToast {
+                    Button {
+                        let target = sideToast.thread
+                        self.sideToast = nil
+                        gateway.sideReadyNotice = nil
+                        openSide(thread: target, focusInput: false)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.sideThread)
+                            Text("Side answer ready")
+                                .font(.footnote.weight(.medium))
+                            Text("View")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.sideThread)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .glassEffect()
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .accessibilityIdentifier("side ready toast")
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: sideToast)
         }
         // A bar, so text fades out behind it. Keep one structurally stable `Composer` when
         // folded or with no question so arriving/clearing questions never interrupt typing or dictation.
@@ -462,7 +623,9 @@ struct TranscriptView: View {
                         Composer(
                             session: session, isWorking: transcript.isWorking && transcript.preview == nil,
                             hasEnded: transcript.ended != nil, choice: transcript.choice,
-                            isTyping: $isTyping, isDictating: $isDictating, onSent: followToEnd)
+                            isTyping: $isTyping, isDictating: $isDictating,
+                            onSideCommand: canUseSide ? { handleSideCommand($0, files: $1, quotes: $2) } : nil,
+                            onSent: followToEnd)
                     }
                 }
                 .frame(maxWidth: 760)
@@ -478,6 +641,8 @@ struct TranscriptView: View {
         case .work(let work):
             let summary = current(work, in: items).summary
             return summary.isEmpty ? "Steps" : summary
+        case .side:
+            return "Side Thread"
         case nil: return ""
         }
     }
@@ -493,7 +658,122 @@ struct TranscriptView: View {
         case .work(let work):
             WorkSteps(work: current(work, in: items)).environment(\.quoteSource, .activity)
                 .opensSources(of: session)
+        case .side:
+            if let transcript {
+                SideThreadView(
+                    session: session,
+                    transcript: transcript,
+                    thread: $sideThread,
+                    isDocked: false,
+                    isTyping: $isSideTyping,
+                    onClose: { closeSide() },
+                    onQuoteToMain: { addQuoteToMain($0) },
+                    onReferenceInNewSession: { openReferenceSession($0) }
+                )
+            }
         case nil: EmptyView()
+        }
+    }
+
+    // MARK: - Side thread actions
+
+    private func toggleSide() {
+        if inspector.panel == .side, inspector.showsColumn || inspector.showsSheet {
+            closeSide()
+            return
+        }
+        let asides = transcript?.asides ?? []
+        let saved = gateway.sideSelectedThread[gateway.key(session)]
+        let validSaved = saved.flatMap { id in
+            id.isEmpty || asides.contains(where: { $0.effectiveThread == id }) ? id : nil
+        }
+        let chosen = validSaved ?? SideAside.latestThread(from: asides) ?? ""
+        openSide(thread: chosen, focusInput: chosen.isEmpty)
+    }
+
+    private func openSide(thread wanted: String, focusInput: Bool) {
+        guard canUseSide else { return }
+        sideToast = nil
+        if gateway.sideReadyNotice?.thread == wanted { gateway.sideReadyNotice = nil }
+        sideThread = wanted
+        gateway.sideSelectedThread[gateway.key(session)] = wanted
+        isTyping = false
+        sideDetent = focusInput ? .large : .medium
+        inspector.show(.side)
+        if !wanted.isEmpty { gateway.markSideThreadRead(wanted, in: session) }
+        if focusInput {
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                isSideTyping = true
+            }
+        }
+    }
+
+    private func closeSide() {
+        isSideTyping = false
+        inspector.close()
+    }
+
+    private func nextSideThread() {
+        guard let next = SideAside.nextThread(after: sideThread, in: transcript?.asides ?? []) else { return }
+        sideThread = next
+        gateway.sideSelectedThread[gateway.key(session)] = next
+        gateway.markSideThreadRead(next, in: session)
+    }
+
+    private func handleSideCommand(_ argument: String, files: [Attachment], quotes: [MessageQuote]) {
+        if argument.isEmpty && files.isEmpty {
+            if !quotes.isEmpty {
+                for quote in quotes { gateway.addSideQuote(quote, to: session, thread: "") }
+                openSide(thread: "", focusInput: true)
+            } else {
+                let asides = transcript?.asides ?? []
+                let chosen = SideAside.latestThread(from: asides) ?? ""
+                openSide(thread: chosen, focusInput: true)
+            }
+            return
+        }
+        openSide(thread: "", focusInput: false)
+        Task {
+            let (newThread, _) = await gateway.askSideDirect(
+                in: session, argument: argument, files: files, quotes: quotes)
+            if let newThread, !newThread.isEmpty,
+               sideThread.isEmpty, inspector.panel == .side,
+               inspector.showsColumn || inspector.showsSideSheet {
+                sideThread = newThread
+                gateway.sideSelectedThread[gateway.key(session)] = newThread
+            }
+        }
+    }
+
+    private func addQuoteToMain(_ quote: MessageQuote) {
+        guard let transcript, transcript.ended == nil else { return }
+        gateway.addQuote(quote, to: session)
+        gateway.foldQuestion(in: session)
+        if !inspector.activePanelInColumn { inspector.close() }
+        isSideTyping = false
+        isTyping = true
+    }
+
+    private func addQuoteToSide(_ quote: MessageQuote) {
+        guard canUseSide else { return }
+        let targetThread: String
+        if inspector.panel == .side, inspector.showsColumn || inspector.showsSheet {
+            targetThread = sideThread
+        } else {
+            targetThread = ""
+        }
+        gateway.addSideQuote(quote, to: session, thread: targetThread)
+        openSide(thread: targetThread, focusInput: true)
+    }
+
+    private func openReferenceSession(_ text: String) {
+        let projectPath = gateway.sessions.first(where: { $0.isNamed(session) })?.projectPath
+        if !inspector.activePanelInColumn { closeSide() }
+        Task {
+            // Wait for sheet dismissal on iPhone/portrait iPad before presenting NewSessionView.
+            if !sideInColumn { try? await Task.sleep(for: .milliseconds(350)) }
+            referenceSessionDraft = ReferenceDraft(project: projectPath, text: text)
         }
     }
 
@@ -572,20 +852,13 @@ struct TranscriptView: View {
         return extent.top <= start.y && extent.top + extent.left > start.y
     }
 
-    private func stop(at reading: TranscriptItem.Reading) {
+    /// Following ends here, for the reader to go on from.
+    private func rest(at reading: TranscriptItem.Reading) {
         isFollowing = false
         passed = reading.answer
         held = reading.answer
-        isStopping = true
-        withAnimation(reduceMotion ? nil : .linear(duration: RevealQueue.openCatchUpSeconds)) {
-            position.scrollTo(id: reading.start, anchor: .top)
-        }
-        Task {
-            // A scroll to the end already under way can carry on a line or two past it.
-            try? await Task.sleep(for: .seconds(RevealQueue.openCatchUpSeconds + 0.1))
-            if held == reading.answer { position.scrollTo(id: reading.start, anchor: .top) }
-            isStopping = false
-        }
+        // Also when it is there already, or SwiftUI goes back to the end on a rotation.
+        position.scrollTo(id: reading.start, anchor: .top)
     }
 
     /// Where to start reading: a finished answer, under its line of work, else what is
@@ -643,7 +916,7 @@ struct TranscriptView: View {
     /// Not under a moving finger. Nor while following an answer still coming in, which scrolls
     /// by itself all the time, at the end and far from what is missing.
     private var canLayOutOlder: Bool {
-        hasLanded && laidOut != .all && !isMoving && !isStopping && !(isFollowing && transcript?.isWorking == true)
+        hasLanded && laidOut != .all && !isMoving && !(isFollowing && transcript?.isWorking == true)
     }
 
     /// Cancelled when `canLayOutOlder` no longer holds, and run again once it does.
@@ -707,6 +980,7 @@ struct TranscriptView: View {
     private func scrollToEnd() {
         isFollowing = true
         held = nil
+        place.glide.stop = nil
         withAnimation { position.scrollTo(edge: .bottom) }
     }
 
@@ -727,6 +1001,7 @@ private struct ItemView: View {
     let canFork: Bool
     let canEdit: Bool
     let canQuote: Bool
+    let canSideQuote: Bool
     /// The session, when this is the answer it ends in.
     let toFinish: Session?
     /// What CI says of the work it ends in.
@@ -735,6 +1010,7 @@ private struct ItemView: View {
     let fork: (Row) -> Void
     let edit: (Row) -> Void
     let quote: (String) -> Void
+    let sideQuote: (String) -> Void
 
     var body: some View {
         switch item {
@@ -742,7 +1018,8 @@ private struct ItemView: View {
             PromptBubble(
                 text: row.text, media: row.media,
                 onEdit: canEdit && row.turn?.isEmpty == false ? { edit(row) } : nil,
-                onQuote: canQuote ? quote : nil)
+                onQuote: canQuote ? quote : nil,
+                onSideQuote: canSideQuote ? sideQuote : nil)
         case .work(let work): WorkLine(work: work) { open(work) }
         case .answer(let row):
             VStack(alignment: .leading, spacing: 2) {
@@ -878,12 +1155,19 @@ struct PromptBubble: View {
     private let text: String
     private let quotes: [PromptQuote]
     private let files: [SentMessage.File]
+    private let tint: Color
+    private let leadingInset: CGFloat
     private let onEdit: (() -> Void)?
     private let onQuote: ((String) -> Void)?
+    private let onSideQuote: ((String) -> Void)?
     @State private var isOpen = false
     @Environment(\.colorScheme) private var scheme
 
-    init(text: String, media: [MediaFile]? = nil, onEdit: (() -> Void)? = nil, onQuote: ((String) -> Void)? = nil) {
+    init(
+        text: String, media: [MediaFile]? = nil, tint: Color = .accentColor,
+        leadingInset: CGFloat = 44, onEdit: (() -> Void)? = nil,
+        onQuote: ((String) -> Void)? = nil, onSideQuote: ((String) -> Void)? = nil
+    ) {
         let parts = PromptQuote.split(of: text)
         // A picture named in a quote wasn't sent with this message.
         let message = SentMessage(parts?.text ?? text, media: media)
@@ -891,8 +1175,11 @@ struct PromptBubble: View {
         quotes = parts?.quotes ?? []
         self.text = message.text
         files = message.files
+        self.tint = tint
+        self.leadingInset = leadingInset
         self.onEdit = onEdit
         self.onQuote = onQuote
+        self.onSideQuote = onSideQuote
     }
 
     /// About what fits in the folded lines. Exact is not worth measuring for.
@@ -937,7 +1224,7 @@ struct PromptBubble: View {
         .padding(.horizontal, 14)
         .padding(.vertical, answers == nil ? 10 : 12)
         .background(
-            Color.accentColor.opacity(
+            tint.opacity(
                 answers == nil
                     ? (scheme == .dark ? 0.3 : 0.14)
                     : (scheme == .dark ? 0.20 : 0.09)
@@ -946,7 +1233,7 @@ struct PromptBubble: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.16), lineWidth: answers == nil ? 0 : 0.5)
+                .strokeBorder(tint.opacity(scheme == .dark ? 0.22 : 0.16), lineWidth: answers == nil ? 0 : 0.5)
         )
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
         .contextMenu {
@@ -961,12 +1248,15 @@ struct PromptBubble: View {
                     if let onQuote, !text.isEmpty {
                         Button("Add to Message", systemImage: "text.quote") { onQuote(text) }
                     }
+                    if let onSideQuote, !text.isEmpty {
+                        Button("Ask in Side Thread", systemImage: "arrow.turn.down.right") { onSideQuote(text) }
+                    }
                 }
             }
         }
         .frame(maxWidth: 540, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 44)
+        .padding(.leading, leadingInset)
     }
 }
 

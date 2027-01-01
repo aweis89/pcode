@@ -35,7 +35,6 @@ from pcode.cache_settings import ProviderCacheSettings, model_settings
 from pcode.cache_warnings import CacheBustReporting
 from pcode.capability_notice import LoadedCapabilityDetails
 from pcode.claude_sdk import ClaudeWorkspace
-from pcode.compaction import compact_tool
 from pcode.delegation import DelegationReporting, stream_child_activity
 from pcode.ext import EXTENSION_GUIDE, ExtensionCapabilities
 from pcode.filesystem import DisplayFileSystem
@@ -732,10 +731,6 @@ def create_coder(
     )
     # Steering mid-delegation reaches the parent; the child keeps working.
     own_capabilities.append(BackgroundDelegation())
-    # Automatic compaction runs on the conversation's own turns, never a worker's.
-    offered = load_preferences().get("compact_tool", SETTINGS["compact_tool"].default)
-    if delegation_depth == 0 and offered == "on":
-        own_capabilities.append(compact_tool())
     # A worker's reader is its parent, which gets its report.
     if delegation_depth == 0:
         own_capabilities.append(user_message_tool())

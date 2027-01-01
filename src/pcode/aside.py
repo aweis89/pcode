@@ -679,9 +679,17 @@ class Asides:
                 self.items[:] = [aside for aside in self.items if aside.thread != asked[0].thread]
                 excess -= 1
 
-    def cancel(self) -> int:
-        """Stop every running side question; returns how many were stopped."""
-        tasks = [task for task in self._tasks.values() if not task.done()]
+    def cancel(self, thread: str = "") -> int:
+        """Stop running side questions (one `thread`, or all); returns how many were stopped."""
+        if thread:
+            ids = {aside.id for aside in self.items if aside.thread == thread}
+            tasks = [
+                task
+                for identity, task in self._tasks.items()
+                if identity in ids and not task.done()
+            ]
+        else:
+            tasks = [task for task in self._tasks.values() if not task.done()]
         for task in tasks:
             if not task.cancelling():
                 task.cancel()

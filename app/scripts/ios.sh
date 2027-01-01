@@ -4,7 +4,8 @@
 #   ios.sh run    build, install and launch it, connected to `pcode mobile` on this Mac
 #   ios.sh device   sign it, install it on paired iPhones and iPads and launch it, connected to
 #                 `pcode mobile` through `tailscale serve` (dev/ios.md)
-#   ios.sh test   run its unit tests, locally unless PCODE_BUILD_ON requests GitHub
+#   ios.sh test   run its unit tests, locally unless PCODE_BUILD_ON requests GitHub.
+#                 ONLY=<Suite> or ONLY='<Suite>/<test>()' runs just that, always locally
 #   ios.sh ui-test   tap through it against PCODE_MOBILE_URL. It sends messages to
 #                 the first session listed: use a throwaway one (dev/ios.md)
 #
@@ -122,7 +123,7 @@ for _, _, name, udid in sorted(found.values()):
     exit "$failed"
 fi
 
-if [ "$command" = test ] && [ -z "${PCODE_IOS_DEVICE:-}" ]; then
+if [ "$command" = test ] && [ -z "${PCODE_IOS_DEVICE:-}${ONLY:-}" ]; then
     rc=0
     /usr/bin/python3 ../scripts/remote_mac.py ios-test || rc=$?
     [ "$rc" = 75 ] || exit "$rc"
@@ -165,11 +166,18 @@ test)
     rm -rf "$derived/tests.xcresult"
     rc=0
     # Collecting diagnostics after a failure takes ten minutes and nobody reads them.
-    build test -only-testing:PcodeMobileTests -collect-test-diagnostics never \
+    build test "-only-testing:PcodeMobileTests${ONLY:+/$ONLY}" -collect-test-diagnostics never \
         -resultBundlePath "$derived/tests.xcresult" || rc=$?
     # `-quiet` names the tests that failed, but not why.
     [ "$rc" = 0 ] || xcrun xcresulttool get test-results summary --path "$derived/tests.xcresult" |
         grep -E '"(failureText|testIdentifierString)"' || true
+    # A name that matches nothing passes.
+    if [ "$rc" = 0 ] && [ -n "${ONLY:-}" ] &&
+        xcrun xcresulttool get test-results summary --path "$derived/tests.xcresult" |
+        grep -Eq '"totalTestCount" : 0,?$'; then
+        echo "No test matches ONLY=$ONLY" >&2
+        rc=1
+    fi
     exit "$rc"
     ;;
 ui-test)

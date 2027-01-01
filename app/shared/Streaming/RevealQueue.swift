@@ -174,6 +174,12 @@ struct RevealQueue {
         entries[idx].setExtent(targetExtent, at: now)
     }
 
+    /// At least this much of the row shows already, as its text was laid out again.
+    mutating func advance(itemID: String, to progress: CGFloat) {
+        guard let idx = entries.firstIndex(where: { $0.itemID == itemID }) else { return }
+        entries[idx].progress = max(entries[idx].progress, progress)
+    }
+
     mutating func rename(_ itemID: String, to newID: String) {
         guard let idx = entries.firstIndex(where: { $0.itemID == itemID }) else { return }
         entries[idx].itemID = newID

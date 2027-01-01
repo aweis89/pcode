@@ -2,6 +2,8 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var quoteSelection: Binding<MessageQuote?>?
+    @Entry var sideQuoteSelection: Binding<MessageQuote?>?
+    @Entry var quoteActionTitle = "Add to Message"
     @Entry var quoteSource: PromptQuote.Origin = .reply
     @Entry var isBlockQuote = false
 }
@@ -14,7 +16,6 @@ struct TranscriptText: UIViewRepresentable {
     var monospaced = false
     var spacing: CGFloat = 0
     var secondary = false
-    var isGrowing = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -31,6 +32,8 @@ struct TranscriptText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.picked = context.environment.quoteSelection
+        context.coordinator.sidePicked = context.environment.sideQuoteSelection
+        context.coordinator.quoteActionTitle = context.environment.quoteActionTitle
         context.coordinator.source = context.environment.quoteSource
         context.coordinator.openURL = context.environment.openURL
         let limit = context.environment.lineLimit ?? 0
@@ -43,11 +46,11 @@ struct TranscriptText: UIViewRepresentable {
         let content = styled(
             for: view.traitCollection, isStep: isStep, subdued: secondary || isStep || context.environment.isBlockQuote,
             links: context.environment.sourceLinks)
-        context.coordinator.apply(content, to: view, reveal: isGrowing && !context.environment.accessibilityReduceMotion)
+        context.coordinator.apply(content, to: view, reveal: context.environment.answerReveal)
     }
 
     static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
-        coordinator.reveal?.stop()
+        coordinator.reveal?.finish(uiView)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
@@ -88,26 +91,21 @@ struct TranscriptText: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var picked: Binding<MessageQuote?>?
+        var sidePicked: Binding<MessageQuote?>?
+        var quoteActionTitle = "Add to Message"
         var source = PromptQuote.Origin.reply
         var openURL: OpenURLAction?
         private var naturalSize: CGSize?
         /// Heights by width, for the text there is now.
         private var heights: [CGFloat: CGFloat] = [:]
 
-        private(set) var reveal: TextReveal?
+        private(set) weak var reveal: AnswerReveal?
 
-        func apply(_ content: NSAttributedString, to view: UITextView, reveal shouldReveal: Bool = false) {
-            if !shouldReveal { reveal?.stop() }
+        func apply(_ content: NSAttributedString, to view: UITextView, reveal: AnswerReveal? = nil) {
+            self.reveal = reveal
             // Reassigning unchanged text drops the selection. Font changes count, too.
             guard !content.isEqual(to: view.attributedText) else { return }
-            let old = view.text ?? ""
-            if shouldReveal, !old.isEmpty, content.length > old.utf16.count,
-               content.string.utf8.starts(with: old.utf8), content.string.hasPrefix(old) {
-                if reveal == nil { reveal = TextReveal() }
-                reveal?.append(to: view, from: old.utf16.count)
-            } else {
-                reveal?.stop()
-            }
+            reveal?.willChange(view, to: content.string)
             view.attributedText = content
             forgetSizes()
         }
@@ -158,14 +156,26 @@ struct TranscriptText: UIViewRepresentable {
         func textView(
             _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard let picked, let selection = Range(range, in: textView.text),
+            guard picked != nil || sidePicked != nil,
+                  let selection = Range(range, in: textView.text),
                   let quote = MessageQuote(String(textView.text[selection]), from: source) else { return nil }
-            let action = UIAction(title: "Add to Message", image: UIImage(systemName: "text.quote")) {
-                [weak textView] _ in
-                textView?.resignFirstResponder()
-                picked.wrappedValue = quote
+            var actions: [UIMenuElement] = []
+            if let picked {
+                actions.append(UIAction(title: quoteActionTitle, image: UIImage(systemName: "text.quote")) {
+                    [weak textView] _ in
+                    textView?.resignFirstResponder()
+                    picked.wrappedValue = quote
+                })
             }
-            return UIMenu(children: [action] + suggestedActions)
+            if let sidePicked {
+                actions.append(UIAction(
+                    title: "Ask in Side Thread", image: UIImage(systemName: "arrow.turn.down.right")
+                ) { [weak textView] _ in
+                    textView?.resignFirstResponder()
+                    sidePicked.wrappedValue = quote
+                })
+            }
+            return UIMenu(children: actions + suggestedActions)
         }
     }
 }

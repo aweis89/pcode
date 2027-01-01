@@ -145,7 +145,9 @@ struct MessageField: UIViewRepresentable {
                 if view.isFirstResponder {
                     view.resignFirstResponder()
                 } else if isEnabled {
-                    view.becomeFirstResponder()
+                    if !view.becomeFirstResponder() {
+                        field.focus?.wrappedValue = false
+                    }
                 }
             }
         }

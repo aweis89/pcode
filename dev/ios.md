@@ -222,9 +222,18 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 - **What is still arriving doesn't change kind.** While an answer streams, a chart holds its
   place at its final height, and a table's header, a half-written row and a fence's language
   wait until it is clear what they are (`MarkdownBlock.parse(isStreaming:)`).
-- **Both apps use `MarkdownSettler` and `RevealQueue`** (`app/shared/Streaming`). The phone's
-  parser marks safe blank lines; a list can continue across one. `TextReveal` moves a mask over
-  newly appended prose, not the text itself. A replacement or final row shows immediately.
+- **Both apps use `MarkdownSettler`, `RevealQueue` and `SmoothScrollGlide`** (`app/shared/Streaming`).
+  The phone's parser marks safe blank lines; a list can continue across one.
+- **An answer is written out in reading order** (`AnswerReveal`). One queue covers all its blocks: a
+  mask uncovers each text, and markers, tables and figures show once the text above them has. What
+  was there when the reader came is not written out again. SwiftUI sets a text's new width up to a
+  frame after its new content, so a changed width means measure again, not a rotation.
+- **Following scrolls in one motion** (`PageGlide`), which sets the scroll view's offset itself.
+  Animating `ScrollPosition` for each line restarted the motion each time, with jumps of up to 70 points
+  in a frame. `TranscriptOpeningTests` samples every frame; set `TEST_RUNNER_PCODE_SCROLL_TRACE` to a
+  path to keep the samples.
+- **120 Hz needs `CADisableMinimumFrameDurationOnPhone`** in `Info.plist`. Without it iPhones hold
+  display links to 60 Hz. The simulator always runs at 60, so check this on a phone.
 - **It scrolls along only from the end.** An answer is read from the "Worked"
   line above it (`TranscriptItem.reading`): a finished one opens there, and one coming in stops
   following there, once, instead of running off the top. Latest goes on past it.
@@ -354,6 +363,14 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   `question` on session rows and as a live message for the open session, and
   `dismiss_question`). Answering sends the same shared `AnsweredQuestion.format` plain-text
   reply as Pcode.app so both devices render the styled Q&A bubble and the first answer wins.
+- **Side threads (`/btw`) adapt to the detail container's width** (`SessionInspector.sideSplitThreshold = 880`,
+  advertised as `"asides": true` in `hello`). At 880 pt and up (13-inch portrait iPad at 1024 pt,
+  11-inch landscape with sidebar at ~882 pt), `/btw` docks as a right-hand column of
+  `min(380, max(340, detailWidth - 540))`, mutually exclusive with Work and Changes; below 880 pt
+  (11-inch portrait iPad, iPhone, narrow Split View), it opens as an interactive `.medium`/`.large`
+  sheet that keeps main scrollable behind `.medium`. Single-model target overrides, Summarize/Merge,
+  Reference in New Session, text-selection quoting both ways, and saved journal `btw:` threads all
+  work; main Stop (`cancel_turn`) no longer cancels running side threads.
 - **No Wake button.** Wake on LAN is a broadcast on the local network, which Tailscale
   doesn't carry and iOS allows only with an entitlement. Another awake Mac on the same
   network could send it one day. Until then the app says to keep the Mac awake.
@@ -369,6 +386,4 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
 1. Approvals, asked of every device at once with the first answer winning.
 2. The relay for everyone, in place of Tailscale: a prototype is in [relay.md](relay.md).
 3. Push notifications (needs a paid developer account).
-4. A stop that does nothing once the turn is over: tapped just too late, it now
-   cancels a side question running beside it, as Ctrl+C does.
-5. Earlier history.
+4. Earlier history.

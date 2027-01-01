@@ -24,6 +24,7 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
      "done_sync": true,                                 # and which sessions are done
      "reports": true,                                   # and takes a "report"
      "questions": true,                                 # and pushes/dismisses `ask_user` questions
+     "asides": true,                                    # and supports `/btw` side threads
      "options": true,                                   # and an "options"
      "addresses": [url]}                                # where else it is, the best first
     {"type": "sessions", "sessions": [{"id", "title", "group", "mark", ...}],
@@ -49,6 +50,9 @@ that phone's own (`pcode.mobile_access`). All of it is encrypted between the two
                                                         # that changes. `ci` is what
                                                         # `pcode.commit_ci` prints
     {"type": "question", "session": id, "question": {...} | null}   # open `ask_user` card
+    {"type": "asides", "session": id, "asides": [...]}  # all side questions of the open session
+    {"type": "aside_changed", "session": id, "aside": {...}}   # one new or updated side question
+    {"type": "aside_appended", "session": id, "id": str, "text": str}  # streamed delta (`appends`)
     {"type": "done", "tag": str, "error": str}          # "" when the host took it;
                                                         # for a start or fork, "session": id too
                                                         # (and "draft": str if a running turn's
@@ -101,6 +105,15 @@ From the app:
     {"type": "report", "file": str, "name": str, "tag": str}      # a crash of the app: what was
                                                         # sent as an "upload" without a name
     {"type": "dismiss_question", "session": id, "id": str, "tag": str}  # clear open `ask_user`
+    {"type": "ask_aside", "session": id, "tag": str, "text": str,       # start a `/btw` thread
+     "model"?: str, "effort"?: str}                                     # "done" includes "thread"
+    {"type": "follow_up_aside", "session": id, "tag": str,              # reply in a `/btw` thread
+     "thread": str, "text": str, "mode"?: "steering" | "queue",
+     "model"?: str, "effort"?: str}
+    {"type": "keep_aside", "session": id, "tag": str, "thread": str,  # summarize or merge into main
+     "action": "summary" | "merge", "instructions"?: str}
+    {"type": "stop_aside", "session": id, "tag": str, "thread"?: str}  # stop running side thread(s)
+    {"type": "asides_read", "session": id, "ids": [str], "tag"?: str}  # mark side answers read
 
 Files stay on the Mac until the phone asks for them. A finished `answer` showing files
 or a `prompt` with pasted pictures has `media`, one entry for each:
@@ -127,12 +140,10 @@ the Mac; `queued` lists it until then.
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import contextlib
 import json
 import logging
-import platform
 import subprocess
 import sys
 import tempfile
@@ -143,11 +154,10 @@ from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mac_privacy, mobile_access, mobile_relay, mobile_reports
+from pcode import mac_privacy, mobile_access, mobile_asides, mobile_relay, mobile_reports
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
-    code_fingerprint,
     dumps,
     list_hosts,
     read_message,
@@ -156,6 +166,7 @@ from pcode.host_protocol import (
 from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_channel import Broken, Channel
+from pcode.mobile_cli import computer_name, main  # noqa: F401 (re-exported for callers)
 from pcode.mobile_files import AnswerFiles, describe
 from pcode.mobile_network import CHALLENGE, MAX_CHALLENGE, REFUSAL
 from pcode.mobile_options import (
@@ -581,6 +592,7 @@ class _Connection:
         self._changes: SessionChanges | None = None
         self._following_changes: asyncio.Task | None = None
         self._following_question: asyncio.Task | None = None
+        self._following_asides: asyncio.Task | None = None
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
         self._syncing: asyncio.Task | None = None
@@ -619,7 +631,8 @@ class _Connection:
         await self.send(
             type="hello", version=VERSION, upload_limit=MAX_UPLOAD_BYTES, pings=True,
             usage=True, fork=True, edit=True, read_sync=True, pin_sync=True, done_sync=True,
-            reports=True, questions=True, posters=True, options=True, addresses=self._addresses,
+            reports=True, questions=True, posters=True, options=True, asides=True,
+            addresses=self._addresses,
         )  # fmt: skip
         # Not waited for: a folder can be slow to look at, and pings want an answer.
         projects = asyncio.create_task(_projects())
@@ -643,10 +656,12 @@ class _Connection:
                 elif message.get("type") == "open":
                     self._appends = message.get("appends") is True
                     identity = str(message.get("session", ""))
+                    self._files = AnswerFiles(identity)
                     self._asked = time.monotonic()
                     self._following = self._spawn(self._follow(identity))
                     self._following_changes = self._spawn(self._follow_changes(identity))
                     self._following_question = self._spawn(self._follow_question(identity))
+                    self._following_asides = self._spawn(self._follow_asides(identity))
                 elif message.get("type") == "start":
                     self._keeper.run(self._start(message, projects))
                 elif message.get("type") == "fork":
@@ -677,7 +692,18 @@ class _Connection:
                     await self._receive_file(message)
                 elif message.get("type") == "report":
                     await self._receive_report(message)
-                elif message.get("type") in ("send", "edit", "stop", "tune"):
+                elif message.get("type") == "asides_read":
+                    self._spawn(self._mark_asides_read(message))
+                elif message.get("type") in (
+                    "send",
+                    "edit",
+                    "stop",
+                    "tune",
+                    "ask_aside",
+                    "follow_up_aside",
+                    "keep_aside",
+                    "stop_aside",
+                ):
                     identity = str(message.get("session", ""))
                     previous = self._acting.get(identity)
                     # Not dropped with the connection: a phone is pocketed right after Send.
@@ -848,16 +874,21 @@ class _Connection:
         the order they were typed, and a stuck session holds up no other."""
         if previous is not None:
             await asyncio.wait([previous])
+        extra: dict = {}
         try:
-            error = await self._act(message)
+            result = await self._act(message)
+            if isinstance(result, tuple):
+                error, extra = result
+            else:
+                error = result
         except Exception:
             logger.exception("Could not answer the phone's %s", message.get("type"))
             error = "Something went wrong in pcode on your Mac."
         with contextlib.suppress(ConnectionClosed):
-            await self.send(type="done", tag=str(message.get("tag", "")), error=error)
+            await self.send(type="done", tag=str(message.get("tag", "")), error=error, **extra)
 
-    async def _act(self, message: dict) -> str:
-        """Send, edit, stop or change the model, and why it failed ("" if it did not)."""
+    async def _act(self, message: dict) -> str | tuple[str, dict]:
+        """Send, edit, stop, change model, or act on a side thread."""
         from pcode.gateway import send_nowait
         from pcode.remote import HostError, request_host
         from pcode.rpc import RemoteError
@@ -874,11 +905,18 @@ class _Connection:
         entry = found.entry
         try:
             if entry is None:
-                if found.info is None or kind == "stop":
+                if found.info is None or kind in ("stop", "stop_aside"):
                     return "This session isn't running any more."
                 entry = await self._keeper.resume(found)
             if kind == "stop":
-                await request_host(entry, "cancel")
+                try:
+                    await request_host(entry, "query", "cancel_turn")
+                except RemoteError as error:
+                    if "Unknown query" not in str(error):
+                        raise
+                    await request_host(entry, "cancel")
+            elif kind in ("ask_aside", "follow_up_aside", "keep_aside", "stop_aside"):
+                return await mobile_asides.act_aside(kind, entry, message, self._keeper.keep)
             elif kind == "tune":
                 return await tune(
                     entry, str(message.get("model") or ""), str(message.get("effort") or "")
@@ -924,16 +962,29 @@ class _Connection:
             return "This session could not be reached."
         return ""
 
+    async def _mark_asides_read(self, message: dict) -> None:
+        error = await mobile_asides.mark_asides_read(self._index, message)
+        if tag := str(message.get("tag") or ""):
+            with contextlib.suppress(ConnectionClosed):
+                await self.send(type="done", tag=tag, error=error)
+
     async def _stop_following(self) -> None:
         tasks = [
             task
-            for task in (self._following, self._following_changes, self._following_question)
+            for task in (
+                self._following,
+                self._following_changes,
+                self._following_question,
+                self._following_asides,
+            )
             if task is not None
         ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self._following = self._following_changes = self._following_question = self._changes = None
+        self._following = self._following_changes = self._following_question = (
+            self._following_asides
+        ) = self._changes = None
         self._files = AnswerFiles("")
         self._sources = SourceFiles("", self._index.find)
         # Slow files of the session left must not hold up those of the next.
@@ -1014,6 +1065,21 @@ class _Connection:
             raise
         except Exception:
             logger.exception("Could not follow the question of session %s", identity)
+
+    async def _follow_asides(self, identity: str) -> None:
+        follower = mobile_asides.AsideFollower(
+            index=self._index,
+            send=self.send,
+            files=lambda: self._files,
+            describe=self._describe,
+            spawn=self._spawn,
+            looks=self._looks,
+            appends=self._appends,
+            saved_state=_saved_state,
+            follow_seconds=FOLLOW_SECONDS,
+            look_seconds=LOOK_SECONDS,
+        )
+        await follower.follow(identity)
 
     async def _follow(self, identity: str) -> None:
         """Send session `identity`'s transcript, then what changes, for as long as it is
@@ -1224,8 +1290,11 @@ class _Connection:
             return ""
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
-        self._files = AnswerFiles(identity)
-        self._sources = SourceFiles(identity, self._index.find)
+        if self._files.session != identity:
+            self._files = AnswerFiles(identity)
+            self._sources = SourceFiles(identity, self._index.find)
+        else:
+            self._files.reset_rows()
         # Also from answers too old to be sent.
         shown = self._files.take(transcript.rows)
         truncated = transcript.trim(ROW_LIMIT)
@@ -1425,76 +1494,3 @@ async def listen(
     finally:
         await usage.close()
         await keeper.close()
-
-
-def computer_name() -> str:
-    """What the user calls this Mac."""
-    try:
-        name = subprocess.run(
-            ["/usr/sbin/scutil", "--get", "ComputerName"],
-            capture_output=True, text=True, timeout=5, check=False,
-        ).stdout.strip()  # fmt: skip
-    except OSError, subprocess.TimeoutExpired:
-        name = ""
-    return name or platform.node().split(".")[0]
-
-
-async def _serve(port: int, service: bool = False) -> None:
-    keeper = _Keeper()
-    mobile_access.public_key()  # Made here, so a problem with it is told at once.
-    # Settings shows the service's phones, not those of one run beside it on another port.
-    async with listen(port, keeper, noted=port == DEFAULT_PORT) as server:
-        logger.info("Serving pcode sessions on ws://127.0.0.1:%d", port)
-        if not service:
-            print("`pcode mobile link` prints what connects a phone.", flush=True)
-        if port == DEFAULT_PORT:  # A relay has one place for this Mac.
-            relaying = asyncio.create_task(mobile_relay.follow(port))  # noqa: F841 (kept alive)
-        if not service:
-            await server.serve_forever()
-        # launchd starts it again, on the pcode that is installed now.
-        started_on = now = await asyncio.to_thread(code_fingerprint)
-        while started_on == now or keeper.busy:
-            await asyncio.sleep(UPDATE_SECONDS)
-            with contextlib.suppress(OSError):  # A file replaced as it was read.
-                now = await asyncio.to_thread(code_fingerprint)
-        logger.info("pcode was updated; restarting")
-
-
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(
-        prog="pcode mobile", description="Let the iPhone app follow and drive the running sessions."
-    )
-    parser.add_argument(
-        "action", nargs="?", choices=("status", "on", "off", "link", "remove", "reset", "relay"),
-        help="on keeps it running in the background, also after a restart; off stops that; "
-        "link prints what connects one phone, once and within 10 minutes; remove disconnects "
-        "the PHONE that status lists, and reset every phone; relay URL also lets phones in "
-        "that can't reach this Mac, through a relay you run, and relay off stops that. "
-        "Without one it serves until you stop it.",
-    )  # fmt: skip
-    parser.add_argument(
-        "target", nargs="?", help="the id of the phone to remove; the relay's address, or off"
-    )
-    parser.add_argument("--url", help="for link: the address to put in it, unchecked")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--service", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    if args.action in ("remove", "relay") and args.target is None:
-        parser.error("remove takes the id of a phone, and relay an address or off")
-    if args.target and args.action not in ("remove", "relay"):
-        parser.error(f"{args.action} takes nothing more")
-    if args.action:
-        from pcode.mobile_setup import run
-
-        return run(args.action, target=args.target, url=args.url)
-    # Other libraries only when something is wrong: a line for each socket is no use here.
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("pcode").setLevel(logging.INFO)
-    try:
-        asyncio.run(_serve(args.port, args.service))
-    except KeyboardInterrupt:
-        pass
-    except (OSError, ValueError) as error:
-        print(f"pcode mobile: {error}", file=sys.stderr)
-        return 1
-    return 0

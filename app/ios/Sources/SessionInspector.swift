@@ -6,9 +6,20 @@ import SwiftUI
 /// A closing sheet reports that it closed, also when it was the window's new size
 /// that closed it. Keep this in `@State`, so those reports are judged by where it is now.
 struct SessionInspector: Equatable {
+    /// Detail container width at or above which `/btw` docks as a right-hand column
+    /// (covers 13" portrait iPad at 1024 pt and 11" landscape iPad with sidebar at ~882 pt,
+    /// while 11" portrait iPad at 834 pt and iPhone use an interactive sheet).
+    static let sideSplitThreshold: CGFloat = 880
+
+    /// Column width for a docked `/btw` side panel, leaving at least ~540 pt for main.
+    static func sideColumnWidth(for detailWidth: CGFloat) -> CGFloat {
+        min(380, max(340, detailWidth - 540))
+    }
+
     enum Panel: Equatable {
         case work(Work)
         case changes
+        case side
     }
 
     /// Stays after closing, so that what slides away is not empty.
@@ -17,17 +28,41 @@ struct SessionInspector: Equatable {
     /// Stays until the sheet is gone, for the same reason.
     private(set) var file: Changes.File?
     private(set) var inColumn = false
+    private(set) var sideInColumn = false
     private var isOpen = false
     private var isFileOpen = false
 
-    var showsColumn: Bool { isOpen && inColumn }
+    /// Whether the active panel docks beside the conversation instead of opening in a sheet.
+    var activePanelInColumn: Bool {
+        panel == .side ? sideInColumn : inColumn
+    }
+
+    var showsColumn: Bool { isOpen && activePanelInColumn }
 
     /// Over the column it only holds a diff, so closing it goes back to the column.
     var showsSheet: Bool {
-        get { isOpen && (!inColumn || isFileOpen) }
+        get { isOpen && (!activePanelInColumn || isFileOpen) }
         set {
             guard !newValue else { return }
-            if inColumn { isFileOpen = false } else { close() }
+            if activePanelInColumn { isFileOpen = false } else { close() }
+        }
+    }
+
+    /// Separate sheet bindings for Work/Changes vs `/btw` so their distinct sheet
+    /// configurations (`.page` sizing vs interactive `.medium` detent) never swap on a live sheet.
+    var showsInspectorSheet: Bool {
+        get { panel != .side && showsSheet }
+        set {
+            guard !newValue, panel != .side else { return }
+            showsSheet = false
+        }
+    }
+
+    var showsSideSheet: Bool {
+        get { panel == .side && isOpen && !sideInColumn }
+        set {
+            guard !newValue, panel == .side else { return }
+            close()
         }
     }
 
@@ -58,14 +93,15 @@ struct SessionInspector: Equatable {
         isOpen = false
     }
 
-    mutating func place(inColumn: Bool) {
+    mutating func place(inColumn: Bool, sideInColumn: Bool? = nil) {
         // A diff on its way out must not come back in the sheet the panel moves to.
         if !isFileOpen { file = nil }
         self.inColumn = inColumn
+        self.sideInColumn = sideInColumn ?? inColumn
     }
 
     mutating func sheetClosed() {
-        if !showsSheet { (file, isFileOpen) = (nil, false) }
+        if !showsInspectorSheet { (file, isFileOpen) = (nil, false) }
     }
 }
 
@@ -121,7 +157,7 @@ struct InspectorSheet<Content: View>: View {
 
     private var done: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { inspector.showsSheet = false }
+            Button("Done") { inspector.showsInspectorSheet = false }
         }
     }
 }

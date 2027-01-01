@@ -10,6 +10,8 @@ struct Composer: View {
     let choice: ModelChoice?
     let isTyping: Binding<Bool>
     var isDictating: Binding<Bool>? = nil
+    /// Handles `/btw` or `/side` typed in the main composer when the Mac supports side threads.
+    var onSideCommand: ((String, [Attachment], [MessageQuote]) -> Void)? = nil
     let onSent: () -> Void
 
     @Environment(Gateway.self) private var gateway
@@ -44,6 +46,11 @@ struct Composer: View {
     private var promptEdit: PromptEdit? { gateway.promptEdit(for: session) }
     private var isSubmittingEdit: Bool { gateway.isSubmittingEdit(for: session) }
 
+    private var sideCommand: (isBtw: Bool, argument: String) {
+        guard gateway.hasAsides, promptEdit == nil, onSideCommand != nil else { return (false, "") }
+        return BtwText.parsePrefix(draft)
+    }
+
     private var placeholder: String {
         if promptEdit != nil { return "Edit message" }
         return isWorking ? "Add to this turn" : "Message"
@@ -65,6 +72,21 @@ struct Composer: View {
                         voice.cancel()
                         gateway.cancelEdit(in: session)
                     }
+                } else if sideCommand.isBtw {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.sideThread)
+                        Text(sideCommand.argument.isEmpty
+                            ? "Opens side thread beside this chat"
+                            : "Side question — won't interrupt main")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.sideThread.opacity(0.12), in: .rect(cornerRadius: 10))
                 }
                 if !quotes.isEmpty {
                     QuoteStrip(quotes: Binding { quotes } set: { quotes = $0 })
@@ -116,6 +138,7 @@ struct Composer: View {
                                     }
                                 } else { send() }
                             }
+                            .tint(sideCommand.isBtw ? Color.sideThread : nil)
                             .keyboardShortcut(isTyping.wrappedValue ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             .disabled((voice.active ? !voice.listening : isEmpty) || isAttaching || hasEnded)
                         }
@@ -145,6 +168,14 @@ struct Composer: View {
             Task {
                 if await gateway.submitEdit(in: session) { onSent() }
             }
+        } else if sideCommand.isBtw, let onSideCommand {
+            let argument = sideCommand.argument
+            let movedQuotes = quotes
+            let movedAttachments = attachments
+            draft = ""
+            quotes = []
+            attachments = []
+            onSideCommand(argument, movedAttachments, movedQuotes)
         } else {
             gateway.sendDraft(to: session)
             onSent()

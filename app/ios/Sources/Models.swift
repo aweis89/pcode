@@ -311,6 +311,149 @@ struct PendingQuestion: Decodable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+/// One `/btw` side question as `pcode mobile` sends it.
+struct SideAside: Decodable, Identifiable, Equatable {
+    let id: String
+    let question: String
+    var model = ""
+    var label = ""
+    var effort = ""
+    var status = "running"
+    var answer = ""
+    var activity = ""
+    var error = ""
+    var thread = ""
+    var conversation = ""
+    var base: String? = nil
+    var bridged = ""
+    var steers: [String] = []
+    var queued: [String] = []
+    var replied = false
+    var recorded = false
+    var read = false
+    var elapsed: Double? = nil
+    var startedAt: Double? = nil
+    var media: [MediaFile]? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, question, model, label, effort, status, answer, activity, error, thread
+        case conversation, base, bridged, steers, queued, replied, recorded, read, elapsed, media
+        case startedAt = "started_at"
+    }
+
+    init(
+        id: String, question: String, model: String = "", label: String = "", effort: String = "",
+        status: String = "running", answer: String = "", activity: String = "", error: String = "",
+        thread: String = "", conversation: String = "", base: String? = nil, bridged: String = "",
+        steers: [String] = [], queued: [String] = [], replied: Bool = false, recorded: Bool = false,
+        read: Bool = false, elapsed: Double? = nil, startedAt: Double? = nil, media: [MediaFile]? = nil
+    ) {
+        self.id = id
+        self.question = question
+        self.model = model
+        self.label = label
+        self.effort = effort
+        self.status = status
+        self.answer = answer
+        self.activity = activity
+        self.error = error
+        self.thread = thread
+        self.conversation = conversation
+        self.base = base
+        self.bridged = bridged
+        self.steers = steers
+        self.queued = queued
+        self.replied = replied
+        self.recorded = recorded
+        self.read = read
+        self.elapsed = elapsed
+        self.startedAt = startedAt
+        self.media = media
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        effort = try c.decodeIfPresent(String.self, forKey: .effort) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "running"
+        answer = try c.decodeIfPresent(String.self, forKey: .answer) ?? ""
+        activity = try c.decodeIfPresent(String.self, forKey: .activity) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        thread = try c.decodeIfPresent(String.self, forKey: .thread) ?? ""
+        conversation = try c.decodeIfPresent(String.self, forKey: .conversation) ?? ""
+        base = try c.decodeIfPresent(String.self, forKey: .base)
+        bridged = try c.decodeIfPresent(String.self, forKey: .bridged) ?? ""
+        steers = try c.decodeIfPresent([String].self, forKey: .steers) ?? []
+        queued = try c.decodeIfPresent([String].self, forKey: .queued) ?? []
+        replied = try c.decodeIfPresent(Bool.self, forKey: .replied) ?? false
+        recorded = try c.decodeIfPresent(Bool.self, forKey: .recorded) ?? false
+        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
+        elapsed = try c.decodeIfPresent(Double.self, forKey: .elapsed)
+        startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+        media = try c.decodeIfPresent([MediaFile].self, forKey: .media)
+    }
+
+    var isRunning: Bool { status == "running" }
+    var effectiveThread: String { thread.isEmpty ? id : thread }
+    var startedDate: Date? { startedAt.map { Date(timeIntervalSince1970: $0) } }
+    var hasSettledAnswer: Bool {
+        status == "answered" && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Summarize threads newest first, matching macOS `AsideStore.threadSummaries`.
+    static func summaries(from asides: [SideAside]) -> [SideThreadSummary] {
+        var order: [String] = []
+        var grouped: [String: [SideAside]] = [:]
+        for aside in asides {
+            let tid = aside.effectiveThread
+            guard !tid.isEmpty else { continue }
+            if grouped[tid] == nil { order.append(tid) }
+            grouped[tid, default: []].append(aside)
+        }
+        return order.reversed().compactMap { tid -> SideThreadSummary? in
+            guard let items = grouped[tid], let first = items.first, let latest = items.last else { return nil }
+            let hasUnread = items.contains { !$0.isRunning && !$0.read }
+            let bridged = items.reversed().first(where: { !$0.bridged.isEmpty })?.bridged ?? ""
+            return SideThreadSummary(
+                id: tid, first: first, latest: latest, count: items.count,
+                hasUnread: hasUnread, bridged: bridged)
+        }
+    }
+
+    /// Newest unread settled thread, else newest thread overall.
+    static func latestThread(from asides: [SideAside]) -> String? {
+        let unread = asides.filter { !$0.isRunning && !$0.read }
+        let pick = unread.last ?? asides.last
+        guard let pick else { return nil }
+        return pick.effectiveThread
+    }
+
+    /// Next older thread (newest first, wrapping), matching macOS `nextBtwThread`.
+    static func nextThread(after current: String, in asides: [SideAside]) -> String? {
+        let newestFirst = summaries(from: asides).map(\.id)
+        guard !newestFirst.isEmpty else { return nil }
+        if newestFirst.count == 1 { return current.isEmpty ? newestFirst[0] : nil }
+        let index = newestFirst.firstIndex(of: current) ?? -1
+        return newestFirst[(index + 1) % newestFirst.count]
+    }
+}
+
+/// Summary of one `/btw` thread for the thread switcher.
+struct SideThreadSummary: Identifiable, Equatable {
+    let id: String
+    let first: SideAside
+    let latest: SideAside
+    let count: Int
+    let hasUnread: Bool
+    let bridged: String
+
+    var isRunning: Bool { latest.isRunning }
+    var followUpCount: Int { max(0, count - 1) }
+}
+
 /// What the server sends. A type this app doesn't know is `unknown`, never an error.
 enum ServerMessage: Decodable, Equatable {
     /// `uploadLimit` is the most bytes one attached file can have. Nil from a pcode that
@@ -323,7 +466,7 @@ enum ServerMessage: Decodable, Equatable {
         version: Int, uploadLimit: Int? = nil, pings: Bool = false, usage: Bool = false,
         fork: Bool = false, edit: Bool = false, readSync: Bool = false, pinSync: Bool = false,
         doneSync: Bool = false, reports: Bool = false, questions: Bool = false,
-        posters: Bool = false, options: Bool = false, addresses: [String] = [])
+        posters: Bool = false, options: Bool = false, asides: Bool = false, addresses: [String] = [])
     /// `spaces` is what they can be narrowed to, empty when that makes no difference.
     case sessions([Session], spaces: [Space] = [])
     case projects([Project])
@@ -342,9 +485,12 @@ enum ServerMessage: Decodable, Equatable {
         tag: String, error: String, session: String?, file: String? = nil, diff: Diff? = nil,
         piece: Piece? = nil, media: MediaFile? = nil, plans: [UsagePlan]? = nil,
         draft: String? = nil, profile: String? = nil, profiles: [UsageProfile]? = nil,
-        options: StartOptions? = nil, source: SourceInfo? = nil)
+        options: StartOptions? = nil, source: SourceInfo? = nil, thread: String? = nil)
     case changes(session: String, Changes)
     case question(session: String, PendingQuestion?)
+    case asides(session: String, [SideAside])
+    case asideChanged(session: String, SideAside)
+    case asideAppended(session: String, id: String, text: String)
     case unknown
 
     /// A file's diff, `cut` when there is more of it.
@@ -363,6 +509,7 @@ enum ServerMessage: Decodable, Equatable {
         case type, version, sessions, spaces, session, rows, truncated, message, working, queued, tag, error, projects
         case models, efforts, frequent, choice, effort, file, patch, cut, data, bytes, media, pings, appended, addresses
         case posters, usage, plans, fork, edit, draft, profile, profiles, reports, question, questions, ci, options, source
+        case asides, aside, id, text, thread
         case readSync = "read_sync"
         case pinSync = "pin_sync"
         case doneSync = "done_sync"
@@ -387,6 +534,7 @@ enum ServerMessage: Decodable, Equatable {
                 questions: try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false,
                 posters: try values.decodeIfPresent(Bool.self, forKey: .posters) ?? false,
                 options: try values.decodeIfPresent(Bool.self, forKey: .options) ?? false,
+                asides: try values.decodeIfPresent(Bool.self, forKey: .asides) ?? false,
                 addresses: try values.decodeIfPresent([String].self, forKey: .addresses) ?? [])
         case "sessions":
             self = .sessions(
@@ -438,7 +586,8 @@ enum ServerMessage: Decodable, Equatable {
                 profile: try values.decodeIfPresent(String.self, forKey: .profile),
                 profiles: try values.decodeIfPresent([UsageProfile].self, forKey: .profiles),
                 options: try values.decodeIfPresent(StartOptions.self, forKey: .options),
-                source: try values.decodeIfPresent(SourceInfo.self, forKey: .source))
+                source: try values.decodeIfPresent(SourceInfo.self, forKey: .source),
+                thread: try values.decodeIfPresent(String.self, forKey: .thread))
         case "changes":
             var changes = try Changes(from: decoder)
             // From a pcode that says more than this app knows, the rest still counts.
@@ -448,6 +597,19 @@ enum ServerMessage: Decodable, Equatable {
             self = .question(
                 session: try values.decode(String.self, forKey: .session),
                 try values.decodeIfPresent(PendingQuestion.self, forKey: .question))
+        case "asides":
+            self = .asides(
+                session: try values.decode(String.self, forKey: .session),
+                try values.decode([SideAside].self, forKey: .asides))
+        case "aside_changed":
+            self = .asideChanged(
+                session: try values.decode(String.self, forKey: .session),
+                try values.decode(SideAside.self, forKey: .aside))
+        case "aside_appended":
+            self = .asideAppended(
+                session: try values.decode(String.self, forKey: .session),
+                id: try values.decode(String.self, forKey: .id),
+                text: try values.decode(String.self, forKey: .text))
         case "ended":
             self = .ended(
                 session: try values.decode(String.self, forKey: .session),
@@ -479,8 +641,25 @@ struct Transcript: Equatable {
     /// Active `ask_user` question for this open session, once synced.
     private(set) var question: PendingQuestion?
     private(set) var hasQuestionSync = false
+    /// `/btw` side questions of this open session, oldest first.
+    private(set) var asides: [SideAside] = []
+    private(set) var hasAsideSync = false
     /// Why it stopped updating, once it has.
     private(set) var ended: String?
+
+    var sideThreads: [SideThreadSummary] { SideAside.summaries(from: asides) }
+    var runningSideCount: Int { asides.count { $0.isRunning } }
+    var unreadSideCount: Int { asides.count { !$0.isRunning && !$0.read } }
+
+    func sideThread(_ thread: String) -> [SideAside] {
+        asides.filter { $0.effectiveThread == thread }
+    }
+
+    mutating func markAsidesRead(_ ids: Set<String>) {
+        for index in asides.indices where ids.contains(asides[index].id) {
+            asides[index].read = true
+        }
+    }
 
     init(session: String) { self.session = session }
 
@@ -501,6 +680,7 @@ struct Transcript: Equatable {
         copy.queued = []
         copy.question = nil
         copy.hasQuestionSync = false
+        copy.hasAsideSync = false
         return copy
     }
 
@@ -537,6 +717,20 @@ struct Transcript: Equatable {
         case .question(session, let pending):
             question = pending
             hasQuestionSync = true
+        case .asides(session, let items):
+            asides = items
+            hasAsideSync = true
+        case .asideChanged(session, let item):
+            if let index = asides.firstIndex(where: { $0.id == item.id }) {
+                asides[index] = item
+            } else {
+                asides.append(item)
+            }
+            hasAsideSync = true
+        case .asideAppended(session, let id, let text):
+            if let index = asides.firstIndex(where: { $0.id == id }) {
+                asides[index].answer += text
+            }
         case .ended(session, let message):
             ended = message
             isWorking = false

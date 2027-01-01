@@ -38,11 +38,20 @@ struct NewSessionView: View {
             && asked.isConnected && options?.asked != asked
     }
 
-    init(failed: Launch? = nil, onStart: @escaping (String) -> Void) {
+    init(
+        failed: Launch? = nil,
+        initialProject: String? = nil,
+        initialText: String? = nil,
+        onStart: @escaping (String) -> Void
+    ) {
         self.failed = failed
         self.onStart = onStart
-        if case .new(let project) = failed?.source { _project = State(initialValue: project.path) }
-        _text = State(initialValue: failed?.text ?? "")
+        if case .new(let project) = failed?.source {
+            _project = State(initialValue: project.path)
+        } else if let initialProject {
+            _project = State(initialValue: initialProject)
+        }
+        _text = State(initialValue: failed?.text ?? initialText ?? "")
         _files = State(initialValue: failed?.files ?? [])
         _choice = State(initialValue: failed?.choice ?? ModelChoice())
         _settings = State(initialValue: failed?.settings ?? StartSettings())

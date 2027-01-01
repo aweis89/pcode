@@ -14,12 +14,20 @@ private struct SessionActions {
     let toggleDone: () -> Void
 }
 
+struct SideThreadActions {
+    let toggle: () -> Void
+    let next: () -> Void
+    let canNext: Bool
+}
+
 extension FocusedValues {
     @Entry fileprivate var sessions: SessionActions?
+    @Entry var sideThread: SideThreadActions?
 }
 
 struct SessionCommands: Commands {
     @FocusedValue(\.sessions) private var sessions
+    @FocusedValue(\.sideThread) private var sideThread
 
     var body: some Commands {
         CommandMenu("Sessions") {
@@ -48,6 +56,13 @@ struct SessionCommands: Commands {
             Button(sessions?.marksDone == false ? "Move to To Do" : "Mark Done") { sessions?.toggleDone() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(sessions?.marksDone == nil)
+            Divider()
+            Button("Toggle Side Thread") { sideThread?.toggle() }
+                .keyboardShortcut("q", modifiers: .control)
+                .disabled(sideThread == nil)
+            Button("Next Side Thread") { sideThread?.next() }
+                .keyboardShortcut("\\", modifiers: .control)
+                .disabled(sideThread?.canNext != true)
         }
     }
 }
