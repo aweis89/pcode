@@ -31,6 +31,30 @@ final class SessionUITests: XCTestCase {
         return try XCTUnwrap(parts.string)
     }
 
+    func testChatControls() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        let controls = app.buttons["chat controls"]
+        if !controls.waitForExistence(timeout: 3) {
+            XCTAssertTrue(row.waitForExistence(timeout: 20))
+            row.tap()
+        }
+        XCTAssertTrue(controls.waitForExistence(timeout: 10))
+        controls.tap()
+        let show = app.buttons["Show Thinking"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Auto-collapse Thinking"].exists && app.buttons["Hide Thinking"].exists)
+        attach("chat controls")
+        show.tap()
+        XCTAssertTrue(show.waitForNonExistence(timeout: 5))
+        attach("show thinking")
+        controls.tap()
+        let usage = app.buttons["Usage"].firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 5))
+        usage.tap()
+        XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 5))
+    }
+
     func testConnectWithALink() throws {
         app.launch()
         let field = app.textFields["link"]
@@ -311,7 +335,8 @@ final class SessionUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "label == %@", before), evaluatedWith: header)], timeout: 10)
 
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.tap()
-        let mark = app.buttons["mark done"]
+        app.buttons["session actions"].tap()
+        let mark = app.buttons["Mark Done"].firstMatch
         XCTAssertTrue(mark.waitForExistence(timeout: 20))
         mark.tap()
         // Back on the list.

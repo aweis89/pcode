@@ -279,11 +279,14 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which
   outlives the try, so the phone can say to allow it. That Python is signed ad hoc, so expect
   macOS to ask again after an update of it.
-- **An answer being written is sent as what was added to it** (`appended` in a `rows` message),
+- **The sliders in chat open display controls.** Thinking is a device preference: Show keeps
+  model-provided thoughts inline, Auto-collapse (default) streams them then folds them into
+  Work, and Hide omits them from both. It does not change model effort or the Mac's view.
+- **An answer or thought being written is sent as what was added to it** (`appended` in a `rows` message),
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.
 - **The list is the Mac's To Do** (`SidebarView`): Pinned, Needs You, To Do, Running, then Done,
-  folded. Empty groups are omitted. A swipe, the checkmark in a session or the button under its last answer marks it done
+  folded. Empty groups are omitted. A swipe, the title menu or the button under the last answer marks it done
   (`finish`), which syncs like pins: the server writes `mobile-done.json` for Pcode.app to take
   in, and reads the app's marks from `app-done.json`. The server decides what is done
   (`_Done.has`, the same rules as `SessionDone.isDone`; the app also shares which work needs the user), so the phone needs none of them. The
@@ -295,7 +298,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   after the app last wrote the file, such as while the app is closed.
 - **Reading on the Mac marks a session read on the phone, not the other way round.** The phone
   remembers which turn it has seen of each session (`mark`).
-- **Usage is the Mac's Plan Usage panel** (the gauge above the list, `UsageSheet`), with the same
+- **Usage is the Mac's Plan Usage panel** (`UsageSheet` from the sidebar or chat controls), with the same
   bars (`app/shared/Usage`). The Mac answers a `usage` message from the readings `/model auto` and
   Pcode.app keep on disk, then again once the providers were asked, which takes up to half a
   minute. The button only shows for a pcode that says it has `usage`.

@@ -30,6 +30,9 @@ struct WorkLine: View {
             .disabled(work.steps.isEmpty)
             .accessibilityIdentifier("work")
             .accessibilityHint(work.steps.isEmpty ? "" : "Shows the steps")
+            ForEach(work.inlineThoughts) { thought in
+                ThoughtCard(row: thought)
+            }
             if let progress = work.progress {
                 Text(MarkdownText.inline(progress, codeFont: .footnote.monospaced()))
                     .font(.subheadline)
@@ -80,6 +83,8 @@ struct WorkSteps: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
+                } else if step.kind == "thinking" {
+                    ThoughtCard(row: step)
                 } else {
                     MarkdownText(markdown: step.text, isStreaming: step.state == "running", media: step.media)
                         .foregroundStyle(.secondary)
@@ -104,5 +109,28 @@ private struct StepMark: View {
         default:
             Image(systemName: "checkmark").foregroundStyle(.tertiary).accessibilityLabel("Done")
         }
+    }
+}
+
+private struct ThoughtCard: View {
+    let row: Row
+
+    var body: some View {
+        let live = row.state == "running"
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text(live ? "Thinking" : "Thought")
+                if let seconds = row.seconds { Text(Work.duration(seconds)) }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            MarkdownText(markdown: row.text, isStreaming: live).equatable()
+                .font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.quaternary, in: .rect(cornerRadius: 14))
+        .padding(.bottom, 6)
+        .environment(\.quoteSource, .activity)
     }
 }

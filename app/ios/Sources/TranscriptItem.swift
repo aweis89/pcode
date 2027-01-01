@@ -1,5 +1,9 @@
 import Foundation
 
+enum ThinkingDisplay: String {
+    case shown, autoCollapsed, hidden
+}
+
 /// What a turn did between the message that started it and its answer: tool calls, and
 /// what was said along the way. One line in the conversation, however long it was.
 struct Work: Identifiable, Equatable {
@@ -11,6 +15,19 @@ struct Work: Identifiable, Equatable {
     /// The answer has begun, below.
     var isAnswering = false
     var seconds: Double?
+
+    var thinking = ThinkingDisplay.autoCollapsed
+
+    func visible(in mode: ThinkingDisplay) -> Work {
+        var work = self
+        work.thinking = mode
+        if mode == .hidden { work.steps.removeAll { $0.kind == "thinking" } }
+        return work
+    }
+
+    var inlineThoughts: [Row] {
+        steps.filter { $0.kind == "thinking" && (thinking == .shown || (isRunning && $0.state == "running")) }
+    }
 
     private var tools: [Row] { steps.filter { $0.kind == "tool" } }
 
@@ -97,7 +114,7 @@ enum TranscriptItem: Identifiable, Equatable {
             if case .note(let row) = item { row.state != "done" } else { true }
         }
         guard let last, case .answer(let answer) = items[last] else { return nil }
-        if last > 0, case .work(let work) = items[last - 1] {
+        if last > 0, case .work(let work) = items[last - 1], work.inlineThoughts.isEmpty {
             return Reading(answer: answer.id, start: work.id)
         }
         return Reading(answer: answer.id, start: answer.id)
@@ -109,7 +126,7 @@ enum TranscriptItem: Identifiable, Equatable {
         // A long one is folded.
         case .prompt(let row): 40 + min(row.text.utf8.count, 320)
         case .answer(let row), .note(let row): 40 + row.text.utf8.count
-        case .work: 60
+        case .work(let work): 60 + work.inlineThoughts.reduce(0) { $0 + $1.text.utf8.count }
         }
     }
 
@@ -125,7 +142,10 @@ enum TranscriptItem: Identifiable, Equatable {
 
     /// The rows with each turn's work folded together. `isWaiting` when a message is still
     /// to be taken: what is thought about it comes after it, so nothing is shown yet.
-    static func items(_ rows: [Row], isWorking: Bool, isWaiting: Bool = false) -> [TranscriptItem] {
+    static func items(
+        _ rows: [Row], isWorking: Bool, isWaiting: Bool = false, thinking: ThinkingDisplay = .autoCollapsed
+    ) -> [TranscriptItem] {
+        let rows = thinking == .hidden ? rows.filter { $0.kind != "thinking" } : rows
         var items: [TranscriptItem] = []
         var steps: [Row] = []
         var omitted = 0
@@ -149,7 +169,7 @@ enum TranscriptItem: Identifiable, Equatable {
             // Named by what comes before it, so it stays itself as steps come in.
             items.append(.work(Work(
                 id: "work after \(items.last?.id ?? "")", steps: steps, omitted: omitted,
-                isRunning: isRunning, isAnswering: isAnswering, seconds: seconds)))
+                isRunning: isRunning, isAnswering: isAnswering, seconds: seconds, thinking: thinking)))
         }
 
         // A passing note after it doesn't end an answer still coming in.

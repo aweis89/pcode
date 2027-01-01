@@ -38,6 +38,8 @@ struct TranscriptView: View {
         geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
     }
 
+    @AppStorage("thinkingDisplay") private var thinking = ThinkingDisplay.autoCollapsed
+    @State private var showingUsage = false
     let session: String
     var roomForInspector = false
     var onOpen: (String) -> Void = { _ in }
@@ -89,10 +91,15 @@ struct TranscriptView: View {
         gateway.transcript?.session == session ? gateway.transcript : launch.map(Transcript.init(of:))
     }
 
-    var body: some View {
-        let items = TranscriptItem.items(
+    private var conversationItems: [TranscriptItem] {
+        TranscriptItem.items(
             transcript?.rows ?? [], isWorking: transcript?.isWorking == true,
-            isWaiting: transcript?.queued.isEmpty == false || transcript?.preview != nil || opening != nil)
+            isWaiting: transcript?.queued.isEmpty == false || transcript?.preview != nil || opening != nil,
+            thinking: thinking)
+    }
+
+    var body: some View {
+        let items = conversationItems
         // Keep the column in our own layout: a system inspector can dismiss itself
         // during rotation before the window has reported its new width.
         HStack(spacing: 0) {
@@ -119,20 +126,23 @@ struct TranscriptView: View {
                         inspector.show(.changes)
                     }
                 }
-                if gateway.listsToDo, let row = gateway.sessions.first(where: { $0.isNamed(session) }) {
-                    if gateway.doneTarget(row) == nil {
-                        // Kept in place while a turn runs, so the bar holds still.
-                        Button("Mark Done", systemImage: "checkmark.circle") {}.disabled(true)
-                    } else {
-                        DoneButton(session: row)
-                            .tint(gateway.isDone(row) ? nil : .green)
-                            .accessibilityIdentifier("mark done")
+                Menu {
+                    Picker("Thinking", selection: $thinking) {
+                        Text("Show Thinking").tag(ThinkingDisplay.shown)
+                        Text("Auto-collapse Thinking").tag(ThinkingDisplay.autoCollapsed)
+                        Text("Hide Thinking").tag(ThinkingDisplay.hidden)
                     }
-                } else if gateway.listsToDo, launch != nil {
-                    Button("Mark Done", systemImage: "checkmark.circle") {}.disabled(true)
+                    .pickerStyle(.inline)
+                    if gateway.hasUsage {
+                        Button("Usage", systemImage: "gauge.medium") { showingUsage = true }
+                    }
+                } label: {
+                    Label("Chat controls", systemImage: "slider.horizontal.3")
                 }
+                .accessibilityIdentifier("chat controls")
             }
         }
+        .sheet(isPresented: $showingUsage) { UsageSheet() }
         // The fork takes this view's place. Doing that under a sheet still closing leaves the
         // sheet up, emptied and ready to fork again.
         .sheet(item: $forkTarget, onDismiss: openFork) { target in
@@ -490,7 +500,7 @@ struct TranscriptView: View {
     private func current(_ work: Work, in items: [TranscriptItem]) -> Work {
         items.lazy.compactMap { item in
             if case .work(let now) = item, now.id == work.id { now } else { nil }
-        }.first ?? work
+        }.first ?? work.visible(in: thinking)
     }
 
     private var title: String {
@@ -592,7 +602,7 @@ struct TranscriptView: View {
                 guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
             }
             // As they are by now: the Mac's rows can have taken the place of a copy's.
-            let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
+            let items = conversationItems
             if transcript?.isWorking != true, let reading = TranscriptItem.reading(of: items) {
                 isFollowing = false
                 position.scrollTo(id: reading.start, anchor: .top)
@@ -658,7 +668,7 @@ struct TranscriptView: View {
 
     /// Lay out the batch of turns before those there are. Returns the item they come in above.
     @discardableResult private func addOlder() -> String? {
-        let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
+        let items = conversationItems
         let now = firstLaidOut(of: items)
         let first = TranscriptItem.turns(before: now, of: items)
         laidOut = first == 0 ? .all : .from(items[first].id)
@@ -688,7 +698,7 @@ struct TranscriptView: View {
 
     /// The reader asked for the end: the answer above it doesn't stop them on the way.
     private func followToEnd() {
-        let items = TranscriptItem.items(transcript?.rows ?? [], isWorking: transcript?.isWorking == true)
+        let items = conversationItems
         if let reading = TranscriptItem.reading(of: items) { passed = reading.answer }
         scrollToEnd()
     }
