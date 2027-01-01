@@ -12,6 +12,11 @@ app/ios (SwiftUI) ── WebSocket, encrypted, a key per phone ── pcode mobi
 
 Requires iOS 26 or later. Test [dictation](../docs/app/composer.md#dictation) on a physical phone for microphone routing, interruptions and on-device models.
 
+Opening the microphone takes about 0.3 s on an iPhone Air (audio session 45 ms, voice processing
+105 ms, engine start 145 ms), and the first buffer arrives 0.1 s later. Keeping the engine between
+dictations, or building it ahead of time, was measured and saves nothing: the same work moves into
+`prepare` or `setCategory`.
+
 ```sh
 xcodebuild -downloadPlatform iOS     # once: the simulator, about 9 GB
 pcode mobile                         # leave running
@@ -141,7 +146,8 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   a phone's app will often be older than the Mac's pcode. Unknown message types
   and fields are ignored; only a changed `VERSION` refuses to connect.
 - **A turn is its message, one line of work, and its answer** (`TranscriptItem`). The
-  Mac says which answer is a turn's `final` one; tool calls and what was said between
+  Mac says which answers are `final`: a turn's last one, a reply to a mid-turn message, and
+  one the user wrote right after (the message joined the turn as it ended). Tool calls and what was said between
   them fold into the line, which opens a sheet. Never inline: a turn can have hundreds
   of steps, and opening them would lose the reader's place. Only failures, warnings and
   Stopped are shown unfolded.

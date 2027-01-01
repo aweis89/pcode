@@ -41,8 +41,9 @@ class Transcript:
     """A session's conversation as rows: `prompt`, `answer`, `thinking`, `tool` or `note`.
 
     An answer is `final` once its turn ends with it, and then has the `seconds` the turn
-    took. So is a reply to what the user said meanwhile. Any other is progress, which the
-    phone folds away with the tools. A tool's
+    took. So is a reply to what the user said meanwhile, and an answer the user wrote right
+    after, which kept its turn going. Any other is progress, which the phone folds away
+    with the tools. A tool's
     `label` says what it does in words. A prompt's `omitted` counts the steps of its turn
     that were left out.
 
@@ -66,6 +67,8 @@ class Transcript:
         self._answer: dict | None = None
         self._turn_answers: list[dict] = []
         self._is_running = False
+        # A tool call followed the newest answer, so it was said on the way.
+        self._answer_led_on = False
         # The user said something during it that no text has followed yet.
         self._was_told = False
         # When what is being applied happened.
@@ -86,14 +89,16 @@ class Transcript:
         can_stamp = state == "done" and not self._is_running and bool(self._turn_id)
         extra = {"turn": self._turn_id} if can_stamp else {}
         if phase == "to_user":
-            # `message_user`: meant to be read now, and not how the turn ends.
+            # `message_user`: meant to be read now, and not how the turn ends. It is a call,
+            # so text before it was said on the way.
+            self._answer_led_on = True
             row = self._add("answer", text, state=state, final=True, **extra)
             if state == "done" and not can_stamp:
                 self._turn_answers.append(row)
             return row
         # With no turn running (a side question merged in), nothing would settle it.
         final = self._was_told or not self._is_running
-        self._was_told = False
+        self._was_told = self._answer_led_on = False
         self._answer = self._add(
             "answer", text, state=state, final=final, **(extra if final else {})
         )
@@ -267,10 +272,19 @@ class Transcript:
 
         # Those two are pcode talking to the model, not something the user said.
         if text and fields.get("source") not in (WAKE_SOURCE, HANDBACK_SOURCE):
+            self._keep_answer()
             row = self._add("prompt", text)
             self._was_told = self._is_running
             return row
         return None
+
+    def _keep_answer(self) -> None:
+        """The user replied to the running turn's newest answer, unless work came after it."""
+        row = self._answer
+        if row is None or row["final"] or row is self._streaming or self._answer_led_on:
+            return
+        self._update(row, final=True)
+        self._turn_answers.append(row)
 
     def _settle(self, seconds: float | None = None) -> None:
         """The turn is over, so its newest answer is the one to read."""
@@ -356,6 +370,7 @@ class Transcript:
             self._starts[call_id] = start
             self._end_text()
             self._was_told = False
+            self._answer_led_on = True
             purpose = fields.get("purpose") or ""
             text = purpose or fields.get("detail") or fields.get("command") or ""
             self._tools[call_id] = self._add(

@@ -92,13 +92,32 @@ import Testing
         let error = TranscriptItem(id: "err", payload: .note(text: "Rate limited", tone: .error))
         let rows = [
             Self.prompt("p"), Self.prose("n1", "Looking."), Self.tool("a"), error,
-            Self.tool("b"), Self.prose("n2", "Still looking."),
+            Self.tool("b"), Self.prose("n2", "Still looking."), Self.tool("b2"),
             Self.prompt("steer", "Also, why?", main: false), Self.prose("reply", "Because."),
             Self.tool("c"), Self.prose("n3", "Back to it."), Self.prose("a", "Done.", answer: true),
         ]
         #expect(Self.project(rows, elapsed: ["p": 60]).items.map(\.id) == [
             "p", "turn-work-p", "err", "turn-work-p#2", "steer", "reply-b0", "turn-work-p#3", "a-b0",
         ])
+    }
+
+    /// A message that arrives as the answer is finished keeps its turn going past that answer.
+    @Test func anAnswerTheUserWroteRightAfterStaysInView() {
+        func rows(_ next: TranscriptItem) -> [TranscriptItem] {
+            [Self.prompt("p"), Self.prose("n", "Looking."), Self.tool("a"), Self.prose("first", "Four reasons."),
+             next, Self.tool("b"), Self.tool("c"), Self.prose("a", "Yes.", answer: true)]
+        }
+        #expect(Self.project(rows(Self.prompt("steer", "Was it the terms?", main: false))).items.map(\.id) == [
+            "p", "turn-work-p", "first-b0", "steer", "tool-group-call-b", "a-b0",
+        ])
+        // A job reporting in is not the user replying.
+        #expect(Self.project(rows(Self.prompt("job", "[j1] exit 0", source: "event_group", main: false)))
+            .items.map(\.id) == ["p", "turn-work-p", "a-b0"])
+        // Nor are messages to and from a worker, which are calls drawn as prompts.
+        for source in ["worker_message", "worker_question", "handback"] {
+            let items = Self.project(rows(Self.prompt("w", "Skip the docs", source: source, main: false))).items
+            #expect(!items.contains { $0.id == "first-b0" }, "\(source)")
+        }
     }
 
     @Test func incrementalProjectionMatchesFull() {

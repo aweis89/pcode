@@ -131,7 +131,7 @@ On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** i
 
 On iPhone, Pcode reduces background noise while you dictate.
 
-Pcode keeps your iPhone awake while its microphone is listening. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
+Pcode keeps your iPhone awake while you dictate. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
 
 Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
 
@@ -142,7 +142,7 @@ On macOS 26 or later, you can talk instead of type. Start in whichever way suits
 - **Press `⌥⌘V`** to start and again to stop, or hold it while you talk.
 - **Click the microphone** beside Send.
 
-Your draft stays in view. A pulsing caret that swells with your voice shows where the words are going, and they appear there as you speak, tinted, and dimmed until the recogniser is sure of them. A live waveform takes over the row of controls so you can see the microphone is picking you up. You can start talking straight away: what you say while the speech model loads is kept. The very first time, macOS may have to download the model; wait until the bar says Listening.
+Your draft stays in view. A pulsing caret that swells with your voice shows where the words are going, and they appear there as you speak, tinted, and dimmed until the recogniser is sure of them. A live waveform takes over the row of controls so you can see the microphone is picking you up. Start talking when the bar says Listening: that means sound is coming in, and what you say while the speech model loads is kept. With the Mac's own microphone that's almost at once. Bluetooth headphones such as AirPods need a second or so to switch their microphone on; to skip that wait, choose the Mac's microphone in **System Settings → Sound → Input**. The very first time, macOS may also have to download the speech model.
 
 With several editors on screen, you talk into the one with the cursor. Tap `⌃` to see a number on each, press the number to move there, then hold `⌃`. (A sub-agent's message box takes typing only.)
 

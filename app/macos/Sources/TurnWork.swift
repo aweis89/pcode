@@ -69,7 +69,8 @@ extension ToolGrouper.Projection {
     /// stay as they are, and so does a turn with something still running.
     ///
     /// These stay outside the fold: warnings and errors, messages the user sent mid-turn with
-    /// the reply to each, and an answer a short last word only signs off (`fullerReply`).
+    /// the reply to each, an answer the user wrote right after (`answersRepliedTo`), and one a
+    /// short last word only signs off (`fullerReply`).
     /// `itemized` turns are left alone: the document holds them while folding would take rows
     /// from under the reader (`TranscriptFolding`).
     func foldingFinishedTurns(
@@ -175,6 +176,7 @@ extension ToolGrouper.Projection {
     /// Runs of rows worth folding: more than one row (or a section), with work among them.
     static func foldableRuns(in items: [TranscriptItem], _ range: Range<Int>) -> [Range<Int>] {
         let fuller = Narration.fullerReply(before: range.upperBound, in: items)?.messageID
+        let repliedTo = answersRepliedTo(in: items, range)
         var runs: [Range<Int>] = []
         var runStart = range.lowerBound
         func close(at end: Int) {
@@ -193,7 +195,8 @@ extension ToolGrouper.Projection {
             } else if let key = Narration.messageID(for: item) {
                 if awaitingReply { steeringReply = key }
                 awaitingReply = false
-                stays = key == steeringReply || key == fuller || Narration.isToUser(messageID: key)
+                stays = key == steeringReply || key == fuller || repliedTo.contains(key)
+                    || Narration.isToUser(messageID: key)
             } else {
                 stays = Self.staysOutOfFolds(item)
                 if stays, case .prompt = item.payload { awaitingReply = true }
@@ -207,6 +210,27 @@ extension ToolGrouper.Projection {
         }
         close(at: range.upperBound)
         return runs
+    }
+
+    /// Messages the user wrote right after, with no call in between. The model had stopped
+    /// there, and only the user's message kept the turn going: each is the answer to what was
+    /// asked before it, not a note on the way to the turn's last one.
+    private static func answersRepliedTo(in items: [TranscriptItem], _ range: Range<Int>) -> Set<String> {
+        var answers: Set<String> = []
+        var latest: String?
+        for item in items[range] where item.depth == 0 {
+            if let key = Narration.messageID(for: item) {
+                latest = key
+            } else if case .prompt = item.payload, staysOutOfFolds(item) {
+                // A worker exchange is a call drawn as a prompt, and some notices are pcode's own.
+                let isReply = !item.hasWorkerPrompt && !ConversationTree.isAutomatic(source: item.promptSource)
+                if isReply, let latest { answers.insert(latest) }
+                latest = nil
+            } else if Narration.isToolLike(item) {
+                latest = nil
+            }
+        }
+        return answers
     }
 
     /// What a row standing for `rows` says about them: a finished turn's (`work`) or a

@@ -11,7 +11,8 @@ providers in any direction.
 For `openai-codex:` models, run `/login openai-codex` and choose **Continue with ChatGPT**.
 The browser opens a local consent page and then OpenAI's sign-in flow. Eligible requests
 use your ChatGPT plan or credits through the [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
-Manage usage in ChatGPT settings. No Codex CLI or `OPENAI_API_KEY` is needed or used.
+Manage usage in ChatGPT settings (or sign into the same account with `codex login`
+for live `/usage` meters). No Codex CLI or `OPENAI_API_KEY` is needed to run models.
 
 **Upgrading?** Sign in again on each host and profile. Existing model names still work
 if your account offers them. pcode ignores old `codex-credentials.json` files and the

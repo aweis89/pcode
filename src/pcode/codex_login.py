@@ -105,6 +105,12 @@ def _stored(path: Path) -> Credentials | None:
         return None
 
 
+def stored_email(path: Path | None = None) -> str | None:
+    """The saved login's email, or None without a usable login or email."""
+    login = _stored(path or credentials_path())
+    return login.email.strip() or None if login else None
+
+
 def _registration_path(path: Path) -> Path:
     return path.with_suffix(".registration.json")
 

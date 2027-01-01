@@ -91,6 +91,17 @@ struct RequestResultsTests {
         #expect(latest.earlierReplies.map(\.markdown) == ["Yes, it's linear."])
     }
 
+    /// `antigravity:` runs its own loop, so no `ResponseEnd` comes before the user's message.
+    @Test func anAnswerTheUserWroteRightAfterIsKept() throws {
+        let latest = try #require(try Self.results(
+            [Self.start("a", nil, "Why not the CLI?"), Self.tool("a"),
+             ["kind": "Message", "run_id": "a", "markdown": "Four reasons."],
+             Self.steer("a", "Was it the terms?"), Self.tool("a")]
+                + Self.say("a", "Yes.") + [Self.end("a")]).latest)
+        #expect(latest.markdown == "Yes.")
+        #expect(latest.earlierReplies.map(\.markdown) == ["Four reasons."])
+    }
+
     @Test func aWriteUpAfterMoreWorkIsNotTheReplyToAMidTurnMessage() throws {
         let latest = try #require(try Self.results(
             [Self.start("a", nil, "Fix it"), Self.tool("a"), Self.steer("a", "Check the docs too"), Self.tool("a")]
