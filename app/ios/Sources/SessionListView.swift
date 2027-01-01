@@ -141,7 +141,7 @@ struct SessionListView: View {
                     }
                     ForEach(sections) { section in
                         Section {
-                            ForEach(rows(in: section)) { row($0, in: section.group) }
+                            ForEach(rows(in: section)) { row($0) }
                         } header: {
                             SidebarHeader(
                                 group: section.group, count: section.sessions.count,
@@ -554,7 +554,8 @@ struct SessionListView: View {
     private var sections: [SessionSection] {
         let sessions = unreadOnly ? inProject.filter { gateway.isUnread($0) || $0.id == kept } : inProject
         return SessionSection.sections(
-            from: sessions, matching: search, group: gateway.group(of:), doneAt: gateway.doneAt)
+            from: sessions, matching: search, group: gateway.group(of:),
+            pinnedRank: gateway.pinnedRank, doneAt: gateway.doneAt)
     }
 
     /// Not while narrowed to what was asked for, which folding would hide.
@@ -571,7 +572,9 @@ struct SessionListView: View {
     }
 
     private func rows(in section: SessionSection) -> [Session] {
-        Sidebar.rows(in: section, folded: isFolded(section.group), open: openName, lastRead: lastRead)
+        Sidebar.rows(
+            in: section, folded: isFolded(section.group), open: openName, lastRead: lastRead,
+            needsUser: { gateway.look(of: $0) == .needs })
     }
 
     private func restarted(_ launch: String) {
@@ -595,8 +598,8 @@ struct SessionListView: View {
             .accessibilityIdentifier("launch")
     }
 
-    private func row(_ session: Session, in group: SessionGroup) -> some View {
-        let pinned = gateway.isPinned(session)
+    private func row(_ session: Session) -> some View {
+        let group = gateway.look(of: session), pinned = gateway.isPinned(session)
         return NavigationLink(value: session.id) {
             SessionRow(
                 session: session, group: group, isUnread: gateway.isUnread(session),

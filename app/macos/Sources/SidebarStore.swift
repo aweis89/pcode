@@ -153,14 +153,15 @@ final class SidebarStore: ObservableObject {
         nothingUnreadSignal += 1
     }
 
-    /// The rows in Status as the open one was selected, since reading it moves it away.
+    /// The rows in Status or To Do as the open one was selected, since reading it can move it.
     private var orderWhenSelected: [String] = []
 
     /// `keys`, the rows to step through, going on from where the open row was before it went to
-    /// Read. Nil when it hasn't, so its place in the list is its own.
+    /// Read, or down in Pinned. Nil in any other section, where its place in the list is its own.
     func orderAroundReadSelection(_ keys: [String]) -> [String]? {
-        guard groupMode == .status, let selected = selectedRowKey,
-              flatSections().first(where: { $0.kind == .read })?.entries.contains(where: { $0.row.key == selected }) == true
+        guard groupMode == .status || groupMode == .todo, let selected = selectedRowKey,
+              let kind = flatSections().first(where: { $0.entries.contains { $0.row.key == selected } })?.kind,
+              kind == .read || kind == .pinned
         else { return nil }
         return Unread.order(keys, placing: selected, asIn: orderWhenSelected)
     }
@@ -173,7 +174,7 @@ final class SidebarStore: ObservableObject {
                 afterSelecting: Unread.key(sessionID: pane.sessionID, paneID: pane.id),
                 shown: unreadFilterRows.map(\.row.key))
         }
-        orderWhenSelected = groupMode == .status ? rows.map(\.key) : []
+        orderWhenSelected = groupMode == .status || groupMode == .todo ? rows.map(\.key) : []
         holdPosition(of: pane)
         pruneExpandedActiveForkParents()
     }
@@ -245,7 +246,7 @@ final class SidebarStore: ObservableObject {
         guard doneAction(for: row) == .markDone, row.sessionID.map(history.isStarred) == false else { return false }
         let facts = rowFacts()
         return facts.activity(for: row) == .idle && facts.runningCommands(for: row) == 0
-            && facts.workStatus(for: row)?.needsAction != true
+            && !facts.needsUser(row)
     }
 
     var todoRows: [SidebarRow] {
@@ -573,11 +574,10 @@ final class SidebarStore: ObservableObject {
         return SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: statusGroupSticky)
     }
 
-    /// Every session with a turn running, first started first: the Running section, whatever
-    /// the sidebar is grouped by.
+    /// Every session with a turn running, first started first, pinned ones too, whatever the
+    /// sidebar is grouped by.
     var runningRows: [SidebarRow] {
-        SidebarRowList.flatSections(filteredProjectGroups, facts: rowFacts(), sticky: nil)
-            .first { $0.kind == .running }?.entries.map(\.row) ?? []
+        SidebarRowList.running(filteredProjectGroups, facts: rowFacts())
     }
 
     /// Visual display items for `group` as this window lays it out. `collapsedParents`

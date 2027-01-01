@@ -79,6 +79,14 @@ enum SidebarRowList {
         return sections(SidebarGrouping.todoSections(candidates), of: entries)
     }
 
+    /// Every row with a turn or command running, pinned or not, first started first.
+    static func running(_ groups: [ProjectGroup], facts: SidebarRowFacts) -> [SidebarRow] {
+        var (entries, candidates) = candidates(groups, facts: facts)
+        for index in candidates.indices { candidates[index].isStarred = false }
+        return SidebarGrouping.flatSections(candidates)
+            .first { $0.kind == .running }?.ids.map { entries[$0].row } ?? []
+    }
+
     private static func sections(
         _ sections: [SidebarGrouping.FlatSection<Int>], of entries: [FolderRow]
     ) -> [FlatSection] {
@@ -314,6 +322,8 @@ enum SidebarKeyboardNavigation {
 
     struct FlatVisibility: Equatable {
         var pinnedCollapsed: Bool = false
+        /// The rows folded Pinned keeps visible, besides the selected one.
+        var needingUser: Set<String> = []
         var unreadCollapsed: Bool = false
         var runningCollapsed: Bool = false
         var readCollapsed: Bool = true
@@ -346,7 +356,7 @@ enum SidebarKeyboardNavigation {
             switch section.kind {
             case .pinned:
                 if visibility.pinnedCollapsed {
-                    appendUnique(section.keys.filter { $0 == selectedKey })
+                    appendUnique(section.keys.filter { $0 == selectedKey || visibility.needingUser.contains($0) })
                 } else {
                     appendUnique(section.keys)
                 }

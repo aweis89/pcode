@@ -101,8 +101,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     @AppStorage(SidebarStore.pinnedCollapsedKey) private var pinnedCollapsed = false
     @AppStorage(SidebarStore.unreadCollapsedKey) private var unreadCollapsed = false
 
-    /// The fold of a section that has one here. What needs the user is never folded away, and
-    /// the bottom trays fold themselves.
+    /// The fold of a section that has one here. What needs the user is never folded away, not
+    /// even in Pinned, and the bottom trays fold themselves.
     private func fold(_ kind: SidebarFlatSectionKind) -> Binding<Bool>? {
         switch kind {
         case .pinned: return $pinnedCollapsed
@@ -212,7 +212,8 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
     var body: some View {
         let selected = workspace.selected
         let selectedKey = list.selectedRowKey
-        let families = ForkFamilies(workspace.rowFacts)
+        let facts = workspace.rowFacts
+        let families = ForkFamilies(facts)
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [
@@ -228,9 +229,11 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
                 let budget = section.kind.pagesHistory ? list.historyLimit
                     : section.kind == .todo ? todoLimit : nil
                 let fold = fold(section.kind)
-                // Folded, a section still shows the open session.
+                // Folded, a section still shows the open session, and Pinned what needs the user.
                 let visible = fold?.wrappedValue == true
-                    ? section.entries.filter { $0.row.key == selectedKey }
+                    ? section.entries.filter {
+                        $0.row.key == selectedKey || (section.kind == .pinned && facts.needsUser($0.row))
+                    }
                     : SidebarPreview.rows(
                         section.entries, budget: budget ?? section.entries.count,
                         priority: { entry in
@@ -292,6 +295,10 @@ struct FlatSidebarSectionsView<RowMenu: View>: View {
             reduceMotion ? nil
                 : SidebarMotion.reorder.delay(readMove.key == nil ? 0 : Motion.scaled(Motion.readMoveGapDelay)),
             value: movingQueues)
+        // A pin moves within its section as its status changes.
+        .animation(
+            reduceMotion ? nil : SidebarMotion.reorder,
+            value: sections.first { $0.kind == .pinned }?.entries.map(\.row.key) ?? [])
     }
 }
 
