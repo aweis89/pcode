@@ -601,13 +601,16 @@ class _Connection:
         self._models: list[dict] = []
         self._uploads = Uploads()
         # Files shown by the open session, which are all the phone may ask for.
-        self._files = AnswerFiles("")
-        self._sources = SourceFiles("", index.find)
+        self._offer_files_of("")
         self._looking = asyncio.Semaphore(4)
         self._looks: set[asyncio.Task] = set()
         # Whether the app adds to a row by itself, and the rows still being written as it has them.
         self._appends = False
         self._written: dict[str, dict] = {}
+
+    def _offer_files_of(self, session: str) -> None:
+        self._files = AnswerFiles(session)
+        self._sources = SourceFiles(session, self._index.find)
 
     async def send(self, **message) -> None:
         await self.channel.send(json.dumps(message, ensure_ascii=False))
@@ -656,7 +659,7 @@ class _Connection:
                 elif message.get("type") == "open":
                     self._appends = message.get("appends") is True
                     identity = str(message.get("session", ""))
-                    self._files = AnswerFiles(identity)
+                    self._offer_files_of(identity)
                     self._asked = time.monotonic()
                     self._following = self._spawn(self._follow(identity))
                     self._following_changes = self._spawn(self._follow_changes(identity))
@@ -985,8 +988,7 @@ class _Connection:
         self._following = self._following_changes = self._following_question = (
             self._following_asides
         ) = self._changes = None
-        self._files = AnswerFiles("")
-        self._sources = SourceFiles("", self._index.find)
+        self._offer_files_of("")
         # Slow files of the session left must not hold up those of the next.
         for look in self._looks:
             look.cancel()
@@ -1291,8 +1293,7 @@ class _Connection:
 
     async def _send_transcript(self, identity: str, transcript: Transcript) -> None:
         if self._files.session != identity:
-            self._files = AnswerFiles(identity)
-            self._sources = SourceFiles(identity, self._index.find)
+            self._offer_files_of(identity)
         else:
             self._files.reset_rows()
         # Also from answers too old to be sent.

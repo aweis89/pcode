@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import os
 import subprocess
 import threading
@@ -8,11 +9,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mobile_phone import phone_connected
+from test_mobile_files import receive
+from test_session_host import host_dir as host_dir
 
-from pcode import mac_privacy, mobile_files, mobile_sources, session_changes
+from pcode import mac_privacy, mobile, mobile_files, mobile_sources, session_changes
 from pcode.mobile_sessions import Found
 from pcode.mobile_sources import PIECE_BYTES, SourceFiles, named_in, references
 from pcode.mobile_transcript import Transcript
+from pcode.sessions import SavedSession
 
 
 @pytest.fixture
@@ -298,3 +303,24 @@ def test_text_made_to_be_slow_is_read_quickly():
 def test_a_pipe_is_never_opened(project):
     os.mkfifo(project / "pipe.txt")
     assert find(session(project), "`pipe.txt`") == []
+
+
+def test_a_phone_opens_a_file_an_answer_names(project, host_dir):
+    saved = SavedSession.create("test:local", project)
+    saved.append("turn_started", run_id="a", prompt="hi")
+    saved.append("Message", run_id="a", markdown="See `src/app/gateway.py:2`.")
+    saved.append("turn_completed", run_id="a")
+    saved.info.status = "completed"
+    saved.save_info()
+    saved.close()
+
+    async def run():
+        async with mobile.listen(0) as server, phone_connected(server) as socket:
+            await socket.send(json.dumps({"type": "open", "session": saved.info.id}))
+            [source] = (await receive(socket, "transcript"))["rows"][-1]["sources"]
+            assert (source["path"], source["line"]) == ("src/app/gateway.py", 2)
+            asked = {"type": "source", "session": saved.info.id, "path": source["path"]}
+            await socket.send(json.dumps({**asked, "tag": "t", "offset": 0, "stamp": ""}))
+            assert base64.b64decode((await receive(socket, "done"))["data"]) == b"one\ntwo\n"
+
+    asyncio.run(run())
