@@ -275,6 +275,51 @@ struct UsageEstimateTests {
         #expect(legacy.manageURL?.host() == "chatgpt.com" && legacy.manageHint == nil)
         let roundTripped = try JSONDecoder().decode(ProviderUsage.self, from: try JSONEncoder().encode(shown))
         #expect(roundTripped.manageHint == "Or run codex login for live meters")
+        // Non-HTTPS manage_url values are rejected safely without breaking decode.
+        let unsafeJSON = #"{"provider":"openai-codex","windows":[],"manage_url":"http://chatgpt.com/#settings/Usage"}"#
+        #expect(try JSONDecoder().decode(ProviderUsage.self, from: Data(unsafeJSON.utf8)).manageURL == nil)
+
+        // A transient failure preserves prior live windows and baselines, and on a first-read
+        // failure still surfaces manageURL alongside the error.
+        let manage = try #require(URL(string: "https://chatgpt.com/#settings/Usage"))
+        var failResults: [UsageStore.FetchResult] = [
+            .failure("Could not read Codex CLI usage.", email: "dev@example.com", manageURL: manage),
+            .success(limits),
+            .failure("Could not read Codex CLI usage.", email: "dev@example.com", manageURL: manage),
+        ]
+        let failStore = UsageStore(ttl: 300, failureBackoff: 120, cacheDefaults: nil, ledger: scratch.ledger) { _, _, done in
+            done(failResults.removeFirst())
+        }
+        failStore.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
+        #expect(failStore.displayUsage(forProvider: "openai-codex") == nil)
+        #expect(failStore.manageURLByProvider["openai-codex"] == manage)
+        #expect(failStore.errorByProvider["openai-codex"] == "Could not read Codex CLI usage.")
+
+        failStore.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(121))
+        #expect(failStore.windows(forModel: model).map(\.usedPercent) == [40])
+        #expect(failStore.manageURLByProvider["openai-codex"] == nil)
+        #expect(failStore.errorByProvider["openai-codex"] == nil)
+
+        failStore.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(422))
+        #expect(failStore.windows(forModel: model).map(\.usedPercent) == [40])
+        #expect(failStore.errorByProvider["openai-codex"] == "Could not read Codex CLI usage.")
+
+        // Quota spill works for a hot ChatGPT lead when live meters are available.
+        let hotStore = UsageStore(ttl: 300, cacheDefaults: nil) { provider, _, done in
+            if provider == "openai-codex" {
+                done(.success(ProviderUsage(provider: provider, windows: [
+                    UsageWindow(key: "weekly", label: "wk", usedPercent: 95, resetAt: t0.timeIntervalSince1970 + 3 * 86_400),
+                ])))
+            } else {
+                done(.success(ProviderUsage(provider: provider, windows: [
+                    UsageWindow(key: "weekly", label: "wk", usedPercent: 10, resetAt: t0.timeIntervalSince1970 + 3 * 86_400),
+                ])))
+            }
+        }
+        hotStore.refreshAll(directory: "/tmp", now: t0)
+        let decision = ImplementationRouting.decide(
+            usage: hotStore, models: ["claude:claude-opus-latest"], reserve: 20, now: t0)
+        #expect(decision?.routes["openai-codex"] == "claude:claude-opus-latest")
     }
 
     @Test @MainActor func baselinesSurviveReloadAndClearOnAccountSwitch() throws {

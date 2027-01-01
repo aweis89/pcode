@@ -341,8 +341,9 @@ struct UsagePopoverView: View {
                 isStale: false,
                 isLoading: isLoading,
                 error: providerError,
-                email: nil,
-                isPlaceholder: true)]
+                email: bucket.emailByProvider[provider],
+                isPlaceholder: true,
+                manageURL: bucket.manageURLByProvider[provider])]
         }
     }
 
@@ -581,7 +582,17 @@ struct UsagePopoverView: View {
         let content = VStack(alignment: .leading, spacing: 5) {
             planHeader(plan)
             if plan.isPlaceholder {
-                if let error = plan.error {
+                if let url = plan.manageURL {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Link("Manage usage", destination: url)
+                            .font(.system(size: 10 * scale))
+                            .foregroundStyle(accentColor)
+                            .help("ChatGPT shows your plan's usage and limits in its settings")
+                        if let error = plan.error {
+                            caption(error, isError: true)
+                        }
+                    }
+                } else if let error = plan.error {
                     caption(error, isError: true)
                 } else {
                     caption(plan.isLoading ? "Checking usage…" : "No usage data yet")

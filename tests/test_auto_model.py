@@ -144,6 +144,14 @@ def test_a_plan_without_a_meter_keeps_its_place_until_it_refuses():
     assert budget_for(CODEX, usage, NOW).left == 0
     assert budget_for(CODEX, usage, NOW + auto_model.KEEP_SECONDS).has_room
 
+    # Fresh live ChatGPT windows are honored by Auto, while limited_at still overrides them.
+    usage["openai-codex"] = _entry(_window(95, key="weekly"))
+    assert budget_for(CODEX, usage, NOW).left == 5
+    assert not budget_for(CODEX, usage, NOW).has_room
+    assert pick([CODEX, CLAUDE]).model == CLAUDE
+    usage["openai-codex"] = _entry(_window(10, key="weekly"), limited_at=NOW)
+    assert budget_for(CODEX, usage, NOW).left == 0
+
 
 def test_a_refusal_survives_the_next_reading():
     auto_model.mark_limited("openai-codex")
@@ -387,7 +395,7 @@ async def test_status_lists_the_order_and_the_next_pick(session, plans):
     shown = app.shown.getvalue()
     assert f"This session: {CLAUDE}, picked by you" in shown
     assert f"1. {CLAUDE}: 8% left (5h)" in shown
-    assert f"2. {CODEX}: limits not shown to pcode  <- picked next" in shown
+    assert f"2. {CODEX}: 90% left (5h)  <- picked next" in shown
 
 
 @on_loop

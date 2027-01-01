@@ -204,9 +204,66 @@ struct UsagePlan: Decodable, Identifiable, Equatable {
     let windows: [UsageWindow]
     /// Limits by model family, which then say more than `windows`.
     let groups: [UsageGroup]
+    /// Where the provider shows this plan's usage when no meters are available.
+    let manageURL: URL?
+    /// Short guidance beside `manageURL` (for example how to enable live meters).
+    let manageHint: String?
 
     var id: String { provider }
     var readAt: Date? { at > 0 ? Date(timeIntervalSince1970: at) : nil }
+
+    /// Clarifies that `codex login` runs on the paired Mac when displayed on iPhone/iPad.
+    var displayManageHint: String? {
+        guard let manageHint, !manageHint.isEmpty else { return nil }
+        let lower = manageHint.lowercased()
+        if lower.contains("mac") { return manageHint }
+        if lower.contains("codex") || lower.contains("/login") {
+            return "\(manageHint) on your Mac"
+        }
+        return manageHint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, name, at, error, windows, groups
+        case manageURL = "manage_url"
+        case manageHint = "manage_hint"
+    }
+
+    init(
+        provider: String, name: String, at: Double, error: String,
+        windows: [UsageWindow], groups: [UsageGroup],
+        manageURL: URL? = nil, manageHint: String? = nil
+    ) {
+        self.provider = provider
+        self.name = name
+        self.at = at
+        self.error = error
+        self.windows = windows
+        self.groups = groups
+        self.manageURL = manageURL
+        self.manageHint = manageHint
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try values.decode(String.self, forKey: .provider)
+        name = try values.decode(String.self, forKey: .name)
+        at = try values.decode(Double.self, forKey: .at)
+        error = try values.decode(String.self, forKey: .error)
+        windows = try values.decode([UsageWindow].self, forKey: .windows)
+        groups = try values.decode([UsageGroup].self, forKey: .groups)
+        let rawURL = try values.decodeIfPresent(String.self, forKey: .manageURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawURL, !rawURL.isEmpty, let parsed = URL(string: rawURL),
+           parsed.scheme?.lowercased() == "https" {
+            manageURL = parsed
+        } else {
+            manageURL = nil
+        }
+        let rawHint = try values.decodeIfPresent(String.self, forKey: .manageHint)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        manageHint = rawHint.flatMap { $0.isEmpty ? nil : $0 }
+    }
 }
 
 /// An open `ask_user` request on a session (`src/pcode/mobile_sessions.py`).

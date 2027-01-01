@@ -45,7 +45,7 @@ The lead is told to name a different model for a delegation only when you ask fo
 
 ### Quota spill (optional)
 
-Quota spill is for when a plan runs hot. Turn it on in Pcode.app under **Settings → Agents → Advanced** ("When a plan runs hot, send workers to…") and pick the worker models you're willing to spill onto. While the lead subscription is ahead of pace or near its reserve, new workers go to an opted-in model with more headroom; otherwise they stay put. Spill only moves workers that are Same as lead, never ones you fixed to a model. ChatGPT doesn't share its limits, so a ChatGPT lead's workers don't spill.
+Quota spill is for when a plan runs hot. Turn it on in Pcode.app under **Settings → Agents → Advanced** ("When a plan runs hot, send workers to…") and pick the worker models you're willing to spill onto. While the lead subscription is ahead of pace or near its reserve, new workers go to an opted-in model with more headroom; otherwise they stay put. Spill only moves workers that are Same as lead, never ones you fixed to a model. For a ChatGPT lead, spill applies when live meters are available via a matching `codex login`; otherwise ChatGPT workers don't spill.
 
 ## Global and per-session controls
 

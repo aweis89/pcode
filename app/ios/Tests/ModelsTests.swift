@@ -838,15 +838,33 @@ struct ModelsTests {
                 [{"key": "5h", "label": "5h", "used_percent": 24, "reset_at": 9000.0},
                  {"key": "extra_usage", "label": "extra", "used_percent": 50,
                   "used_amount": 5.0, "limit_amount": 10.0, "currency": "USD"}]},
-              {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []}]}
+              {"provider": "grok", "name": "Grok", "at": 0, "error": "No answer.", "windows": [], "groups": []},
+              {"provider": "openai-codex", "name": "ChatGPT", "at": 200, "error": "", "windows": [], "groups": [],
+               "manage_url": "https://chatgpt.com/#settings/Usage",
+               "manage_hint": "Or run codex login for live meters"}]}
             """#)
         guard case .done(_, _, _, _, _, _, _, let plans?, _, let profile, let profiles, _) = message else {
             Issue.record("no plans"); return
         }
-        #expect(plans.map(\.name) == ["Claude", "Grok"])
+        #expect(plans.map(\.name) == ["Claude", "Grok", "ChatGPT"])
         #expect(plans[0].windows.map { $0.titleBarValue(verbose: true) } == ["24%", "$5/$10"])
         #expect(plans[0].readAt == Date(timeIntervalSince1970: 100.5) && plans[1].readAt == nil)
+        #expect(plans[0].manageURL == nil && plans[0].manageHint == nil)
+        #expect(plans[2].manageURL == URL(string: "https://chatgpt.com/#settings/Usage"))
+        #expect(plans[2].manageHint == "Or run codex login for live meters")
+        #expect(plans[2].displayManageHint == "Or run codex login for live meters on your Mac")
         #expect(profile == nil && profiles == nil)
+
+        // Non-HTTPS or empty manage_url values never break decoding and are ignored.
+        let badLink = try decode(#"""
+            {"type": "done", "tag": "t", "error": "", "plans": [
+              {"provider": "openai-codex", "name": "ChatGPT", "at": 0, "error": "", "windows": [], "groups": [],
+               "manage_url": "http://chatgpt.com/#settings/Usage", "manage_hint": "   "}]}
+            """#)
+        guard case .done(_, _, _, _, _, _, _, let badPlans?, _, _, _, _) = badLink else {
+            Issue.record("no badLink plans"); return
+        }
+        #expect(badPlans.first?.manageURL == nil && badPlans.first?.manageHint == nil)
 
         // Newer servers also include the canonical profile ID and available profiles.
         let withProfiles = try decode(#"""

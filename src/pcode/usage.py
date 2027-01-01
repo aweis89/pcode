@@ -81,9 +81,17 @@ USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity", "grok")
 class UsageUnavailable(Exception):
     """A provider's usage could not be read; the message says why."""
 
-    def __init__(self, message: str, *, email: str | None = None, timed_out: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        email: str | None = None,
+        manage_url: str | None = None,
+        timed_out: bool = False,
+    ) -> None:
         super().__init__(message)
         self.email = _clean_email(email)
+        self.manage_url = manage_url
         self.timed_out = timed_out
 
 
@@ -829,7 +837,7 @@ def antigravity_usage() -> list[str]:
     return antigravity_lines(_fetch_antigravity_data())
 
 
-_WINDOW_ORDER = {"5h": 0, "weekly": 1}
+_WINDOW_ORDER = {"5h": 0, "weekly": 1, "monthly": 2}
 
 
 def antigravity_summary(data: dict) -> dict:
@@ -1091,13 +1099,13 @@ def print_usage_json(argv: list[str]) -> int:
     try:
         payload = usage_summary(target)
     except UsageUnavailable as error:
-        if error.email:
-            print(
-                json.dumps(
-                    {"provider": target, "windows": [], "email": error.email},
-                    separators=(",", ":"),
-                )
-            )
+        if error.email or error.manage_url:
+            failure_payload: dict = {"provider": target, "windows": []}
+            if error.email:
+                failure_payload["email"] = error.email
+            if error.manage_url:
+                failure_payload["manage_url"] = error.manage_url
+            print(json.dumps(failure_payload, separators=(",", ":")))
         print(str(error), file=sys.stderr)
         return 1
     from pcode.auto_model import record_usage

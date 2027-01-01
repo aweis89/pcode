@@ -30,9 +30,9 @@ struct UsageSheet: View {
 
     private var emptyDescription: String {
         if gateway.usageProfiles.count > 1, let active = activeProfile {
-            return "Claude, Antigravity and Grok subscriptions signed in for \(active.name) on your Mac show here."
+            return "Claude, ChatGPT, Antigravity and Grok subscriptions signed in for \(active.name) on your Mac show here."
         }
-        return "Claude, Antigravity and Grok subscriptions signed in on your Mac show here."
+        return "Claude, ChatGPT, Antigravity and Grok subscriptions signed in on your Mac show here."
     }
 
     var body: some View {
@@ -128,19 +128,42 @@ private struct PlanSection: View {
     let plan: UsagePlan
     let now: Date
 
+    private var hasGroupWindows: Bool {
+        plan.groups.contains(where: { !$0.windows.isEmpty })
+    }
+
+    private var hasMeters: Bool {
+        !plan.windows.isEmpty || hasGroupWindows
+    }
+
     var body: some View {
         Section {
-            if plan.groups.isEmpty {
-                ForEach(plan.windows) { WindowRow(window: $0, now: now) }
-            } else {
-                ForEach(plan.groups) { group in
-                    ForEach(group.windows) { WindowRow(window: $0, family: group.name, now: now) }
+            if hasMeters {
+                if hasGroupWindows {
+                    ForEach(plan.groups) { group in
+                        ForEach(group.windows) { WindowRow(window: $0, family: group.name, now: now) }
+                    }
+                } else {
+                    ForEach(plan.windows) { WindowRow(window: $0, now: now) }
+                }
+            } else if let url = plan.manageURL {
+                Link(destination: url) {
+                    HStack {
+                        Text("Manage usage")
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
         } header: {
             Text(plan.name).font(.subheadline.weight(.semibold)).textCase(nil)
         } footer: {
             VStack(alignment: .leading, spacing: 2) {
+                if !hasMeters, plan.manageURL != nil, let hint = plan.displayManageHint {
+                    Text(hint)
+                }
                 if !plan.error.isEmpty { Text("Could not read it: \(plan.error)") }
                 if let updated = UsageStyle.relativeUpdatedText(from: plan.readAt, now: now) { Text(updated) }
             }
