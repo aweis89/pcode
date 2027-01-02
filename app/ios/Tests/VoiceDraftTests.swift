@@ -169,6 +169,23 @@ struct VoiceDraftTests {
         #expect(voice.problem != nil)
     }
 
+    /// Going back to the session list: an interrupted dictation still lands, another is dropped.
+    @Test(arguments: [true, false]) func leavingTheScreen(interrupted: Bool) async {
+        let voice = VoiceDraft()
+        var text = ""
+        await voice.record(draft: Binding { text } set: { text = $0 }) { events in
+            let recorder = Recorder(events)
+            recorder.writesFinishedText = true
+            recorder.final = "Ship it."
+            return recorder
+        }
+        if interrupted { voice.interrupt(.tooLong) }
+        voice.leave()
+        #expect(voice.active == interrupted)
+        for _ in 0..<500 where voice.active { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(text == (interrupted ? "Ship it." : ""))
+    }
+
     @Test func finishedTextIsNotCleanedUpAgain() async {
         let voice = VoiceDraft()
         await voice.record { events in

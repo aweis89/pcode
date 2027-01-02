@@ -59,6 +59,5 @@ private struct AssemblyAIKeyRow: View {
             }
         }
         .onAppear(perform: key.load)
-        .onDisappear(perform: key.stop)
     }
 }

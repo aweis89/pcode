@@ -77,7 +77,6 @@ final class AssemblyAIKey {
     var entry = ""
     private(set) var status = Status.missing
     private(set) var isSaved = false
-    @ObservationIgnored private var check: Task<Void, Never>?
     @ObservationIgnored private let keys: Keychain
 
     init(keys: Keychain = SpeechProvider.keys) {
@@ -104,22 +103,21 @@ final class AssemblyAIKey {
         status = isSaved ? .saved : .missing
     }
 
+    /// Carries on if the screen goes away meanwhile.
     func save() {
         guard canSave else { return }
         let key = trimmed
         status = .checking
-        check = Task {
+        Task {
             // Opening a session and dropping it costs nothing.
             let session = AssemblyAISession(settings: .init(key: key, preview: false))
             defer { Task { await session.cancel() } }
             do {
                 try await session.open()
             } catch {
-                guard !Task.isCancelled else { return }
                 status = .failed(error.localizedDescription)
                 return
             }
-            guard !Task.isCancelled else { return }
             guard keys.write(key, for: Self.account) else {
                 status = .failed("The key works, but your Keychain didn't save it.")
                 return
@@ -134,7 +132,4 @@ final class AssemblyAIKey {
         keys.delete(Self.account)
         load()
     }
-
-    /// The screen went away.
-    func stop() { check?.cancel() }
 }

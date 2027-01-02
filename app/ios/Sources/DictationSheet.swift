@@ -48,7 +48,6 @@ struct DictationSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear(perform: key.load)
-            .onDisappear(perform: key.stop)
         }
     }
 

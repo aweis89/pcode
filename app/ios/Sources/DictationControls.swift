@@ -71,7 +71,7 @@ struct DictationControls: View {
             .accessibilityAction { toggle() }
         }
         .buttonStyle(.borderless)
-        .onDisappear { voice.cancel() }
+        .onDisappear { voice.leave() }
         .onChange(of: scene) { _, phase in
             if phase == .background { voice.interrupt() }
         }

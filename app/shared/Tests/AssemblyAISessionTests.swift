@@ -131,6 +131,9 @@ struct AssemblyAISessionTests {
         #expect(upload.range(of: Data(repeating: 7, count: 3_200) + Data(repeating: 9, count: 5_000)) != nil)
         #expect(upload.range(of: Data(#""channels":1"#.utf8)) != nil)
         #expect(upload.range(of: Data("tmux".utf8)) != nil)
+        // As when the app was suspended during the first.
+        #expect(try await session.finish() == "From the upload.")
+        #expect(server.uploads.count == 2)
     }
 
     @Test func nobodyListeningIsUnreachable() async throws {
@@ -304,7 +307,7 @@ final class FakeServer: @unchecked Sendable {
         log.uploads.append(body)
         guard answersUploads else { return }
         let answer = #"{"text": "from the upload", "llm_response": "From the upload."}"#
-        write(connection, Data("HTTP/1.1 200 OK\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)".utf8))
+        write(connection, Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)".utf8))
     }
 
     private func readFrames(_ connection: NWConnection, _ buffer: Data) {

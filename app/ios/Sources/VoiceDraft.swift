@@ -22,9 +22,14 @@ final class KeepAwake {
 @MainActor
 private final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
+    /// It wasn't enough, and the app was suspended.
+    private(set) var ranOut = false
 
     init() {
-        id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() }
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in
+            self?.ranOut = true
+            self?.end()
+        }
     }
 
     func end() {
@@ -130,9 +135,11 @@ final class VoiceDraft {
     /// Keeps what was said in the draft, for the user to check.
     func interrupt(_ reason: SpeechInterruption? = nil) {
         guard active else { return }
-        let message = reason == .tooLong
-            ? "Dictation reached its longest length. Check the message before sending."
-            : "Dictation interrupted. Check the message before sending."
+        let message = switch reason {
+        case .tooLong: "Dictation reached its longest length. Check the message before sending."
+        case .unreachable: "Couldn't reach AssemblyAI, so dictation stopped. Check your internet connection."
+        case .microphoneChanged, nil: "Dictation interrupted. Check the message before sending."
+        }
         // The recording can still be finished, and there may be no live text to fall back on.
         if writesFinishedText, let draft = interruptedDraft, phase != .preparing {
             interruption = interruption ?? message
@@ -147,6 +154,12 @@ final class VoiceDraft {
         problem = message
     }
 
+    /// The controls went away. Nobody chose to drop a dictation that was interrupted: its text
+    /// still goes in the draft.
+    func leave() {
+        if interruption == nil { cancel() }
+    }
+
     func cancel() {
         generation += 1
         if let engine { Task { await engine.cancel() } }
@@ -159,6 +172,13 @@ final class VoiceDraft {
         levels = []
     }
 
+    /// Nil when it takes too long.
+    private static func text(from engine: SpeechTranscribing) async -> Result<String, Error>? {
+        await Deadline.run(seconds: max(10, engine.finishDeadline)) {
+            do { return .success(try await engine.finish()) } catch { return .failure(error) }
+        }
+    }
+
     /// Never send a partial result automatically. Leave it in the field for review.
     func finish(cleanup: Bool, commit: (_ complete: Bool) -> Void) async {
         guard listening, let engine else { return }
@@ -167,15 +187,18 @@ final class VoiceDraft {
         // Leaving the app shouldn't cut off an upload.
         let background = BackgroundTime()
         defer { background.end() }
-        let final: Result<String, Error>? = await Deadline.run(seconds: max(10, engine.finishDeadline)) {
-            do { return .success(try await engine.finish()) } catch { return .failure(error) }
-        }
+        var final = await Self.text(from: engine)
         guard id == generation else { return }
+        if background.ranOut, engine.writesFinishedText, (try? final?.get()) == nil {
+            // Back in the app. The engine still has the recording.
+            final = await Self.text(from: engine)
+            guard id == generation else { return }
+        }
         var words = "", failure: String?
         switch final {
         case .success(let text): words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        case .failure(let error): failure = error.localizedDescription
-        case nil: break
+        case .failure(let error): if engine.writesFinishedText { failure = error.localizedDescription }
+        case nil: if engine.writesFinishedText { failure = "The transcription took too long." }
         }
         let isFinished = engine.writesFinishedText && !words.isEmpty
         if !words.isEmpty { heard = words }

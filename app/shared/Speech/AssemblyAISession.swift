@@ -151,7 +151,8 @@ actor AssemblyAISession {
         return recording.count >= maxBytes
     }
 
-    /// Ends the audio and returns the finished text.
+    /// Ends the audio and returns the finished text. Asked again after a failure, it uploads the
+    /// recording again.
     func finish() async throws -> String {
         try checkCancelled()
         hasMore.finish()
@@ -168,6 +169,7 @@ actor AssemblyAISession {
         case .failed(let failure): throw failure
         case .lost, nil:
             guard !recording.isEmpty else { return "" }
+            uploading?.cancel()
             let uploading = Task { try await upload() }
             self.uploading = uploading
             return try await uploading.value
