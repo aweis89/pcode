@@ -78,6 +78,23 @@ struct SyntaxToken: Equatable, Hashable, Sendable {
 }
 
 enum PrismLanguage {
+    /// What a file with a name of its own is in, and nil for those that go by their ending.
+    static func ofFile(named name: String) -> String? {
+        switch name.lowercased() {
+        case "makefile", "gnumakefile", "justfile": "makefile"
+        case "dockerfile", "containerfile": "docker"
+        case "cmakelists.txt": "cmake"
+        case "gemfile", "rakefile", "podfile", "fastfile": "ruby"
+        case "jenkinsfile": "groovy"
+        case "go.mod": "go-module"
+        case "nginx.conf": "nginx"
+        case ".bashrc", ".zshrc", ".zprofile", ".bash_profile", ".profile", ".envrc": "bash"
+        case ".gitignore", ".dockerignore": "ignore"
+        case ".editorconfig": "editorconfig"
+        default: nil
+        }
+    }
+
     /// Normalize common Markdown fence language tags into Prism grammar names.
     static func named(_ raw: String?) -> String {
         guard let raw else { return "plain" }
@@ -112,6 +129,32 @@ enum PrismLanguage {
         case "kt", "kts": return "kotlin"
         case "dockerfile": return "docker"
         case "patch": return "diff"
+        case "tf", "tfvars", "terraform", "opentofu": return "hcl"
+        case "cfg", "conf", "cnf", "env", "dotenv": return "ini"
+        case "make", "mk": return "makefile"
+        case "proto": return "protobuf"
+        case "vue", "svelte", "astro": return "html"
+        case "mdx": return "markdown"
+        case "bzl", "bazel", "starlark": return "python"
+        case "jinja", "j2": return "django"
+        case "pl", "pm": return "perl"
+        case "jl": return "julia"
+        case "clj", "cljs", "edn": return "clojure"
+        case "erl": return "erlang"
+        case "fs", "fsx": return "fsharp"
+        case "ml", "mli": return "ocaml"
+        case "bat", "cmd": return "batch"
+        case "asm": return "nasm"
+        case "sv", "svh": return "verilog"
+        case "vhd": return "vhdl"
+        case "pas": return "pascal"
+        case "f90", "f95": return "fortran"
+        case "rst": return "rest"
+        case "gd": return "gdscript"
+        case "opencl", "cl", "metal", "cilk", "cilkc", "cilk-c": return "c"
+        case "cu", "cuda", "cilkcpp", "cilk-cpp": return "cpp"
+        // To Prism, PeopleCode.
+        case "pcode": return "plain"
         default: return cleaned
         }
     }
@@ -127,7 +170,7 @@ actor PrismJSRuntime {
     private func ensureLoaded() -> JSContext? {
         if loaded { return context }
         loaded = true
-        guard let scriptURL = Self.locatePrismBundle(),
+        guard let scriptURL = Bundle.main.url(forResource: "prism-bundle", withExtension: "js"),
               let script = try? String(contentsOf: scriptURL, encoding: .utf8),
               let ctx = JSContext()
         else {
@@ -141,27 +184,6 @@ actor PrismJSRuntime {
         }
         context = ctx
         return ctx
-    }
-
-    private static func locatePrismBundle() -> URL? {
-        // 1. Branded Pcode.app bundle (`Contents/Resources/prism-bundle.js`).
-        if let url = Bundle.main.url(forResource: "prism-bundle", withExtension: "js") {
-            return url
-        }
-        // 2. Fallback to Textual's resource bundle during unbranded `xcodebuild test`.
-        if let resURL = Bundle.main.resourceURL {
-            let textualBundle = resURL
-                .appendingPathComponent("textual_Textual.bundle/Contents/Resources/prism-bundle.js")
-            if FileManager.default.fileExists(atPath: textualBundle.path) {
-                return textualBundle
-            }
-        }
-        for bundle in Bundle.allBundles {
-            if let url = bundle.url(forResource: "prism-bundle", withExtension: "js") {
-                return url
-            }
-        }
-        return nil
     }
 
     func tokenize(code: String, language: String) -> [SyntaxToken] {

@@ -229,32 +229,37 @@ private struct QuestionHistory: View {
     let answers: [AnsweredQuestion?]
     let expanded: Bool
     let toggle: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: toggle) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
-                    let answer = answers[index]
-                    HStack {
-                        Image(systemName: answer == nil ? "bubble.left" : answer?.skipped == true ? "minus" : "checkmark")
-                        Text(question.header.isEmpty ? question.question : question.header).foregroundStyle(.secondary)
-                        if let answer { Text(answer.plainAnswer).fontWeight(.medium) }
-                        Spacer(minLength: 4)
-                    }.lineLimit(expanded ? nil : 1)
+                    QuestionAnswerLine(question: question.question, answer: answers[index], expanded: expanded)
                     if expanded {
-                        if !question.header.isEmpty { Text(question.question).fontWeight(.medium) }
                         ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
-                            Text(option.detail.isEmpty ? option.label : "\(option.label) · \(option.detail)").foregroundStyle(.secondary)
+                            Text(option.detail.isEmpty ? option.label : "\(option.label) · \(option.detail)")
+                                .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, QuestionMetrics.mark + QuestionMetrics.markGap)
                         }
                     }
                 }
             }
-            .padding(.trailing, 18)
-            .overlay(alignment: .trailing) { Image(systemName: expanded ? "chevron.up" : "chevron.down") }
-            .font(.system(size: 13)).padding(10)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            .multilineTextAlignment(.leading)
+            // The mark is centered in a wider slot: this puts its edge on the prose's.
+            .padding(.leading, 4).padding(.trailing, 18).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                    .padding(.top, 8).opacity(hovering || expanded ? 1 : 0)
+            }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(expanded ? "Hide the choices" : "Show the choices")
     }
 }
 
