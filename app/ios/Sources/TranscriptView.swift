@@ -180,12 +180,22 @@ struct TranscriptView: View {
                     }
                 }
                 Menu {
-                    Picker("Thinking", selection: $thinking) {
-                        Text("Show Thinking").tag(ThinkingDisplay.shown)
-                        Text("Auto-collapse Thinking").tag(ThinkingDisplay.autoCollapsed)
-                        Text("Hide Thinking").tag(ThinkingDisplay.hidden)
+                    Menu {
+                        Picker("Thinking", selection: $thinking) {
+                            ForEach(ThinkingDisplay.allCases, id: \.self) { display in
+                                // A menu shows the second text as the row's subtitle.
+                                Button {} label: {
+                                    Text(display.title)
+                                    Text(display.detail)
+                                }
+                                .tag(display)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label("Thinking", systemImage: "brain")
+                        Text(thinking.title)
                     }
-                    .pickerStyle(.inline)
                     if gateway.hasUsage {
                         Button("Usage", systemImage: "gauge.medium") { showingUsage = true }
                     }

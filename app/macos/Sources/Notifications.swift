@@ -202,16 +202,15 @@ struct SessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
     /// empty, which named the session by id twice. Prefer the live title and project the
     /// sidebar shows, then the event's title, and only then a short id.
     func cardSource(project: String? = nil, sessionTitle: String? = nil) -> String {
-        let session: String
-        if let sessionTitle, !SessionInfo.isPlaceholderTitle(sessionTitle) {
-            session = sessionTitle
-        } else if !SessionInfo.isPlaceholderTitle(title) {
-            session = title
-        } else {
-            session = String(sessionID.prefix(8))
-        }
+        let session = cardTitle(sessionTitle: sessionTitle)
         let place = project.flatMap { $0.isEmpty ? nil : $0 } ?? (workspace as NSString).lastPathComponent
         return [place, session].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// The session's part of `cardSource`.
+    func cardTitle(sessionTitle: String? = nil) -> String {
+        if let sessionTitle, !SessionInfo.isPlaceholderTitle(sessionTitle) { return sessionTitle }
+        return SessionInfo.isPlaceholderTitle(title) ? String(sessionID.prefix(8)) : title
     }
 
     static let attentionFilename = "attention.json"

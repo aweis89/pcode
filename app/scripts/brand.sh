@@ -112,7 +112,7 @@ if [ -d "$fonts_dir" ]; then
     fi
 fi
 
-# Bundled resources (e.g. prism-bundle.js for syntax highlighting).
+# Bundled resources. The project has prism-bundle.js too, for a build without this, as in tests.
 resources_dir="$here/resources"
 if [ -d "$resources_dir" ]; then
     for f in "$resources_dir"/*; do

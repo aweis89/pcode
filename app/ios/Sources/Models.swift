@@ -96,10 +96,11 @@ struct SessionSection: Identifiable, Equatable {
 
     var id: SessionGroup { group }
 
-    /// Sessions keep the order they came in, but for Done, which has the last one done first.
+    /// Sessions keep the order they came in, but for Pinned, which goes by `pinnedRank` first,
+    /// and Done, which has the last one done first.
     static func sections(
         from sessions: [Session], matching search: String = "", group: (Session) -> SessionGroup,
-        doneAt: (Session) -> Double = { $0.doneAt ?? $0.updated }
+        pinnedRank: (Session) -> Int = { _ in 0 }, doneAt: (Session) -> Double = { $0.doneAt ?? $0.updated }
     ) -> [SessionSection] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = query.isEmpty ? sessions : sessions.filter {
@@ -109,6 +110,10 @@ struct SessionSection: Identifiable, Equatable {
         let grouped = Dictionary(grouping: matches, by: group)
         return SessionGroup.allCases.compactMap { kind in
             guard var items = grouped[kind], !items.isEmpty else { return nil }
+            if kind == .pinned {
+                let ranked = items.enumerated().map { (offset: $0.offset, rank: pinnedRank($0.element)) }
+                items = ranked.sorted { ($0.rank, $0.offset) < ($1.rank, $1.offset) }.map { items[$0.offset] }
+            }
             if kind == .done {
                 let dated = items.enumerated().map { (offset: $0.offset, date: doneAt($0.element)) }
                 let order = dated.sorted { $0.date == $1.date ? $0.offset < $1.offset : $0.date > $1.date }

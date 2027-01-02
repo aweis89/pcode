@@ -203,7 +203,11 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   over as numbers, and the phone picks the colors. Pygments has a process of its own, since a
   pattern that takes forever would hold up every phone, and is stopped after a few seconds.
 - **Prism colors code blocks on the phone** (`CodeColors.swift`, `app/shared/Code`), as the Mac app
-  does, because an answer's text is still coming in.
+  does, because an answer's text is still coming in. Both get `app/resources/prism-bundle.js`, which
+  `app/scripts/bundle_prism.py` writes: 56 common languages load with it, and 229 more each on its
+  first use, in about a millisecond. All at once took ten times as long to load. Twelve of
+  Prism's are left out, as they change a common language for good. A line of 5,000 characters or
+  more keeps the whole block plain: some patterns take seconds on one.
 - **A `UITextView` shows source files** (`SourceReader.swift`). It only draws as wide as itself, so it
   is as wide as the longest line and moves sideways inside a scroll view, with the line numbers
   beside that. Its own Find can't do that, so `SearchedSource` finds, marks and goes to matches. It uses
@@ -331,10 +335,10 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   hasn't been allowed hangs until someone answers on the Mac. Trying raises that prompt, which
   outlives the try, so the phone can say to allow it. That Python is signed ad hoc, so expect
   macOS to ask again after an update of it.
-- **The sliders in chat open display controls.** Thinking is a device preference: Show keeps
-  model-provided thoughts inline, Auto-collapse (default) keeps the latest open over the calls
+- **The sliders in chat open display controls.** Thinking is a device preference with its own submenu: Show All keeps
+  model-provided thoughts inline, Latest Only (the Mac's Auto-collapse) keeps the latest open over the calls
   it led to, then folds it into Work once the model moves on (the next thought, a message or the
-  end of the turn, as on the Mac), and Hide omits them from both. It does not change model effort or the Mac's view.
+  end of the turn, as on the Mac), and Hide (default) omits them from both. It does not change model effort or the Mac's view.
 - **An answer or thought being written is sent as what was added to it** (`appended` in a `rows` message),
   and whole once it is done, which is how it turned out. Only to an app that says it `appends`
   when it opens a session; an older one gets the whole row each time.

@@ -53,6 +53,20 @@ def manual_login_command() -> str:
     return "claude auth login"
 
 
+def login_in_terminal(executable: str | None) -> int:
+    """Sign in with the CLI on this process's own terminal, where its code can be pasted.
+
+    For a machine reached over ssh (`pcode env login`): the browser is elsewhere, so the
+    sign-in ends at a code to paste, which `claude_login` has no way to pass on.
+    """
+    if executable is None:
+        raise LoginError("Claude Code (`claude`) was not found on this machine.")
+    cli_auth = claude_cli_auth()
+    env = {**os.environ, **auth_env(cli_auth)}
+    command = [executable, "auth", "login", *([] if cli_auth else ["--claudeai"])]
+    return subprocess.run(command, env=env).returncode
+
+
 async def claude_login(
     notify,
     executable: str | None,
@@ -65,7 +79,8 @@ async def claude_login(
     if remote_session():
         raise LoginError(
             "This looks like a remote session, so the browser cannot finish signing in here. "
-            f"Run `{manual_login_command()}` in a terminal on this machine, then retry."
+            f"Run `{manual_login_command()}` in a terminal on this machine, then retry. "
+            "For a `pcode env` machine, run `pcode env login NAME claude` on your own."
         )
     cli_auth = claude_cli_auth()
     env = {**os.environ, **auth_env(cli_auth)}

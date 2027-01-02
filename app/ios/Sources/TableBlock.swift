@@ -43,8 +43,9 @@ struct TableBlock: View, Equatable {
         }
         .font(.subheadline)
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // No wider than the table, which on an iPad can be far narrower than the answer.
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $chart) { ChartSheet(spec: $0) }
     }
 
@@ -72,7 +73,9 @@ struct TableBlock: View, Equatable {
     private func cell(
         _ text: String, _ column: Int, _ layout: TableLayout, wrapping: Int?, isPinned: Bool
     ) -> some View {
-        let words = Text(linked(text)).monospacedDigit()
+        let content = linked(text)
+        // Empty text that can be selected has no baseline, which pushed its row up into the line above.
+        let words = Text(content.characters.isEmpty ? "\u{A0}" : content).monospacedDigit()
         if column == wrapping {
             words.fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: wrappedWidth, idealWidth: wrappedWidth, maxWidth: .infinity, alignment: .leading)
@@ -109,6 +112,7 @@ struct TableBlock: View, Equatable {
                 .accessibilityElement(children: .combine)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func linked(_ text: String) -> AttributedString {

@@ -582,28 +582,44 @@ final class Gateway {
 
     /// Which group `session` is in, given the view and what was read, pinned or marked done here.
     func group(of session: Session) -> SessionGroup {
+        if listsToDo, isDone(session) { return .done }
+        if isPinned(session) { return .pinned }
         let status = statusGroup(of: session)
-        guard listsToDo else { return status }
-        if isDone(session) { return .done }
-        return status == .unread || status == .read ? .todo : status
+        return listsToDo && (status == .unread || status == .read) ? .todo : status
     }
 
-    /// Its group in the Status view.
+    /// What `session`'s row looks like: its group, but a pinned one that needs the user or is
+    /// running shows that.
+    func look(of session: Session) -> SessionGroup {
+        let group = group(of: session)
+        guard group == .pinned else { return group }
+        let status = statusGroup(of: session)
+        return status == .needs || status == .running ? status : .pinned
+    }
+
+    /// Where a pinned session goes among the others: what needs the user, unread, running, the rest.
+    /// `asUnread` places a read one as if it weren't.
+    func pinnedRank(_ session: Session, asUnread: Bool = false) -> Int {
+        switch statusGroup(of: session) {
+        case .needs: 0
+        case .unread: 1
+        case .running: 2
+        case .pinned, .todo, .read, .done: asUnread ? 1 : 3
+        }
+    }
+
+    /// Its group in the Status view, were it not pinned.
     func statusGroup(of session: Session) -> SessionGroup {
-        let pinned = isPinned(session)
         switch session.group {
         case "needs":
-            if isFailureCleared(session) { return pinned ? .pinned : .read }
-            return .needs
+            return isFailureCleared(session) ? .read : .needs
         case "running":
             return .running
         case "unread", "read":
-            if pinned { return .pinned }
             return isUnread(session) ? .unread : .read
         default:
             if session.state == "waiting" { return .needs }
             if session.state == "working" || session.state == "starting" { return .running }
-            if pinned { return .pinned }
             return session.unseen ? .unread : .read
         }
     }
