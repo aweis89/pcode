@@ -32,11 +32,6 @@ struct AnsweredQuestion: Equatable, Hashable, Sendable, Codable {
         return (picked + (typed.isEmpty ? [] : [typed])).joined(separator: ", ")
     }
 
-    /// Plain-text heading line combining the optional topic header and question.
-    var headingLine: String {
-        header.isEmpty ? question : "\(header) · \(question)"
-    }
-
     // MARK: - Wire format
 
     /// Clean plain text for the agent, session journal, and copy/paste that still round-trips

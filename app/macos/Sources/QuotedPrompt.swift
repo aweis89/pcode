@@ -498,18 +498,10 @@ struct PendingPromptText: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(answers.prefix(Self.maxQuotes).enumerated()), id: \.offset) { _, entry in
                     VStack(alignment: .leading, spacing: 3) {
-                        Group {
-                            if !entry.header.isEmpty {
-                                let topic = Text(entry.header).fontWeight(.semibold).foregroundStyle(accent)
-                                let dot = Text(" · ").foregroundStyle(foreground.opacity(0.45))
-                                let question = Text(entry.question).foregroundStyle(foreground.opacity(0.68))
-                                Text("\(topic)\(dot)\(question)")
-                            } else {
-                                Text(entry.question).foregroundStyle(foreground.opacity(0.68))
-                            }
-                        }
-                        .font(.system(size: 12))
-                        .lineLimit(1)
+                        Text(entry.question)
+                            .font(.system(size: 12))
+                            .foregroundStyle(foreground.opacity(0.68))
+                            .lineLimit(1)
                         if entry.skipped && entry.picked.isEmpty && entry.typed.isEmpty {
                             Text(AnsweredQuestion.skippedText)
                                 .font(.system(size: 13).italic())

@@ -3319,6 +3319,8 @@ extension TranscriptTests {
         #expect(promptRow.textView.isHidden)
         #expect(promptRow.answerStack.pairViews.prefix(3).count == 3)
         #expect(promptRow.answerStack.pairViews[1].pillViews.prefix(2).count == 2)
+        // The question alone: its topic only labels it for the agent.
+        #expect(promptRow.answerStack.pairViews[1].questionView.textContentStorage.attributedString?.string == "Which checks should run?")
 
         let initialHeight = promptRow.frame.height
         let initialAnswerY = doc.layoutEngine.entries[answerIndex].yOffset
