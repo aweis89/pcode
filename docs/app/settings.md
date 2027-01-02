@@ -171,7 +171,7 @@ In an answer, drag the divider between matching screenshots to see what changed,
 
 A message leaves the box as soon as you tap Send and shows faded until your Mac has it, so you can keep typing or send another. Without a connection it waits and goes once there is one. If it can't be sent, tap **Try Again** or **Edit** under it.
 
-At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Long lines wrap, and the button above the diff makes them scroll sideways instead.
+At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Tap a line, and another to pick all the lines between them, then **Add to Message** to ask about them. Long lines wrap, and the button above the diff makes them scroll sideways instead.
 
 When a session has pushed work, a line under its last answer says whether **CI** is running, passed or failed, as [on the Mac](transcript.md). Tap it to open the checks on GitHub.
 

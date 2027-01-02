@@ -118,7 +118,7 @@ Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md)
 
 *Typing / opens inline completion for built-in app commands, session commands, and installed skills.*
 
-Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Insert File popover) to fuzzy-search workspace files honoring `.gitignore` and insert a `./path` reference. You can also drop exact references straight from the inspector: press `⌘L` on a line or selection in the [Files](files.md) diff viewer or editor to insert `@path:Lstart-Lend`, or click **Reference** on a command or MCP call in [Activity](activity.md) to paste a formatted excerpt.
+Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Insert File popover) to fuzzy-search workspace files honoring `.gitignore` and insert a `./path` reference. You can also drop exact references straight from the inspector: press `⌘L` on a line or selection in the [Files](files.md) diff viewer or editor, or in any [diff that pops up](transcript.md), to insert `@path:Lstart-Lend`, or click **Reference** on a command or MCP call in [Activity](activity.md) to paste a formatted excerpt.
 
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-light.png#only-light){ .shot-medium }
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-dark.png#only-dark){ .shot-medium }

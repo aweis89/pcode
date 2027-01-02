@@ -13,6 +13,8 @@ final class ChangedFilesViewer: NSView {
         var load: (() async -> Void)?
         /// Shows a file's diff in the side panel, where there is one.
         var openInInspector: ((File) -> Void)?
+        /// Names lines picked in a diff in the session's message, where it has one.
+        var reference: ((LineReference, LineSnippet?) -> Void)?
     }
 
     private static let maxWidth: CGFloat = 1100
@@ -49,7 +51,7 @@ final class ChangedFilesViewer: NSView {
         }
     }
     /// What `card` was last laid out for.
-    private var laidOut: (diff: FileDiff, room: CGSize, typography: TypographySnapshot)?
+    private var laidOut: (diff: FileDiff, room: CGSize, typography: TypographySnapshot, selection: DiffSelection?)?
     private var cardSize = CGSize.zero
     private var isReading = false
     private var refreshTimer: Timer?
@@ -91,6 +93,13 @@ final class ChangedFilesViewer: NSView {
         next.isHidden = files.count < 2
         card.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         card.fillsWindow(cornerRadius: 8)
+        card.onReference = source.reference.map { [weak self] reference in
+            { lines, snippet in
+                self?.onDismiss()
+                reference(lines, snippet)
+            }
+        }
+        card.onSelectionChange = { [weak self] in self?.needsLayout = true }
         // Hidden from VoiceOver as a hover card, but here it is what there is to read.
         card.setAccessibilityElement(true)
         card.setAccessibilityRole(.staticText)
@@ -140,6 +149,7 @@ final class ChangedFilesViewer: NSView {
         detail.attributedStringValue = facts(of: file)
         setAccessibilityLabel("\(file.path), \(index + 1) of \(files.count)")
         shownDiff = source.diff(file)
+        card.clearSelection()
         laidOut = nil
         updateMessage()
         needsLayout = true
@@ -226,11 +236,13 @@ final class ChangedFilesViewer: NSView {
         // One width for all, so stepping changes only what is in it.
         let room = CGSize(width: min(area.width, Self.maxWidth), height: area.height)
         let typography = Typography.shared.snapshot
-        if laidOut.map({ $0.diff != shownDiff || $0.room != room || $0.typography != typography }) ?? true {
+        if laidOut.map({
+            $0.diff != shownDiff || $0.room != room || $0.typography != typography || $0.selection != card.selection
+        }) ?? true {
             cardSize = card.configure(
                 diff: shownDiff, keepsScroll: laidOut != nil, fillsWidth: true, fontScale: Self.fontScale,
                 maxWidth: room.width, maxHeight: room.height, typography: typography, theme: theme)
-            laidOut = (shownDiff, room, typography)
+            laidOut = (shownDiff, room, typography, card.selection)
         }
         // Level tops: a short file's diff starts where a long one's does.
         card.frame = CGRect(

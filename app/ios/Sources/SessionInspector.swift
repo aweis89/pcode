@@ -145,7 +145,7 @@ struct InspectorSheet<Content: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { done }
                 .navigationDestination(for: Changes.File.self) { file in
-                    FileDiffView(session: session, file: file)
+                    FileDiffView(session: session, file: file) { inspector.showsInspectorSheet = false }
                         .toolbar { done }
                         // The files are in the column behind, and Done goes back to them.
                         .navigationBarBackButtonHidden(inspector.inColumn)

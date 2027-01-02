@@ -41,6 +41,9 @@ recordVideo`. `make ios-test` leaves these tests out.
 `gateway.py:506` and `TranscriptView.swift:5000-5004`, both files of its project, and before it
 a `read_file` step for lines 500–524 of `gateway.py`.
 
+`ONLY=testLinesOfADiffGoInTheMessage` needs a first session that changed a file by two lines or
+more in a row.
+
 For an 11-inch iPad simulator, set `PCODE_IOS_DEVICE` to its name or UDID.
 With two saved sessions on the throwaway server, run
 `ONLY=testSidebarSwitchPreservesDraft app/scripts/ios.sh ui-test` to check the
@@ -300,7 +303,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   fixed height with the answer's buttons, since it comes a moment after the answer.
 - **A diff is asked for by a listed file's id,** never a path, and is each commit's part in turn,
   then what is uncommitted. It stops at 1,000 lines or 128 KB. Long lines wrap, or
-  scroll sideways from a button. No comments, staging or merging: a phone is for checking what was done.
+  scroll sideways from a button. Tapped lines go in the message as a quote, like a file's. No comments, staging or merging: a phone is for checking what was done.
 - **A call is one step** however often pcode sends its start, which it does each time what a
   worker is doing changes. The same step several times in a row is listed once, with a count.
 - **A new session starts as a pane in Pcode.app does** (`pcode --host --spawn-only`,

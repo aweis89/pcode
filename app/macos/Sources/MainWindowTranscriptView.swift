@@ -292,6 +292,15 @@ struct LiveTranscriptRepresentable: FillingRepresentable {
             guard let pane = paneFor() else { return }
             pane.composer.addQuote(quote)
         }
+        scrollView.transcriptDocumentView.onReferenceLines = nativePane == nil ? nil : { lines, snippet in
+            guard let pane = paneFor() else { return }
+            // An edit has the path its tool was given; the side panel's diffs are relative.
+            let path = PathNormalizer.normalize(
+                rawPath: lines.path, sessionDirectory: pane.changesStore.sessionDirectory ?? pane.directory
+            ).displayPath
+            pane.revealComposer()
+            pane.composer.addLines(LineReference(path: path, lines: lines.lines), snippet: snippet)
+        }
         scrollView.transcriptDocumentView.onShowPage = nativePane == nil ? nil : { file in
             paneFor()?.openFileInInspector(path: file.path, asPage: true)
         }

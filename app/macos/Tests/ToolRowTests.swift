@@ -447,6 +447,41 @@ extension TranscriptTests {
         #expect(before.map(\.1) == after.map(\.1))
     }
 
+    @Test @MainActor func linesPickedInAPeekKeepItOpenUntilTheyAreReferenced() throws {
+        let (window, scrollView, doc) = peekHarness()
+        var referenced: [LineReference] = []
+        doc.onReferenceLines = { lines, _ in referenced.append(lines) }
+        showPeek(doc)
+        let peek = try #require(doc.rowPeekView)
+        let before = peek.frame
+        let document = try #require(peek.diffScrollView?.diffDocumentView)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let line = document.convert(CGPoint(x: 80, y: document.bounds.height - 4), to: nil)
+        let hit = try #require(scrollView.hitTest(scrollView.superview?.convert(line, from: nil) ?? line))
+        #expect(hit.isDescendant(of: peek))
+        hit.mouseDown(with: try event(.leftMouseDown, line))
+        #expect(peek.selection == DiffSelection(path: "Sources/A.swift", startLine: 2, endLine: 2))
+        // It grows for the bar, and its lines stay where they are.
+        #expect(peek.frame.origin == before.origin && peek.frame.width == before.width)
+        #expect(peek.frame.height > before.height)
+        #expect(scrollView.bounds.contains(peek.frame))
+
+        doc.rowPeek.hoverChanged(to: nil)
+        doc.rowPeek.hoverChanged(to: "other")
+        doc.rowPeek.fireClose()
+        #expect(doc.rowPeek.shownItemID == "d" && doc.rowPeek.pendingItemID == nil)
+
+        NSApp.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37)))
+        #expect(referenced == [LineReference(path: "Sources/A.swift", lines: 2...2)])
+        #expect(doc.rowPeek.shownItemID == nil && peek.selection == nil)
+    }
+
     /// A peek holding `lines` added to a Swift file, laid out in the room given.
     @MainActor private func diffPeek(
         _ lines: [String], maxWidth: CGFloat = 1200, maxHeight: CGFloat = 900

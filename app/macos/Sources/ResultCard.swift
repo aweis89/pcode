@@ -38,6 +38,8 @@ struct ResultCardActions {
         var isRunning = false
     }
     var openFileLink: (@MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void)?
+    /// Names lines picked in a changed file's diff in the session's message.
+    var referenceLines: ((LineReference, LineSnippet?) -> Void)?
 }
 
 /// The result of one session, from a `SessionResults` value. It keeps no session
@@ -604,7 +606,14 @@ struct ResultCard: View {
                         .contentShape(Rectangle())
                         .onHover { inside in
                             guard let fileDiff = actions.fileDiff else { return }
-                            filePeek.hoverChanged(inside, file: file, theme: theme, diff: fileDiff)
+                            filePeek.hoverChanged(
+                                inside, file: file, theme: theme, diff: fileDiff,
+                                reference: actions.referenceLines.map { [weak filePeek] reference in
+                                    { lines, snippet in
+                                        filePeek?.close()
+                                        reference(lines, snippet)
+                                    }
+                                })
                         }
                     }
                 }
@@ -636,7 +645,8 @@ struct ResultCard: View {
             files: files, index: index, theme: theme,
             source: .init(
                 diff: diff, load: actions.loadFileDiffs,
-                openInInspector: actions.openChanges.map { open in { open($0.path) } }))
+                openInInspector: actions.openChanges.map { open in { open($0.path) } },
+                reference: actions.referenceLines))
         WorkspacePreview.show(viewer, in: root)
         FloatingCardController.dismissActive(in: root.window)
     }
@@ -937,6 +947,13 @@ struct PaneResultView: View {
                 } else {
                     pane.inspectorState.openChanges(scope: shown.isEmpty ? .branch : .session)
                 }
+            }
+        }
+        if scope == .work, canOpenInspector {
+            actions.referenceLines = { [weak pane] lines, snippet in
+                onLeave?()
+                pane?.revealComposer()
+                pane?.composer.addLines(lines, snippet: snippet)
             }
         }
         if scope == .work {

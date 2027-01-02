@@ -84,15 +84,8 @@ struct SourceSheet: View {
     /// Not in the toolbar, which would only show its picture.
     @ViewBuilder private func quoteButton(for source: ParsedSource) -> some View {
         if quoteSelection != nil, let quotable = quotable(in: source) {
-            Button { add(quotable) } label: {
-                Label("Add \(quotable.label) to Message", systemImage: "text.quote")
-                    .font(.subheadline.weight(.medium)).monospacedDigit()
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 32)
-            }
-            .buttonStyle(.glass)
-            .padding(.bottom, 12)
-            .accessibilityIdentifier("quote lines")
+            QuoteLinesButton(source: quotable) { add(quotable) }
+                .padding(.bottom, 12)
         }
     }
 
@@ -153,6 +146,23 @@ struct SourceQuote: Equatable {
 
     func text(around code: String) -> String {
         "\(path):\(lines.lowerBound)\(isOne ? "" : "-\(lines.upperBound)")\n\(code)"
+    }
+}
+
+/// Puts lines of a file or a diff in the message.
+struct QuoteLinesButton: View {
+    let source: SourceQuote
+    let add: () -> Void
+
+    var body: some View {
+        Button(action: add) {
+            Label("Add \(source.label) to Message", systemImage: "text.quote")
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+                .padding(.horizontal, 6)
+                .frame(minHeight: 32)
+        }
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("quote lines")
     }
 }
 

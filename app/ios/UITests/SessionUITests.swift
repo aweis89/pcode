@@ -635,9 +635,49 @@ final class SessionUITests: XCTestCase {
         attach("changed files")
         file.tap()
         XCTAssertTrue(app.buttons["Wrap Lines"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '+'")).element(boundBy: 1)
-            .waitForExistence(timeout: 10))
+        XCTAssertTrue(addedLines.element(boundBy: 1).waitForExistence(timeout: 10))
         attach("diff")
+    }
+
+    /// Buttons, as they can be picked.
+    private var addedLines: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier == 'diff line' AND label BEGINSWITH '+'"))
+    }
+
+    /// Needs a first session that changed a file, by two lines or more that follow each other.
+    func testLinesOfADiffGoInTheMessage() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let changes = app.buttons["changes"]
+        XCTAssertTrue(changes.waitForExistence(timeout: 20))
+        changes.tap()
+        let file = app.buttons.matching(identifier: "changed file").firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.tap()
+        XCTAssertTrue(addedLines.element(boundBy: 1).waitForExistence(timeout: 10))
+        let quote = app.buttons["quote lines"].firstMatch
+        XCTAssertFalse(quote.exists)
+        attach("no lines picked")
+
+        addedLines.element(boundBy: 0).tap()
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertTrue(quote.label.hasPrefix("Add Line "))
+        addedLines.element(boundBy: 1).tap()
+        XCTAssertTrue(quote.label.hasPrefix("Add Lines "))
+        attach("lines picked")
+        app.buttons["Clear Selection"].tap()
+        XCTAssertTrue(quote.waitForNonExistence(timeout: 5))
+
+        addedLines.element(boundBy: 0).tap()
+        addedLines.element(boundBy: 1).tap()
+        quote.tap()
+        // Back in the conversation, ready to say something about them.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Wrap Lines"].exists)
+        XCTAssertTrue(app.staticTexts["From a file"].waitForExistence(timeout: 5))
+        attach("in the message")
     }
 
     /// Needs a first session whose answer names `gateway.py:506` and `TranscriptView.swift:5000-5004`
