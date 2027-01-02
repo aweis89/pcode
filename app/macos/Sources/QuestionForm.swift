@@ -33,6 +33,11 @@ struct QuestionForm: View {
         let toggle: () -> Void
     }
 
+    enum Presentation {
+        case inline
+        case panel(context: String?)
+    }
+
     @ObservedObject var draft: QuestionDraft
     /// Room the answers may take before they scroll.
     var maxAnswersHeight: CGFloat = 320
@@ -41,6 +46,7 @@ struct QuestionForm: View {
     /// Each change puts the cursor in the text field.
     var typeRequests = 0
     var fold: Fold?
+    var presentation: Presentation = .inline
     var typingChanged: (Bool) -> Void = { _ in }
     /// Return was pressed in the text field, which may be gone with its question a moment later.
     var submitted: () -> Void = {}
@@ -48,6 +54,11 @@ struct QuestionForm: View {
     @State private var hovered: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+
+    private var inPanel: Bool {
+        if case .panel = presentation { return true }
+        return false
+    }
 
     private var folded: Bool { fold != nil && draft.folded }
     private var line: some View { Rectangle().fill(QuestionMetrics.line(colorScheme)).frame(height: 1) }
@@ -61,6 +72,11 @@ struct QuestionForm: View {
                     if index > 0 { line.padding(.vertical, 6) }
                     if index == draft.step {
                         head
+                        if case .panel(let context) = presentation, let context {
+                            Text(verbatim: context).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                                .lineSpacing(1).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, QuestionMetrics.inset).padding(.bottom, 6)
+                        }
                         answers.id(index).transition(.opacity)
                     } else {
                         other(index)
@@ -77,7 +93,7 @@ struct QuestionForm: View {
     private var head: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(verbatim: draft.current.question)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: inPanel ? 16 : 15, weight: .semibold))
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -132,11 +148,12 @@ struct QuestionForm: View {
     }
 
     private var options: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: inPanel ? 6 : 0) {
             ForEach(Array(draft.current.options.enumerated()), id: \.offset) { index, option in
                 row(index, option)
             }
         }
+        .padding(inPanel ? 5 : 0)
     }
 
     private func isFilled(_ index: Int) -> Bool {
@@ -172,7 +189,11 @@ struct QuestionForm: View {
             }
             .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 8)
             .background {
-                RoundedRectangle(cornerRadius: QuestionMetrics.radius, style: .continuous).fill(fill(index, picked))
+                let shape = RoundedRectangle(cornerRadius: QuestionMetrics.radius, style: .continuous)
+                shape.fill(fill(index, picked))
+                if inPanel {
+                    shape.strokeBorder(isFilled(index) ? Color.accentColor : QuestionMetrics.line(colorScheme))
+                }
             }
             .contentShape(Rectangle())
         }
@@ -196,7 +217,8 @@ struct QuestionForm: View {
 
     private func fill(_ index: Int, _ picked: Bool) -> Color {
         if picked { return .accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10) }
-        return isFilled(index) ? .primary.opacity(colorScheme == .dark ? 0.07 : 0.05) : .clear
+        if isFilled(index) { return .primary.opacity(colorScheme == .dark ? 0.07 : 0.05) }
+        return inPanel ? .primary.opacity(0.035) : .clear
     }
 
     /// The key that picks it, a checkbox when several can be picked, or a check.
@@ -230,7 +252,17 @@ struct QuestionForm: View {
 
     private var ownAnswer: some View {
         AnswerFieldLayout {
-            field.opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
+            field
+                .padding(.vertical, inPanel ? 7 : 0)
+                .padding(.horizontal, inPanel ? 5 : 0)
+                .background {
+                    if inPanel {
+                        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        shape.fill(Color.black.opacity(colorScheme == .dark ? 0.14 : 0.03))
+                        shape.strokeBorder(typing ? Color.accentColor : QuestionMetrics.line(colorScheme))
+                    }
+                }
+                .opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.4 : 1)
             controls
         }
         .padding(.horizontal, QuestionMetrics.inset).padding(.vertical, 7)
