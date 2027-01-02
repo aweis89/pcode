@@ -189,7 +189,7 @@ struct MediaFile: Decodable, Equatable, Identifiable {
     var pending: Bool?
 
     var id: String { "\(stamp ?? "")|\(path)" }
-    var kind: MediaKind { MediaKind(URL(fileURLWithPath: path)) }
+    var kind: MediaKind { MediaKind(URL(filePath: path, directoryHint: .notDirectory)) }
     var name: String {
         let name = (path as NSString).lastPathComponent
         return name.removingPercentEncoding ?? name

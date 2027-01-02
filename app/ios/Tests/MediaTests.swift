@@ -401,6 +401,7 @@ struct MediaReferenceTests {
         // Looked at again, so the other one is older.
         #expect(cache.kept(MediaFile(path: "/tmp/a.png", stamp: "1"), on: "mac")?.path == first.path)
         let third = try keep("c.png")
+        cache.prune()
         #expect([first, second, third].map { FileManager.default.fileExists(atPath: $0.path) } == [true, false, true])
     }
 

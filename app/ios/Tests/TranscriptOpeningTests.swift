@@ -27,7 +27,7 @@ import UIKit
     /// Opens a conversation of `rows` and calls `check` once it shows, with a way to find the
     /// start of an answer.
     private func open(
-        _ rows: [[String: Any]], isWorking: Bool = false,
+        _ rows: [[String: Any]], isWorking: Bool = false, prepare: @MainActor (Gateway) -> Void = { _ in },
         check: @MainActor (FakeMac, UIWindow, @MainActor (Int) -> UITextView?) async throws -> Void
     ) async throws {
         let mac = try FakeMac(), key = PhoneKey()
@@ -39,6 +39,7 @@ import UIKit
         let address = try await mac.start()
         let server = try #require(Server(address: address, access: Access(computer: mac.publicKey, code: "c")))
         let gateway = Gateway(defaults: defaults, phoneKey: { key })
+        prepare(gateway)
         gateway.connect(to: server)
         defer { gateway.disconnect() }
         try await until { gateway.status == .connected }
@@ -229,5 +230,165 @@ import UIKit
             let jumps = following.filter { $0.1 < 0.02 && $0.0 > 15 }
             #expect(jumps.isEmpty, "\(jumps)")
         }
+    }
+
+    /// What is far from the screen only holds its place, which must be as large as what comes there.
+    @Test func picturesAreFetchedAsTheyComeNearAndMoveNothing() async throws {
+        let rows: [[String: Any]] = (1...12).flatMap { number -> [[String: Any]] in
+            var turn = Self.turn(number, paragraphs: 3)
+            turn[1]["text"] = (turn[1]["text"] as! String) + "\n\n![a](/tmp/\(number).png)\n\n"
+                + "```chart\nbar | Time \(number) | s\nrun,before\na,3\nb,5\n```\n\n"
+                + "```compare\nBefore: /tmp/b\(number).png | x\nAfter: /tmp/c\(number).png | y\n```"
+            turn[1]["media"] = ["", "b", "c"].map {
+                ["path": "/tmp/\($0)\(number).png", "bytes": 9, "stamp": "1", "width": 1600, "height": 1000]
+            }
+            return turn
+        }
+        // One that fails is shown another way, which is larger.
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 10)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 16, height: 10)) }
+        var asked: Set<String> = []
+        try await open(rows, prepare: { gateway in
+            gateway.media.fetch = { file, _ in
+                asked.insert(file.path)
+                return .data(picture, total: picture.count)
+            }
+        }) { _, window, answer in
+            try await until { answer(1) != nil && asked.contains("/tmp/12.png") }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(asked.isDisjoint(with: ["/tmp/1.png", "/tmp/b1.png", "/tmp/c1.png"]))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            let height = page.contentSize.height
+            while page.contentOffset.y > 0 {
+                page.contentOffset.y = max(0, page.contentOffset.y - 300)
+                try await Task.sleep(for: .milliseconds(30))
+                #expect(page.contentSize.height == height)
+            }
+            try await until { asked.isSuperset(of: ["/tmp/1.png", "/tmp/b1.png", "/tmp/c1.png"]) }
+        }
+    }
+
+    /// How long the main thread works for each frame of a scroll past pictures, clips, charts and
+    /// drawings, written to the file `PCODE_SCROLL_BENCH` names. See dev/ios.md.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PCODE_SCROLL_BENCH"] != nil))
+    func scrollPastMedia() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["PCODE_SCROLL_BENCH"])
+        let kind = ProcessInfo.processInfo.environment["PCODE_SCROLL_KIND"] ?? "all"
+        /// A picture of noise, as large as a screenshot, which is slow to decode and doesn't compress.
+        func png(_ seed: Int) -> Data {
+            let size = CGSize(width: 1600, height: 1000)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+                for x in 0..<80 {
+                    for y in 0..<50 {
+                        UIColor(hue: CGFloat((x * 7 + y * 13 + seed * 31) % 100) / 100, saturation: 0.7, brightness: 0.8, alpha: 1).setFill()
+                        context.fill(CGRect(x: x * 20, y: y * 20, width: 20, height: 20))
+                    }
+                }
+            }
+        }
+        let pictures = (0..<6).map(png)
+        let chart = "```chart\nbar | Time | s\nrun,before,after\na,3,2\nb,5,4\nc,8,3\n```"
+        let drawing = "```svg\n<svg>\n<row><box id=\"a\" color=\"accent\">One</box><box id=\"b\">Two</box></row>\n<arrow from=\"a\" to=\"b\"/>\n</svg>\n```"
+        let rows: [[String: Any]] = (1...40).flatMap { number -> [[String: Any]] in
+            var turn = Self.turn(number, paragraphs: 4)
+            func file(_ name: String, _ bytes: Int) -> [String: Any] {
+                ["path": "/tmp/\(name)", "bytes": bytes, "stamp": "1", "width": 1600, "height": 1000]
+            }
+            let names = ["a\(number).png", "b\(number).png", "c\(number).png", "d\(number).mp4"]
+            var parts = [turn[1]["text"] as! String, "- one `thing`\n- another **thing**\n- a third"]
+            if kind == "all" || kind == "pictures" {
+                parts += ["![a](/tmp/\(names[0]))", "```compare\nBefore: /tmp/\(names[1]) | x\nAfter: /tmp/\(names[2]) | y\n```"]
+            }
+            if kind == "all" || kind == "video" { parts += ["![d](/tmp/\(names[3]))"] }
+            if kind == "all" || kind == "figures" { parts += [chart, drawing] }
+            turn[1]["text"] = parts.joined(separator: "\n\n")
+            turn[1]["media"] = names.map { file($0, 200_000) }
+            return turn
+        }
+        try await open(rows, prepare: { gateway in
+            gateway.media.fetch = { file, _ in
+                try? await Task.sleep(for: .milliseconds(20))
+                guard file.kind == .image else { return .refused("No clip.") }
+                let data = pictures[abs(file.path.hashValue) % pictures.count]
+                return .data(data, total: data.count)
+            }
+            gateway.media.fetchPoster = { file in pictures[abs(file.path.hashValue) % pictures.count] }
+        }) { _, window, answer in
+            try await until { answer(1) != nil }
+            try await Task.sleep(for: .seconds(2))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            var report = ["content \(page.contentSize.height) texts \(views(UITextView.self, in: window).count)"]
+            for pass in ["up cold", "down", "up warm"] {
+                try pass.write(toFile: path + ".pass", atomically: true, encoding: .utf8)
+                let meter = FrameMeter(page, step: pass == "down" ? 60 : -60)
+                while !meter.isDone { try await Task.sleep(for: .milliseconds(100)) }
+                try zip(meter.offsets, meter.work).map { "\(Int($0)),\(String(format: "%.2f", $1 * 1000))" }
+                    .joined(separator: "\n").write(toFile: "\(path).\(pass).csv", atomically: true, encoding: .utf8)
+                let sorted = meter.work.sorted()
+                func at(_ part: Double) -> String { String(format: "%.1f", sorted[Int(Double(sorted.count - 1) * part)] * 1000) }
+                let late = sorted.filter { $0 > 1.0 / 120 }.count
+                report.append("\(pass): \(sorted.count) frames, ms median \(at(0.5)) p95 \(at(0.95)) p99 \(at(0.99)) max \(at(1)), \(late) over 8.3 ms")
+            }
+            // Starting and stopping is work of its own.
+            let meter = FrameMeter(page, step: 0)
+            for turn in 0..<20 {
+                page.setContentOffset(CGPoint(x: 0, y: 3000 + CGFloat(turn % 2) * 300), animated: true)
+                try await Task.sleep(for: .milliseconds(600))
+            }
+            meter.finish()
+            let worst = meter.work.sorted().suffix(40).map { String(format: "%.0f", $0 * 1000) }
+            report.append("20 starts and stops: worst frames, ms \(worst.joined(separator: " "))")
+            try report.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+/// Scrolls a page by as much on each frame, and times what the main thread does until it rests again.
+@MainActor private final class FrameMeter: NSObject {
+    private(set) var work: [Double] = []
+    private(set) var offsets: [CGFloat] = []
+    private(set) var isDone = false
+    private let page: UIScrollView
+    private let step: CGFloat
+    /// Its own time, which other work on the machine adds nothing to.
+    private var began: UInt64?
+    private static var now: UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+
+    init(_ page: UIScrollView, step: CGFloat) {
+        (self.page, self.step) = (page, step)
+        super.init()
+        let rest = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) { _, _ in
+            MainActor.assumeIsolated {
+                guard let began = self.began else { return }
+                self.work.append(Double(Self.now - began) / 1e9)
+                self.began = nil
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), rest, .commonModes)
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        stop = { link.invalidate(); CFRunLoopRemoveObserver(CFRunLoopGetMain(), rest, .commonModes) }
+    }
+
+    private var stop: () -> Void = {}
+
+    func finish() {
+        stop()
+        isDone = true
+    }
+
+    @objc private func tick() {
+        // Something else moves it.
+        if step == 0 { return began = Self.now }
+        let top = -page.adjustedContentInset.top
+        let end = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+        let to = min(end, max(top, page.contentOffset.y + step))
+        guard to != page.contentOffset.y else {
+            return finish()
+        }
+        began = Self.now
+        offsets.append(to)
+        page.contentOffset.y = to
     }
 }

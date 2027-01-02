@@ -54,6 +54,7 @@ struct AnswerFile: View {
         case .file(let file):
             MediaTile(file: file, caption: reference.caption) { opened = $0 }
                 .quickLookPreview($opened)
+                .tracksNearness()
         case .expected:
             MediaPlaceholder(caption: reference.caption, kind: MediaKind(URL(fileURLWithPath: reference.path)))
         case nil:
@@ -139,6 +140,7 @@ private struct PictureReveal: View {
     let open: (URL) -> Void
     @State private var fraction: CGFloat = 0.5
     @Namespace private var canvas
+    @Environment(\.isNearScreen) private var isNear
 
     var body: some View {
         let size = MediaSize.fitted(files[0])
@@ -149,8 +151,10 @@ private struct PictureReveal: View {
             }
             Color.clear.aspectRatio(size, contentMode: .fit)
                 .overlay {
-                    GeometryReader { proxy in
-                        reveal(in: proxy.size)
+                    if isNear {
+                        GeometryReader { proxy in
+                            reveal(in: proxy.size)
+                        }
                     }
                 }
                 .frame(maxWidth: size.width)
@@ -232,14 +236,14 @@ struct PictureTile: View {
 
     @Environment(Gateway.self) private var gateway
     @Environment(\.displayScale) private var displayScale
-    @State private var isVisible = false
+    @Environment(\.isNearScreen) private var isNear
     @State private var picture: Thumbnail.Picture?
     @State private var isUnreadable = false
 
     private struct Look: Equatable {
         let file: String
         let place: URL?
-        let isVisible: Bool
+        let isNear: Bool
     }
 
     private var state: MediaStore.State { gateway.media.state(of: file) }
@@ -248,28 +252,15 @@ struct PictureTile: View {
 
     var body: some View {
         let size = thumbnailSide.map { CGSize(width: $0, height: $0) } ?? MediaSize.fitted(file)
-        Button(action: act) {
-            Color.clear
-                .aspectRatio(size, contentMode: .fit)
-                .overlay { content(isSmall: size.width < 150 || size.height < 80) }
-                .background(place == nil || picture == nil ? Color(.tertiarySystemFill) : .clear)
-                .clipShape(.rect(cornerRadius: 10))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.separator), lineWidth: 0.5) }
-                .frame(maxWidth: size.width)
-                .contentShape(.rect)
+        let room = Color.clear.aspectRatio(size, contentMode: .fit)
+        Group {
+            if isNear { button(in: room, size: size) } else { room.frame(maxWidth: size.width) }
         }
-        .buttonStyle(.plain)
         .frame(minWidth: 44, minHeight: 44, alignment: .topLeading)
-        .accessibilityElement()
-        .accessibilityLabel(caption.isEmpty ? file.name : caption)
-        .accessibilityValue(spoken)
-        .accessibilityAddTraits([.isImage, .isButton])
-        .accessibilityAction { act() }
-        .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
-        // Let go of while it is out of sight: an answer can have dozens.
-        .task(id: Look(file: file.id, place: place, isVisible: isVisible)) {
-            guard isVisible else { return picture = nil }
-            // Here and not as it comes into sight: it can change while it is there. Also with one
+        // Let go of while it is far out of sight: an answer can have dozens.
+        .task(id: Look(file: file.id, place: place, isNear: isNear)) {
+            guard isNear else { return picture = nil }
+            // Here and not as it comes near: it can change while it is there. Also with one
             // that was here: iOS, or newer files, may have taken its room since.
             gateway.media.recall(file)
             if state == .waiting, !isLarge { gateway.media.load(file, automatically: true) }
@@ -280,6 +271,24 @@ struct PictureTile: View {
             picture = made
             isUnreadable = made == nil
         }
+    }
+
+    private func button(in room: some View, size: CGSize) -> some View {
+        Button(action: act) {
+            room
+                .overlay { content(isSmall: size.width < 150 || size.height < 80) }
+                .background(place == nil || picture == nil ? Color(.tertiarySystemFill) : .clear)
+                .clipShape(.rect(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.separator), lineWidth: 0.5) }
+                .frame(maxWidth: size.width)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement()
+        .accessibilityLabel(caption.isEmpty ? file.name : caption)
+        .accessibilityValue(spoken)
+        .accessibilityAddTraits([.isImage, .isButton])
+        .accessibilityAction { act() }
     }
 
     @ViewBuilder
@@ -368,7 +377,7 @@ private struct FileCard: View {
     /// Tapped, so it opens as soon as it is here.
     @State private var isWanted = false
     @State private var page: Page?
-    @State private var visible = false
+    @Environment(\.isNearScreen) private var isNear
     /// Of the video itself, and until it is here, the Mac's.
     @State private var poster: Thumbnail.Picture?
     @State private var still: Thumbnail.Picture?
@@ -416,9 +425,11 @@ private struct FileCard: View {
                 }
             }
             .overlay {
-                Image(systemName: video == nil && still == nil ? "film" : "play.fill")
-                    .font(.title3).foregroundStyle(.white)
-                    .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
+                if isNear {
+                    Image(systemName: video == nil && still == nil ? "film" : "play.fill")
+                        .font(.title3).foregroundStyle(.white)
+                        .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
+                }
             }
             .overlay(alignment: .bottomTrailing) {
                 if let duration = poster?.duration, video != nil {
@@ -429,21 +440,20 @@ private struct FileCard: View {
             }
             .clipShape(.rect(cornerRadius: 8))
             .accessibilityHidden(true)
-            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-            .task(id: visible ? file.id : nil) {
-                guard visible else { return still = nil }
+            .task(id: isNear ? file.id : nil) {
+                guard isNear else { return still = nil }
                 guard video == nil, let place = await gateway.media.poster(of: file) else { return }
                 let picture = await Thumbnail.of(place, maxPixels: 1080)
                 if !Task.isCancelled { still = picture }
             }
-            .task(id: visible ? file.id : nil) {
-                guard visible, stopped != file.id, state == .waiting,
+            .task(id: isNear ? file.id : nil) {
+                guard isNear, stopped != file.id, state == .waiting,
                       MediaStore.previewsVideo(file) else { return }
                 gateway.media.load(file, automatically: true)
             }
-            .task(id: visible ? video : nil) {
+            .task(id: isNear ? video : nil) {
                 poster = nil
-                guard visible, let video else { return }
+                guard isNear, let video else { return }
                 let frame = await Thumbnail.of(video, maxPixels: 1080)
                 if !Task.isCancelled { poster = frame }
             }
