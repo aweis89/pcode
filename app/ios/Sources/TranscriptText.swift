@@ -21,7 +21,7 @@ extension View {
 }
 
 /// SwiftUI Text doesn't expose the selected range or its edit menu on iOS.
-struct TranscriptText: UIViewRepresentable {
+struct TranscriptText: View {
     let text: AttributedString
     var style: UIFont.TextStyle = .body
     var weight: UIFont.Weight?
@@ -32,12 +32,48 @@ struct TranscriptText: UIViewRepresentable {
     /// Of code.
     var colors: [CodeColors.Span] = []
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        SelectableText(
+            text: text, style: style, weight: weight, monospaced: monospaced, spacing: spacing, secondary: secondary,
+            firstLineIndent: firstLineIndent, colors: colors)
+            // For a list's marker. Asking the text view has it lay its text out again each time.
+            .alignmentGuide(.firstTextBaseline) { _ in
+                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+                return UIFont.preferredFont(forTextStyle: style, compatibleWith: traits).ascender
+            }
+    }
+
     /// As the Mac's secondary ink. `secondaryLabel` is too faint for whole paragraphs.
     static let mutedInk = UIColor.label.withAlphaComponent(0.68)
+    typealias Coordinator = SelectableText.Coordinator
+}
+
+struct SelectableText: UIViewRepresentable {
+    /// A text view takes long to move into the window, and an answer can have a hundred.
+    final class Holder: PcodeMobile.Holder {
+        var text: UITextView { held as! UITextView }
+        weak var coordinator: Coordinator?
+        /// Being written out, or with a selection that leaving would end.
+        override var isBusy: Bool {
+            coordinator?.reveal?.isLive == true || text.isFirstResponder || text.selectedRange.length > 0
+        }
+    }
+
+    let text: AttributedString
+    var style: UIFont.TextStyle = .body
+    var weight: UIFont.Weight?
+    var monospaced = false
+    var spacing: CGFloat = 0
+    var secondary = false
+    var firstLineIndent: CGFloat = 0
+    /// Of code.
+    var colors: [CodeColors.Span] = []
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> Holder {
         let view = UITextView()
         view.isEditable = false
         view.isScrollEnabled = false
@@ -45,10 +81,14 @@ struct TranscriptText: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.delegate = context.coordinator
-        return view
+        let holder = Holder(view, reach: 1)
+        holder.coordinator = context.coordinator
+        context.environment.pageWatch?.add(holder)
+        return holder
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ holder: Holder, context: Context) {
+        let view = holder.text
         context.coordinator.picked = context.environment.quoteSelection
         context.coordinator.sidePicked = context.environment.sideQuoteSelection
         context.coordinator.quoteActionTitle = context.environment.quoteActionTitle
@@ -63,18 +103,25 @@ struct TranscriptText: UIViewRepresentable {
         let isStep = context.environment.quoteSource == .activity
         let isSubdued = secondary || isStep || context.environment.isBlockQuote
         let content = styled(
-            for: view.traitCollection, isStep: isStep, isThought: context.environment.thoughtIndent != nil,
-            ink: isSubdued ? .secondaryLabel : context.environment.isMuted ? Self.mutedInk : .label,
+            for: traits(of: holder, in: context.environment), isStep: isStep, isThought: context.environment.thoughtIndent != nil,
+            ink: isSubdued ? .secondaryLabel : context.environment.isMuted ? TranscriptText.mutedInk : .label,
             links: context.environment.sourceLinks)
         context.coordinator.apply(content, to: view, reveal: context.environment.answerReveal)
     }
 
-    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
-        coordinator.reveal?.finish(uiView)
+    static func dismantleUIView(_ holder: Holder, coordinator: Coordinator) {
+        coordinator.reveal?.finish(holder.text)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        context.coordinator.size(of: uiView, proposed: proposal.width)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Holder, context: Context) -> CGSize? {
+        context.coordinator.size(of: uiView.text, proposed: proposal.width)
+    }
+
+    /// Out of the window a view doesn't know the reader's text size.
+    private func traits(of view: UIView, in environment: EnvironmentValues) -> UITraitCollection {
+        view.traitCollection.modifyingTraits {
+            $0.preferredContentSizeCategory = UIContentSizeCategory(environment.dynamicTypeSize)
+        }
     }
 
     /// Keep the Markdown links and presentation intents, but resolve fonts for UIKit.

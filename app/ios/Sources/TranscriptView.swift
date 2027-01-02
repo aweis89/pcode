@@ -25,6 +25,7 @@ struct TranscriptView: View {
         var target: CGFloat?
 
         let glide = PageGlide()
+        let watch = PageWatch()
         let motion = Motion()
         /// Was following when a finger came down, which may only be a tap.
         var wasFollowing = false
@@ -379,7 +380,7 @@ struct TranscriptView: View {
                         .padding(.bottom, 12)
                 }
                 ForEach(Array(items[first...])) { item in
-                    ItemView(
+                    HostedItem(content: ItemView(
                         session: session,
                         item: item,
                         canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil
@@ -417,7 +418,7 @@ struct TranscriptView: View {
                                 try? await Task.sleep(for: .milliseconds(150))
                                 addQuoteToSide(quote)
                             }
-                        })
+                        }), isGrowing: item.isGrowing)
                         .equatable()
                         .background {
                             if item.id == below || item.id == items[first].id {
@@ -455,6 +456,7 @@ struct TranscriptView: View {
                         .padding(.top, 14)
                 }
             }
+            .environment(\.pageWatch, place.watch)
             .scrollTargetLayout()
             // Full width even with no rows, or the overlay below is squeezed into none.
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,7 +464,12 @@ struct TranscriptView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.content))
-            .background { PageFinder { [place] in place.glide.page = $0 } }
+            .background {
+                PageFinder { [place] in
+                    place.glide.page = $0
+                    place.watch.page = $0
+                }
+            }
             // Not before it is where reading starts, or it is seen to jump there.
             .opacity(isLanding ? 0 : 1)
         }
@@ -488,6 +495,7 @@ struct TranscriptView: View {
         } action: { old, new in
             if new.room != old.room { lastResize = .now }
             place.extent = new
+            place.watch.update()
             // `keepPlace` sees to it.
             if place.awaited != nil {
                 if let target = place.target, abs(new.top - target) < 1 { place.wait(for: nil) }
