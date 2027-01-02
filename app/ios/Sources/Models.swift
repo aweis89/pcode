@@ -125,7 +125,7 @@ struct SessionSection: Identifiable, Equatable {
 }
 
 /// A folder on the Mac where a session can start.
-struct Project: Decodable, Identifiable, Hashable {
+struct Project: Codable, Identifiable, Hashable {
     let path: String
     let name: String
     /// The IDs of the Mac's Spaces it is in. Nil from an older pcode.

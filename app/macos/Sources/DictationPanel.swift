@@ -474,12 +474,9 @@ final class DictationPanel: NSObject, ObservableObject, NSWindowDelegate, NSText
             return
         }
         projects = workspace.sidebarList.allProjectGroups.filter { !$0.isHidden }.map { group in
-            let paneDates = group.openPanes.map { $0.lastResponseDate ?? $0.createdAt }
-            let sessionDates = group.recentSessions.compactMap(\.updatedDate)
-                + group.hostedSessions.compactMap(\.updatedDate)
-            return Model.Project(
+            Model.Project(
                 path: group.path, name: group.name,
-                lastActive: (paneDates + sessionDates).max() ?? .distantPast,
+                lastActive: group.lastActive,
                 sessions: group.openPanes.map { Model.Session(id: $0.id, title: Self.title($0)) })
         }
         if let pane = workspace.selectedPane {

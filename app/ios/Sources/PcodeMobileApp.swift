@@ -35,11 +35,24 @@ final class HomeScreenActions: NSObject, UIWindowSceneDelegate, ObservableObject
     }
 }
 
+/// What the screens and the actions for Siri share: iOS can run one of those with no screen up.
+@MainActor
+enum AppModel {
+    static let store = ServerStore.launched()
+    static let gateway: Gateway = {
+        let gateway = Gateway(reports: .launched())
+        gateway.onAccess = { store.update($0) }
+        store.onRemove = { gateway.forgetKept(for: $0) }
+        gateway.onProjects = { PcodeShortcuts.updateAppShortcutParameters() }
+        return gateway
+    }()
+}
+
 @main
 struct PcodeMobileApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var gateway = Gateway(reports: .launched())
-    @State private var store = ServerStore.launched()
+    @State private var gateway = AppModel.gateway
+    @State private var store = AppModel.store
     /// One a scanned code asks to add, until the user agrees: any app or page can open a link.
     @State private var offered: Server?
     @State private var isBadLink = false
@@ -85,8 +98,13 @@ struct PcodeMobileApp: App {
             .environment(gateway)
             .environment(store)
             .onChange(of: store.selection, initial: true) { old, new in
-                gateway.onAccess = { store.update($0) }
-                if old.id != new.id { gateway.forget() }
+                // At first, unless an action for Siri has connected already: its prompt is on the way.
+                if old == new, gateway.status != .disconnected { return }
+                if old.id != new.id {
+                    gateway.forget()
+                    // Siri only knows the projects of the one in use.
+                    PcodeShortcuts.updateAppShortcutParameters()
+                }
                 reconnect()
             }
             // Tailscale came on, or there is Wi-Fi again: no need to wait for the next try.

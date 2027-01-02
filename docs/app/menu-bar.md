@@ -28,10 +28,22 @@ Spotlight, a keyboard shortcut, Siri, or your own automations:
 | --- | --- |
 | **What Needs Me?** | Lists the sessions waiting for you, and hands them to the next action |
 | **Start Session** | Starts an agent on a prompt in the project you pick |
+| **Message Open Session** | Sends a follow-up to the session you have open, and says which one that was |
 | **Ask Pcode** | Asks [Conductor](conductor.md) about your sessions and shows its answer |
 | **Answer Session** | Replies to a session's question |
 | **Approve Request** | Shows what a session wants to do and allows it once you confirm |
 | **Open Session** | Shows a session in Pcode |
+
+To start work by voice, say "New prompt in Pcode for" and the name of a project.
+Siri asks what the agent should do, and starts it in the background. Leave out the
+project and Siri asks for that too.
+
+To add something to the session you have open, say "Message my Pcode session".
+
+The iPhone app has **Start Session** and **Message Open Session** as well, also for
+the Action button. They reach the Mac the app is connected to without opening Pcode.
+If your Mac can't be reached, a prompt for a new session is kept in the app's session
+list to try again. A message to the open session isn't sent, and Siri says so.
 
 For example, a shortcut that takes the selected text and runs **Start Session**
 sends a bug report from any app straight to an agent.

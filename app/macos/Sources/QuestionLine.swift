@@ -245,7 +245,7 @@ private struct FoldedQuestionButton: View {
             // Older histories can lack the original tool arguments. Keep the
             // question reachable without pinning the form above the editor.
             .popover(isPresented: $fallback) {
-                QuestionForm(draft: draft).padding(6).frame(width: 390)
+                QuestionForm(draft: draft, context: event.questionContext).padding(6).frame(width: 390)
             }
             .claimsQuestionShortcut(for: event, watcher: watcher, toggle: openFallback)
         }
@@ -279,18 +279,11 @@ struct SessionQuestionCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if navigation == nil, !draft.folded, let context = event.questionContext {
-                Text(verbatim: context)
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, QuestionMetrics.inset).padding(.top, 6)
-            }
-            QuestionForm(
-                draft: draft, maxAnswersHeight: maxHeight, keysLive: held, typeRequests: keys.typeRequests,
-                fold: .init(shortcut: shortcut, down: navigation == nil) { if draft.folded { open() } else { fold() } },
-                typingChanged: { typing = $0 }, submitted: keys.focus)
-        }
+        QuestionForm(
+            draft: draft, context: navigation == nil ? event.questionContext : nil, maxAnswersHeight: maxHeight,
+            keysLive: held, typeRequests: keys.typeRequests,
+            fold: .init(shortcut: shortcut, down: navigation == nil) { if draft.folded { open() } else { fold() } },
+            typingChanged: { typing = $0 }, submitted: keys.focus)
         .onExitCommand(perform: fold)
         .background(QuestionKeyCatcher(handle: keys, focused: $held, key: handle))
         .modifier(QuestionSurface())

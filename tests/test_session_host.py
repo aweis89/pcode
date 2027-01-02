@@ -560,7 +560,7 @@ def test_a_long_prompt_titles_the_host_briefly_and_keeps_the_prompt(tmp_path):
 
 
 def test_a_resumed_untitled_session_is_titled_briefly_from_its_first_prompt(tmp_path):
-    from pcode.host import _saved_title
+    from pcode.session_naming import saved_title
     from pcode.sessions import SessionInfo
 
     info = SessionInfo(
@@ -568,15 +568,15 @@ def test_a_resumed_untitled_session_is_titled_briefly_from_its_first_prompt(tmp_
     )
     long_prompt = "please " * 40
     with patch("pcode.sessions.first_prompt", return_value=long_prompt) as first:
-        title = _saved_title(info, tmp_path)
+        title = saved_title(info, tmp_path)
         assert title.endswith("…") and len(title) <= 45
         info.title = "Generated title"
-        assert _saved_title(info, tmp_path) == "Generated title"
+        assert saved_title(info, tmp_path) == "Generated title"
         info.name = "My name"
-        assert _saved_title(info, tmp_path) == "My name"
+        assert saved_title(info, tmp_path) == "My name"
         first.return_value = "(No prompt yet)"
         info.name = info.title = None
-        assert _saved_title(info, tmp_path) == ""
+        assert saved_title(info, tmp_path) == ""
 
 
 def test_a_later_turn_titles_an_untitled_session_from_its_first_prompt(

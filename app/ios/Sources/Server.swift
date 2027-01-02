@@ -121,6 +121,7 @@ final class ServerStore {
 
     var selection: Selection { Selection(id: selected?.id, additions: additions) }
     private var additions = 0
+    @ObservationIgnored var onRemove: (UUID) -> Void = { _ in }
     /// Whether the sheet that adds a computer is open.
     var isAdding = false
     /// Whether the sheet that lists the computers is open.
@@ -253,6 +254,7 @@ final class ServerStore {
         servers.removeAll { $0.id == server.id }
         if selected?.id == server.id { selected = servers.first }
         save()
+        onRemove(server.id)
     }
 
     private func save() {

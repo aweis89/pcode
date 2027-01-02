@@ -9,8 +9,6 @@ import Foundation
 /// Why an action could not be done, worded for the person who ran it.
 enum PcodeIntentError: Error, CustomLocalizedStringResourceConvertible {
     case notReady
-    case emptyText
-    case projectMissing(String)
     case nothingToApprove
     case approvalNotLoaded
     case nothingToAnswer
@@ -21,8 +19,6 @@ enum PcodeIntentError: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .notReady: "Pcode is still starting. Try again in a moment."
-        case .emptyText: "There is nothing to send."
-        case .projectMissing(let path): "The project folder \(path) is not available."
         case .nothingToApprove: "No session is waiting for an approval."
         case .approvalNotLoaded: "A session is waiting, but its request isn't loaded here. Open the session in Pcode to answer it."
         case .nothingToAnswer: "That session has no open question."
@@ -71,12 +67,6 @@ enum PcodeIntentSupport {
             if !connecting || ContinuousClock.now >= deadline { return ready }
             try await Task.sleep(for: .milliseconds(200))
         }
-    }
-
-    static func text(_ raw: String) throws -> String {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw PcodeIntentError.emptyText }
-        return text
     }
 
     /// What "What needs me?" says.
@@ -147,45 +137,63 @@ struct SessionQuery: EntityStringQuery {
     }
 }
 
-struct ProjectEntity: AppEntity {
-    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Pcode Project")
-    static let defaultQuery = ProjectQuery()
+// MARK: Projects
 
-    /// The project folder.
-    let id: String
-    let name: String
-
-    var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(name)", subtitle: "\(Paths.abbreviate(id))")
+/// `SiriPromptService` on the Mac, where the projects are.
+struct AppPromptBackend: SiriPromptBackend {
+    func projects() async throws -> [ProjectEntity] {
+        Self.entities(try await PcodeIntentSupport.workspace())
     }
-}
 
-struct ProjectQuery: EntityStringQuery {
-    @MainActor
-    private func projects() async throws -> [ProjectEntity] {
-        try await PcodeIntentSupport.workspace().sidebarList.allProjectGroups
+    static func entities(_ workspace: Workspace) -> [ProjectEntity] {
+        workspace.sidebarList.allProjectGroups
             .filter { !$0.isHidden }
-            .map { ProjectEntity(id: $0.path, name: $0.name) }
+            .map { (group: $0, lastActive: $0.lastActive) }
+            .sorted { $0.lastActive > $1.lastActive }
+            .map { ProjectEntity(id: $0.group.path, name: $0.group.name, location: $0.group.abbreviatedPath) }
     }
 
-    func entities(for identifiers: [String]) async throws -> [ProjectEntity] {
-        try await projects().filter { identifiers.contains($0.id) }
-    }
-
-    func entities(matching string: String) async throws -> [ProjectEntity] {
-        try await projects().filter {
-            $0.name.localizedCaseInsensitiveContains(string) || $0.id.localizedCaseInsensitiveContains(string)
+    func start(_ prompt: String, in project: ProjectEntity, show: Bool) async throws -> String {
+        let workspace = try await PcodeIntentSupport.workspace()
+        guard let pane = workspace.startSession(directory: project.id, prompt: prompt) else {
+            throw SiriPromptError.projectMissing(project.name)
         }
+        if show, let front = AgentStatusStore.frontWorkspace() { front.select(pane) }
+        return "Started a session in \(project.name)."
     }
 
-    func suggestedEntities() async throws -> [ProjectEntity] { try await projects() }
+    func sendToOpenSession(_ prompt: String) async throws -> String {
+        _ = try await PcodeIntentSupport.workspace()
+        // Of the window last used. With none open, what was selected in it is not on screen.
+        guard let workspace = WorkspaceController.existing?.workspace, let window = workspace.window,
+              window.isVisible || window.isMiniaturized || NSApp.isHidden else { throw SiriPromptError.noOpenSession }
+        return try Self.send(prompt, toOpenSessionOf: workspace)
+    }
+
+    static func send(_ prompt: String, toOpenSessionOf workspace: Workspace) throws -> String {
+        guard workspace.spaceLayout.visible.contains(.sessions), let pane = workspace.selectedPane else {
+            throw SiriPromptError.noOpenSession
+        }
+        switch pane.composer.connection {
+        case .failed: throw SiriPromptError.notSent("The open session isn't connected.")
+        case .needsTrust: throw SiriPromptError.notSent("The open session waits for you to trust its folder.")
+        default: break
+        }
+        guard pane.composer.state.startupError.isEmpty else {
+            throw SiriPromptError.notSent("The open session couldn't start its agent.")
+        }
+        let title = pane.isBlank ? "" : pane.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        pane.composer.submitPrompt(prompt)
+        return title.isEmpty ? "Sent to the open session." : "Sent to “\(title)”."
+    }
 }
 
 // MARK: Actions
 
 struct WhatNeedsMeIntent: AppIntent {
     static let title: LocalizedStringResource = "What Needs Me?"
-    static let description = IntentDescription("Lists the Pcode sessions waiting for an approval or an answer.")
+    static let description = IntentDescription(
+        "Lists the Pcode coding agent sessions that wait for the person to approve something or answer a question.")
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @MainActor
@@ -197,44 +205,23 @@ struct WhatNeedsMeIntent: AppIntent {
     }
 }
 
-struct StartSessionIntent: AppIntent {
-    static let title: LocalizedStringResource = "Start Session"
-    static let description = IntentDescription("Starts a Pcode agent on a prompt in one of your projects.")
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-
-    @Parameter(title: "Prompt", inputOptions: .init(multiline: true)) var prompt: String
-    @Parameter(title: "Project") var project: ProjectEntity
-    @Parameter(title: "Show Pcode", default: false) var showPcode: Bool
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Start a session in \(\.$project) with \(\.$prompt)") { \.$showPcode }
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let text = try PcodeIntentSupport.text(prompt)
-        let workspace = try await PcodeIntentSupport.workspace()
-        guard let pane = workspace.startSession(directory: project.id, prompt: text) else {
-            throw PcodeIntentError.projectMissing(project.id)
-        }
-        if showPcode, let front = AgentStatusStore.frontWorkspace() { front.select(pane) }
-        return .result(dialog: "Started a session in \(project.name).")
-    }
-}
-
 struct AskPcodeIntent: AppIntent {
     static let title: LocalizedStringResource = "Ask Pcode"
-    static let description = IntentDescription("Asks Conductor, which can see all your sessions, and shows its answer in Pcode.")
+    static let description = IntentDescription(
+        "Asks Pcode's Conductor a question about the person's coding agent sessions as a whole, such as what they are doing or did today, and shows its answer in Pcode. Not for starting work in a project.")
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     static let openAppWhenRun = true
 
-    @Parameter(title: "Question", inputOptions: .init(multiline: true)) var question: String
+    @Parameter(
+        title: "Question", description: "The question, in the person's own words and in full.",
+        inputOptions: .init(multiline: true))
+    var question: String
 
     static var parameterSummary: some ParameterSummary { Summary("Ask Pcode \(\.$question)") }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let text = try PcodeIntentSupport.text(question)
+        let text = try SiriPromptService.text(question)
         let workspace = try await PcodeIntentSupport.workspace()
         (AgentStatusStore.frontWorkspace() ?? workspace).submitConductorPrompt(text)
         return .result()
@@ -272,7 +259,7 @@ struct AnswerSessionIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let text = try PcodeIntentSupport.text(answer)
+        let text = try SiriPromptService.text(answer)
         _ = try await PcodeIntentSupport.workspace()
         guard let question = AgentStatusStore.shared.current(session.id)?.question else {
             throw PcodeIntentError.nothingToAnswer
@@ -297,7 +284,10 @@ struct ApproveRequestIntent: AppIntent {
         "Shows what a Pcode session is asking to do, and allows it once you confirm.")
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
-    @Parameter(title: "Session", optionsProvider: ApprovalOptions()) var session: SessionEntity?
+    @Parameter(
+        title: "Session", description: "The session whose request to approve. Leave it out if the person names none.",
+        optionsProvider: ApprovalOptions())
+    var session: SessionEntity?
 
     static var parameterSummary: some ParameterSummary { Summary("Approve the request from \(\.$session)") }
 
@@ -339,8 +329,19 @@ struct PcodeShortcuts: AppShortcutsProvider {
             shortTitle: "What Needs Me?", systemImageName: "exclamationmark.bubble")
         AppShortcut(
             intent: StartSessionIntent(),
-            phrases: ["Start a session in \(.applicationName)", "Start a \(.applicationName) session"],
+            phrases: [
+                "Start a session in \(.applicationName)", "Start a \(.applicationName) session",
+                "Start a \(.applicationName) session in \(\.$project)",
+                "New prompt in \(.applicationName)", "New prompt in \(.applicationName) for \(\.$project)",
+            ],
             shortTitle: "Start Session", systemImageName: "plus.bubble")
+        AppShortcut(
+            intent: MessageOpenSessionIntent(),
+            phrases: [
+                "Message the open \(.applicationName) session", "Message my \(.applicationName) session",
+                "Send a message in \(.applicationName)",
+            ],
+            shortTitle: "Message Open Session", systemImageName: "arrow.up.message")
         AppShortcut(
             intent: AskPcodeIntent(),
             phrases: ["Ask \(.applicationName)"],
@@ -351,3 +352,14 @@ struct PcodeShortcuts: AppShortcutsProvider {
             shortTitle: "Approve Request", systemImageName: "checkmark.shield")
     }
 }
+
+// Siri AI tools, for the reasons given at `StartSessionIntent`. Approving still shows the whole
+// request and asks the person first, whoever calls it.
+#if canImport(AppIntents, _version: 301.2)
+@available(macOS 27.3, *)
+extension WhatNeedsMeIntent: ToolIntent {}
+@available(macOS 27.3, *)
+extension AskPcodeIntent: ToolIntent {}
+@available(macOS 27.3, *)
+extension ApproveRequestIntent: ToolIntent {}
+#endif

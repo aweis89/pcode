@@ -35,6 +35,17 @@ struct AgentStatusTests {
         return workspace
     }
 
+    @Test func aMessageFromSiriNeedsAnOpenSession() throws {
+        let pane = pane("open-\(UUID())")
+        let workspace = try workspace([pane])
+        #expect(throws: SiriPromptError.noOpenSession) {
+            try AppPromptBackend.send("Go on", toOpenSessionOf: workspace)
+        }
+        workspace.selected = pane.id
+        #expect(try AppPromptBackend.send("Go on", toOpenSessionOf: workspace).hasPrefix("Sent to"))
+        #expect(pane.composer.hasSentInput)
+    }
+
     @Test func aQuietSessionIsListedOnlyWhileUnread() {
         #expect(AgentStatusItem.state(.waiting, isUnread: false) == .needsYou)
         #expect(AgentStatusItem.state(.failed, isUnread: false) == .failed)

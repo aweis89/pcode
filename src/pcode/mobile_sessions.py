@@ -36,6 +36,7 @@ from pcode.notifications import (
     clear_attention,
     load_attention,
 )
+from pcode.session_naming import prompt_title
 from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, read_info, session_root
 from pcode.worktree import DETACHED
 
@@ -332,6 +333,17 @@ class SessionIndex:
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
         self._spaces = SpaceIndex()
+        # The first message of each session being made for a phone, by host, until it is taken.
+        self._beginning: dict[str, str] = {}
+
+    def begin(self, host: str, text: str) -> None:
+        """List the new session of `host` as running, named after `text`. Its host is idle
+        until it has that message, and would be listed as one to do meanwhile."""
+        self._beginning[host] = text
+
+    def settle(self, host: str) -> None:
+        """From now on, list the session of `host` as it says itself."""
+        self._beginning.pop(host, None)
 
     def _infos(self) -> dict[str, SessionInfo]:
         """Every saved session. There can be thousands, so one is read when it changes."""
@@ -374,6 +386,8 @@ class SessionIndex:
 
     def _rows(self) -> list[dict]:
         self._spaces.refresh()
+        # Before the hosts are read: one that took its message since is still read as idle.
+        beginning = dict(self._beginning)
         infos, hosts = self._infos(), self._hosts()
         unread, pinned, done = _Unread.load(), _Pinned.load(), _Done.load()
         idled = {entry.session_id: entry for entry in list_stopped()}
@@ -386,6 +400,7 @@ class SessionIndex:
                 pinned.has(host.session_id),
                 done,
                 unread.read_at(host.session_id),
+                beginning.get(host.id),
             )
             for host in hosts
         ]
@@ -592,11 +607,13 @@ class SessionIndex:
         pinned: bool = False,
         done: _Done | None = None,
         read_at: float = 0.0,
+        beginning: str | None = None,
     ) -> dict:
+        """`beginning` is the first message of a session whose host has yet to take it."""
         updated = host.updated if host else _timestamp(info.updated)
         status = info.status if info else "new"
         if host is not None:
-            working = host.state in ("starting", "working")
+            working = beginning is not None or host.state in ("starting", "working")
         else:  # In a terminal with no host, or cut off with its process.
             working = status == "running" and is_open(session_root() / info.id)
         failed = not working and (
@@ -619,12 +636,14 @@ class SessionIndex:
             state = "failed"
         else:
             state = host.state if host else "working" if working else "idle"
+            if beginning is not None and state == "idle":
+                state = "starting"
         project = Path((info.project or info.workspace) if info else host.workspace)
         forked_from = (host.forked_from if host else "") or (info.forked_from if info else "") or ""
         row = {
             "id": (info.id if info else host.session_id) or host.id,
             "host": host.id if host else "",
-            "title": self._title(host, info),
+            "title": self._title(host, info, beginning or ""),
             "project": project.name,
             # As `list_projects` names it: two projects can share a folder name.
             "project_path": str(project),
@@ -696,9 +715,11 @@ class SessionIndex:
             self._branches[session] = known
         return known[1]
 
-    def _title(self, host: HostEntry | None, info: SessionInfo | None) -> str:
+    def _title(self, host: HostEntry | None, info: SessionInfo | None, beginning: str) -> str:
         if host is not None and host.title:
             return host.title
+        if title := prompt_title(beginning):
+            return title
         if info is None:
             return host.label()
         if title := info.name or info.title:

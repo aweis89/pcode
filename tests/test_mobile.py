@@ -5,6 +5,8 @@ import base64
 import json
 import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +19,7 @@ from test_session_host import Script, start_host, stop_host, until
 from test_session_host import host_dir as host_dir
 from websockets.exceptions import ConnectionClosed
 
-from pcode import auto_model, mobile, mobile_reports, mobile_sessions, mobile_uploads
+from pcode import auto_model, mobile, mobile_reports, mobile_sessions, mobile_start, mobile_uploads
 from pcode.closing_question import ends_asking, session_ends_asking
 from pcode.host_protocol import HostEntry, remember_stopped, write_entry
 from pcode.job_notices import WAKE_SOURCE
@@ -250,9 +252,9 @@ def test_a_crash_report_from_the_phone_is_kept_and_what_it_opened_is_logged(
     folder = tmp_path / "state" / "pcode" / "phone-reports"
 
     async def broken(folder: Path, *options: str) -> dict:
-        raise mobile.StartError("The folder /clients/secret is gone.")
+        raise mobile_start.StartError("The folder /clients/secret is gone.")
 
-    monkeypatch.setattr(mobile, "_spawn_host", broken)
+    monkeypatch.setattr(mobile_start, "_spawn_host", broken)
 
     async def run():
         async with mobile.listen(0) as server:
@@ -429,7 +431,7 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
             host = await start_host("aaaa1111", tmp_path, Script())
             return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
 
-        monkeypatch.setattr(mobile, "_spawn_host", spawn)
+        monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
         monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
         try:
             async with mobile.listen(0) as server:
@@ -458,6 +460,103 @@ def test_a_phone_starts_a_session_which_stays_up_with_no_terminal(tmp_path, host
     asyncio.run(run())
 
 
+def test_a_session_being_started_is_listed_as_running_under_its_message(
+    tmp_path, host_dir, monkeypatch
+):
+    """Its host is idle while it starts, which listed it in To Do without a title."""
+    project = str(tmp_path)
+
+    async def run():
+        host, hold, ready, started = None, None, asyncio.Event(), mobile_start._started
+
+        async def spawn(folder, *options) -> dict:
+            return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
+
+        async def slowly(spawned):
+            nonlocal host, hold
+            host = await start_host("aaaa1111", tmp_path, Script())
+            # Waiting for MCP servers, say: the message is queued and no turn begins.
+            hold = host.controller.holds.take(HoldKind.MCP)
+            await ready.wait()
+            return await started(spawned)
+
+        monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
+        monkeypatch.setattr(mobile_start, "_started", slowly)
+        monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
+        monkeypatch.setattr(mobile, "SESSION_POLL_SECONDS", 0.02)
+
+        async def listed(socket) -> list[tuple]:
+            rows = (await receive(socket, "sessions"))["sessions"]
+            return [(row["title"], row["group"], "done" in row) for row in rows]
+
+        running = [("fix the login", "running", False)]
+        try:
+            async with mobile.listen(0) as server:
+                async with phone_connected(server) as socket, phone_connected(server) as other:
+                    assert await listed(socket) == await listed(other) == []
+                    start = {"type": "start", "tag": "t", "project": project}
+                    await socket.send(json.dumps({**start, "text": "fix the login"}))
+                    assert await listed(other) == running
+                    assert host.entry.state == "idle"
+                    ready.set()
+                    # The phone that asked has a row of its own until just before it is told.
+                    assert await listed(socket) == running
+                    assert (await receive(socket, "done"))["error"] == ""
+                    # Still so while the message waits, for longer than `_settle` takes to look.
+                    await asyncio.sleep(0.5)
+                    async with phone_connected(server) as late:
+                        assert await listed(late) == running
+                    assert host.entry.state == "idle"
+                    hold.release()
+                    async with asyncio.timeout(10):
+                        while (rows := await listed(other)) == running:
+                            pass
+                    assert [(title, group) for title, group, _ in rows] == [
+                        ("fix the login", "unread")
+                    ]
+        finally:
+            if host is not None:
+                await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_new_session_goes_by_its_host_once_its_message_was_taken(tmp_path, host_dir):
+    hosted(tmp_path, 1, time.time(), state="idle")
+    index = mobile.SessionIndex()
+    index.begin(f"{1:08x}", "")
+    [row] = index.rows()
+    assert (row["title"], row["group"], row["state"]) == ("s1", "running", "starting")
+    index.settle(f"{1:08x}")
+    [row] = index.rows()
+    assert (row["title"], row["group"], row["state"]) == ("s1", "read", "idle")
+
+
+def test_a_fork_is_listed_once_while_its_worktree_is_set_up(tmp_path, host_dir):
+    saved = saved_session(tmp_path, title="Main", turns=1, status="complete", updated=now())
+    # In a process of its own, as a host sets signals and the environment.
+    script = """
+import json, sys
+from pcode import host, mobile_sessions
+
+def set_up(saved, workspace):
+    print(json.dumps(mobile_sessions.SessionIndex().rows()))
+    raise SystemExit
+
+host.fork_worktree = set_up
+host.main(sys.argv[1:])
+"""
+    options = ["--id", "aaaa1111", "--model", "m", "--workspace", str(tmp_path)]
+    options += ["--resume", saved.info.id, "--session-dir", str(tmp_path / "sessions")]
+    result = subprocess.run(
+        [sys.executable, "-c", script, *options, "--fork", "--worktree"],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    rows = json.loads(result.stdout.splitlines()[0])
+    found = {(row["host"], row.get("forked_from"), row["group"]) for row in rows}
+    assert found == {("", None, "read"), ("aaaa1111", saved.info.id, "running")}
+
+
 def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):
     replies = [
         ({"trust": {"key": "k", "code": [".pcode/extensions"]}}, "not trusted"),
@@ -473,9 +572,9 @@ def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):
             assert options["cwd"] == tmp_path
             return Process()
 
-        monkeypatch.setattr(mobile.asyncio, "create_subprocess_exec", execute)
-        with pytest.raises(mobile.StartError, match=expected):
-            asyncio.run(mobile._spawn_host(tmp_path))
+        monkeypatch.setattr(mobile_start.asyncio, "create_subprocess_exec", execute)
+        with pytest.raises(mobile_start.StartError, match=expected):
+            asyncio.run(mobile_start._spawn_host(tmp_path))
 
 
 def test_a_session_is_kept_until_an_hour_after_its_last_turn(tmp_path, host_dir, monkeypatch):
@@ -987,7 +1086,7 @@ def test_a_stopped_session_is_shown_and_a_message_starts_it_again(tmp_path, host
             host = await start_host("aaaa1111", tmp_path, Script(), again)
             return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
 
-        monkeypatch.setattr(mobile, "_spawn_host", spawn)
+        monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
         try:
             async with mobile.listen(0) as server:
                 async with phone_connected(server) as socket:
@@ -1070,11 +1169,11 @@ def test_a_copy_of_a_session_opened_elsewhere_is_not_written_to(tmp_path, host_d
     async def stop(entry):
         stopped.append(entry.id)
 
-    monkeypatch.setattr(mobile, "_spawn_host", spawn)
-    monkeypatch.setattr(mobile, "_started", started)
+    monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
+    monkeypatch.setattr(mobile_start, "_started", started)
     monkeypatch.setattr("pcode.remote.stop_entry", stop)
-    with pytest.raises(mobile.StartError, match="just opened"):
-        asyncio.run(mobile.resume_session(mobile.Found(info=saved.info)))
+    with pytest.raises(mobile_start.StartError, match="just opened"):
+        asyncio.run(mobile_start.resume_session(mobile.Found(info=saved.info)))
     assert stopped == ["aaaa1111"]
 
 
@@ -1459,7 +1558,7 @@ def test_fork_model_recovery_partial_failure_and_unsaved_host(tmp_path, host_dir
         fork_hosts.append((fork_host, orig_runtime))
         return {"id": host_id, "pid": os.getpid(), "log": ""}
 
-    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+    monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
 
     async def run():
         unsaved_host = await start_host("bbbb2222", tmp_path, Script())
@@ -1517,7 +1616,7 @@ def test_a_phone_forks_from_an_earlier_turn_or_live_tip_while_working(
         fork_hosts.append(fork_host)
         return {"id": host_id, "pid": os.getpid(), "log": ""}
 
-    monkeypatch.setattr(mobile, "_spawn_host", spawn)
+    monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
 
     async def run():
         source_host = await start_host("aaaa1111", tmp_path, Script(), saved)

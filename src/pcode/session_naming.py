@@ -16,6 +16,7 @@ returns nothing or fails; the instruction and low effort keep the answer short.
 
 import asyncio
 import re
+from pathlib import Path
 
 TITLE_RULES = (
     "plain text, in sentence case, no quotes, no trailing punctuation, no prefix such as "
@@ -85,6 +86,17 @@ def prompt_title(prompt: str) -> str:
     if text[limit - 1] != " " and " " in cut:
         cut = cut[: cut.rindex(" ")]
     return cut.rstrip(" .,;:!?-") + "…"
+
+
+def saved_title(info, root: Path) -> str:
+    """A resumed session's host title: its name or title, else its first prompt, shortened."""
+    from pcode.sessions import first_prompt
+
+    if info.name or info.title:
+        return info.name or info.title
+    prompt = first_prompt(info, root)
+    # "(No prompt yet)" and "(Prompt unavailable)" are placeholders, not titles.
+    return "" if prompt.startswith("(") else prompt_title(prompt)
 
 
 def request_text(prompt: str, source_title: str = "") -> str:

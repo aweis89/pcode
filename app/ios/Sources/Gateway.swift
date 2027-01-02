@@ -187,7 +187,9 @@ final class Gateway {
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
     /// Sessions the Mac is still making, or failed to.
-    private(set) var launches: [Launch] = []
+    private(set) var launches: [Launch] = [] {
+        didSet { saveFailedLaunches() }
+    }
     /// Those it has made since, by `Launch.id`: what the session is called, and what it began as.
     private(set) var launched: [String: (session: String, launch: Launch)] = [:]
     /// The most bytes one attached file can have. Nil when this Mac takes none.
@@ -282,6 +284,8 @@ final class Gateway {
     private let phoneKey: () -> PhoneKey?
     /// Saves what lets this phone in on a computer when that changes. False when it could not.
     var onAccess: (Server) -> Bool = { _ in true }
+    /// Called when a computer has other projects than it had.
+    var onProjects: () -> Void = {}
 
     init(
         machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
@@ -302,6 +306,7 @@ final class Gateway {
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
         media.fetchPoster = { [weak self] file in await self?.poster(of: file) }
+        restoreFailedLaunches()
         reports.onNew = { [weak self] in
             self?.hasOfferedReports = false
             self?.offerReports()
@@ -377,6 +382,7 @@ final class Gateway {
     func leave() {
         guard deliveries > 0 else { return disconnect() }
         isAway = true
+        guard extraTime == .invalid else { return }
         extraTime = UIApplication.shared.beginBackgroundTask { [weak self] in
             // Out of time. It is called on the main thread.
             MainActor.assumeIsolated { self?.disconnectIfAway() }
@@ -1192,22 +1198,74 @@ final class Gateway {
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
+        post(
+            drafts[key] ?? "", files: attachments[key] ?? [], quotes: quotes.removeValue(forKey: key) ?? [],
+            to: session, answering: question(for: session))
+        drafts[key] = ""
+        attachments[key] = []
+    }
+
+    @discardableResult
+    private func post(
+        _ text: String, files: [Attachment] = [], quotes: [MessageQuote] = [], to session: String,
+        answering question: PendingQuestion?
+    ) -> Outgoing {
+        let key = key(session)
         // An ordinary reply closes the whole group, even after a partial send.
         var answeredQuestionID: String?
-        if let pending = question(for: session) {
+        if let pending = question {
             let settledKey = questionKey(pending, in: key)
             let canonicalID = pending.id.isEmpty ? "question:\(key)" : pending.id
             settledQuestions[settledKey] = .now
             questionDrafts.removeValue(forKey: settledKey)?.cancelAdvance()
             answeredQuestionID = canonicalID
         }
-        outbox[key, default: []].append(Outgoing(
-            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id,
-            quotes: quotes.removeValue(forKey: key) ?? [], questionID: answeredQuestionID))
-        drafts[key] = ""
-        attachments[key] = []
+        let item = Outgoing(
+            text: text, files: files, server: server?.id, quotes: quotes, questionID: answeredQuestionID)
+        outbox[key, default: []].append(item)
         problems[key] = nil
         deliver(to: key)
+        return item
+    }
+
+    enum Sent: Equatable {
+        case sent
+        /// For one before it, for the session to start or for the connection to come back.
+        case waiting
+        /// The Mac may have it, but has yet to say so: it first resumes a session that is stopped.
+        case sending
+        /// It was not taken on at all.
+        case unreachable
+        case failed(String)
+    }
+
+    /// Send `text` to `session` for someone who waits to be told. What is typed there stays.
+    func send(_ text: String, to session: String, on server: Server, within seconds: Double) async -> Sent {
+        await stayingConnected {
+            // The list says what the session asks now. What the open conversation had from before
+            // the connection can have been answered on the Mac since.
+            guard await reach(server, within: seconds / 2, until: { isListCurrent }) else { return .unreachable }
+            let asking = sessions.first { $0.isNamed(key(session)) }.flatMap(sessionQuestion)
+            let item = post(text, to: session, answering: asking)
+            var sent = Sent.waiting
+            await wait(seconds / 2) {
+                // It goes from the list once the conversation shows it.
+                switch outbox.values.joined().first(where: { $0.id == item.id })?.state {
+                case nil, .sent: sent = .sent
+                case .failed(let problem): sent = .failed(problem)
+                case .waiting: sent = .waiting
+                case .sending: sent = .sending
+                }
+                if sent == .waiting || sent == .sending { return false }
+                return true
+            }
+            return sent
+        }
+    }
+
+    func title(of session: String) -> String? {
+        let title = sessions.first { $0.isNamed(key(session)) }?.title ?? origin(of: session)?.title
+        return title?.isEmpty == true ? nil : title
     }
 
     /// What is on its way to `session` and not in its conversation yet.
@@ -1556,6 +1614,151 @@ final class Gateway {
             launches.removeAll { $0.id == old }
         }
         run(launch)
+    }
+
+    enum Started: Equatable {
+        case started
+        /// The Mac has yet to answer. What becomes of it is in the list.
+        case starting
+        case failed(String)
+    }
+
+    /// `launch` for someone who waits to be told. One that can't go out stays in the list, to
+    /// try again, like any other that failed.
+    func start(_ launch: Launch, on server: Server, within seconds: Double) async -> Started {
+        await stayingConnected {
+            _ = await reach(server, within: seconds / 2) { status == .connected }
+            guard self.server?.id == server.id else {
+                // Another was picked meanwhile. The prompt is not for that one.
+                var launch = launch
+                (launch.server, launch.problem) = (server.id, "Pcode switched to another computer.")
+                addFailed(launch)
+                return .failed("Pcode switched to another computer.")
+            }
+            self.launch(launch)
+            var state = Started.starting
+            await wait(seconds / 2) {
+                let item = launches.first { $0.id == launch.id }
+                // A session that runs without its message has the reason on the message.
+                let sent = launched[launch.id].flatMap { opening(of: $0.session) }?.state
+                if let problem = item?.problem {
+                    state = .failed(problem)
+                } else if case .failed(let problem) = sent {
+                    state = .failed(problem)
+                } else if item == nil {
+                    state = .started
+                }
+                return state != .starting
+            }
+            return state
+        }
+    }
+
+    /// Ask `server` where a session can start. Nil when it can't be reached.
+    func loadProjects(of server: Server, within seconds: Double) async -> [Project]? {
+        await stayingConnected {
+            await reach(server, within: seconds) { areProjectsCurrent } ? projects : nil
+        }
+    }
+
+    /// Where a session could start when `server` last said: known at once, and without a connection.
+    func knownProjects(of server: Server) -> [Project] {
+        if areProjectsCurrent, server.id == self.server?.id { return projects }
+        guard let data = defaults.data(forKey: Self.projectsKey(server.id)) else { return [] }
+        return (try? JSONDecoder().decode([Project].self, from: data)) ?? []
+    }
+
+    /// Drop what is kept for a computer that was removed: nothing shows it any more.
+    func forgetKept(for server: UUID) {
+        for launch in launches where launch.server == server { outbox[launch.id] = nil }
+        launches.removeAll { $0.server == server }
+        defaults.removeObject(forKey: Self.projectsKey(server))
+    }
+
+    nonisolated static func projectsKey(_ server: UUID) -> String { "projects.\(server.uuidString)" }
+
+    private func saveProjects() {
+        guard let server, let data = try? JSONEncoder().encode(projects) else { return }
+        let key = Self.projectsKey(server.id)
+        let old = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Project].self, from: $0) }
+        guard old != projects else { return }
+        defaults.set(data, forKey: key)
+        if Set(old ?? []) != Set(projects) { onProjects() }
+    }
+
+    /// Keep the connection for `work`, and no longer if nobody is looking: an action for Siri
+    /// runs while the app is out of sight.
+    private func stayingConnected<Result>(_ work: () async -> Result) async -> Result {
+        deliveries += 1
+        defer { delivered() }
+        if UIApplication.shared.applicationState == .background { leave() }
+        return await work()
+    }
+
+    private func addFailed(_ launch: Launch) {
+        launches.append(launch)
+        outbox[launch.id] = [Outgoing(
+            text: launch.text, files: launch.files, server: launch.server, opens: true,
+            state: .failed(launch.problem ?? ""))]
+    }
+
+    /// A first message that didn't go out, for the next time the app runs. One from Siri may
+    /// not have been on screen yet.
+    private struct SavedLaunch: Codable, Equatable {
+        let server: UUID
+        let project: Project
+        let text: String
+        let model: String
+        let effort: String
+        var contextLimit: Int?
+        let problem: String
+    }
+    private static let failedLaunchesKey = "failedLaunches"
+
+    private func saveFailedLaunches() {
+        let failed = launches.compactMap { launch -> SavedLaunch? in
+            // Files are too large to keep here, and without them the message may make no sense.
+            guard case .new(let project) = launch.source, launch.files.isEmpty,
+                  let server = launch.server, let problem = launch.problem else { return nil }
+            return SavedLaunch(
+                server: server, project: project, text: launch.text, model: launch.choice.model,
+                effort: launch.choice.effort, contextLimit: launch.settings.contextLimit, problem: problem)
+        }
+        guard !failed.isEmpty || defaults.object(forKey: Self.failedLaunchesKey) != nil else { return }
+        defaults.set(failed.isEmpty ? nil : try? JSONEncoder().encode(failed), forKey: Self.failedLaunchesKey)
+    }
+
+    private func restoreFailedLaunches() {
+        guard let data = defaults.data(forKey: Self.failedLaunchesKey),
+              let failed = try? JSONDecoder().decode([SavedLaunch].self, from: data) else { return }
+        for saved in failed {
+            addFailed(Launch(
+                source: .new(saved.project), text: saved.text,
+                choice: ModelChoice(model: saved.model, effort: saved.effort),
+                settings: StartSettings(contextLimit: saved.contextLimit),
+                server: saved.server, problem: saved.problem))
+        }
+    }
+
+    /// Connect to `server`, or wait for the connection on its way, until `isDone`. False too when
+    /// another computer is picked meanwhile.
+    private func reach(_ server: Server, within seconds: Double, until isDone: () -> Bool) async -> Bool {
+        if self.server?.id != server.id || status == .disconnected { connect(to: server) } else { retry() }
+        await wait(seconds) {
+            isDone() || self.server?.id != server.id
+                || status == .failed(.refused) || status == .failed(.incompatible)
+        }
+        return self.server?.id == server.id && isDone()
+    }
+
+    /// Look a few times a second until `isDone`. False when it took too long.
+    @discardableResult
+    private func wait(_ seconds: Double, until isDone: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !isDone() {
+            guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
+        }
+        return true
     }
 
     /// What a fork of `target` starts with, if that conversation is the one open.
@@ -2024,6 +2227,7 @@ final class Gateway {
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true
+            saveProjects()
         case .models(let models, let efforts, let frequent):
             frequentModels = frequent
             // Weakest first, after the model's own.

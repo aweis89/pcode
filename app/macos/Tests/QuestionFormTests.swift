@@ -32,6 +32,20 @@ struct QuestionFormTests {
         #expect(height(form(draft)) == before)
     }
 
+    @Test func contextTakesRoomAndChoosingKeepsIt() {
+        let draft = QuestionDraft([one]) { _ in true }
+        func panelHeight(_ context: String?) -> CGFloat {
+            height(QuestionForm(draft: draft, context: context),
+                   width: QuestionPanel.width - 2 * (QuestionPanelView.textInset - QuestionMetrics.inset))
+        }
+        let context = "Choose storage for the local cache."
+        let before = panelHeight(context)
+        #expect(before > panelHeight(nil))
+        draft.switchMode()
+        draft.pick(0)
+        #expect(panelHeight(context) == before)
+    }
+
     @Test func aFoldedQuestionIsOneLineAndOnlyWhereItCanFold() {
         let draft = QuestionDraft([one, two]) { _ in true }
         draft.folded = true

@@ -219,14 +219,9 @@ private struct NotificationCard: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                 } else if event.kind == "question" {
-                    if let context = event.questionContext {
-                        Text(verbatim: context)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(toast ? 3 : nil)
-                    }
                     QuestionForm(
-                        draft: watcher.draft(for: event), maxAnswersHeight: toast ? 260 : 320,
+                        draft: watcher.draft(for: event), context: event.questionContext,
+                        contextLineLimit: toast ? 3 : nil, maxAnswersHeight: toast ? 260 : 320,
                         typingChanged: { typing = $0 })
                         .padding(.horizontal, -QuestionMetrics.inset)
                         .onReceive(watcher.draft(for: event).$answers) { answers in

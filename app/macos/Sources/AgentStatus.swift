@@ -184,6 +184,8 @@ final class AgentStatusStore: ObservableObject {
     private weak var workspace: Workspace?
     var watcher: NotificationWatcher? { workspace?.resources.attention.notificationWatcher }
     private var subscription: AnyCancellable?
+    /// Tells Siri which projects its phrases can name.
+    private var projectNames: AnyCancellable?
 
     /// Follow the app's root workspace. Its window can be closed; sessions keep running.
     func start(_ workspace: Workspace) {
@@ -193,6 +195,14 @@ final class AgentStatusStore: ObservableObject {
         subscription = workspace.objectWillChange
             .throttle(for: .milliseconds(300), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+        projectNames = workspace.resources.sessionHistory.allHistoryChanged
+            .map { _ in }.prepend(())
+            .throttle(for: .seconds(5), scheduler: DispatchQueue.main, latest: true)
+            .compactMap { [weak workspace] _ in
+                MainActor.assumeIsolated { workspace.map { AppPromptBackend.entities($0).sorted { $0.id < $1.id } } }
+            }
+            .removeDuplicates()
+            .sink { _ in PcodeShortcuts.updateAppShortcutParameters() }
         refresh()
     }
 

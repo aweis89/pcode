@@ -1323,8 +1323,9 @@ private struct AnsweredQuestionsList: View {
                         .padding(.vertical, 10)
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    heading(for: item)
+                    Text(item.question)
                         .font(.footnote)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if !item.picked.isEmpty {
                         AnswerPillFlow(spacing: 6) {
@@ -1362,16 +1363,6 @@ private struct AnsweredQuestionsList: View {
                 }
             }
         }
-    }
-
-    private func heading(for item: AnsweredQuestion) -> Text {
-        if item.header.isEmpty {
-            return Text(item.question).foregroundStyle(.secondary)
-        }
-        let header = Text(item.header).fontWeight(.semibold).foregroundStyle(Color.accentColor)
-        let dot = Text(" · ").foregroundStyle(.tertiary)
-        let question = Text(item.question).foregroundStyle(.secondary)
-        return Text("\(header)\(dot)\(question)")
     }
 }
 

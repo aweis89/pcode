@@ -146,16 +146,16 @@ import contextlib
 import json
 import logging
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Coroutine
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed
 
-from pcode import mac_privacy, mobile_access, mobile_asides, mobile_relay, mobile_reports
+from pcode import mobile_access, mobile_asides, mobile_relay, mobile_reports
 from pcode.host_protocol import (
     LINE_LIMIT,
     HostEntry,
@@ -164,7 +164,6 @@ from pcode.host_protocol import (
     read_message,
     socket_path,
 )
-from pcode.host_protocol import _alive as alive
 from pcode.mobile_changes import SessionChanges, follow
 from pcode.mobile_channel import Broken, Channel
 from pcode.mobile_cli import computer_name, main  # noqa: F401 (re-exported for callers)
@@ -182,6 +181,13 @@ from pcode.mobile_phones import Phones
 from pcode.mobile_sessions import Found, SessionIndex, follow_question
 from pcode.mobile_sources import SourceFiles
 from pcode.mobile_spaces import SpaceIndex
+from pcode.mobile_start import (
+    StartError,
+    fork_session,
+    resume_session,
+    start_session,
+    until_taken,
+)
 from pcode.mobile_transcript import Transcript
 from pcode.mobile_uploads import MAX_UPLOAD_BYTES, UploadError, Uploads, save
 from pcode.mobile_usage import UsageReader
@@ -207,8 +213,6 @@ KEEP_CHECK_SECONDS = 30.0
 UPDATE_SECONDS = 60.0
 # How many connections may be about to say who they are.
 MAX_STRANGERS = 16
-# Making a worktree and running its setup script can take minutes.
-START_SECONDS = 300.0
 # How long an answer waits for what is known of its files. A disk can be asleep.
 LOOK_SECONDS = 1.0
 # After this a disk isn't going to answer.
@@ -304,187 +308,11 @@ def model_message(state: dict) -> dict:
     }
 
 
-class StartError(Exception):
-    """Why a session could not be started, for the phone to show."""
-
-
-async def _check_readable(folder: Path) -> None:
-    """Refuse a project macOS keeps this service from reading, which would hang unexplained.
-
-    The permission is the service's own: Pcode.app may read the same folder. Trying
-    raises the prompt on the Mac, so the next try works once it is allowed.
-    """
-    if (name := await asyncio.to_thread(mac_privacy.guarded, folder)) is None:
-        return
-    found = await asyncio.to_thread(mac_privacy.access, folder)
-    if found == mac_privacy.WAITING:
-        raise StartError(
-            f"Your Mac is asking whether to let pcode's phone service read your {name} folder. "
-            "The prompt may call it Python. Click Allow there, then try again."
-        )
-    if found == mac_privacy.DENIED:
-        raise StartError(
-            f"macOS doesn't let pcode's phone service read your {name} folder. On your Mac, open "
-            "System Settings > Privacy & Security > Files & Folders, allow it for Python, then "
-            "try again."
-        )
-
-
-async def _spawn_host(folder: Path, *options: str) -> dict:
-    """Start a host from `folder` as a pane in Pcode.app would; what it printed.
-
-    In a process of its own: a project's profile and settings are applied to the
-    whole process, and this one serves every project.
-    """
-    from pcode.remote import workspace_env
-
-    await _check_readable(folder)
-    env, problem = await asyncio.to_thread(workspace_env, folder)
-    if problem:
-        # Without it the session would run on this process's keys and tokens.
-        raise StartError(f"This project's environment did not load: {problem}")
-    process = await asyncio.create_subprocess_exec(
-        *(
-            sys.executable,
-            "-P",
-            "-m",
-            "pcode.cli",
-            "--host",
-            "--spawn-only",
-            *options,
-        ),
-        cwd=folder,
-        env=env,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), START_SECONDS)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
-        raise StartError("pcode took too long to start a session.") from None
-    try:
-        reply = json.loads(output.decode().strip().splitlines()[-1])
-    except ValueError, IndexError:
-        raise StartError("pcode could not start a session.") from None
-    if "trust" in reply:
-        raise StartError(
-            "This project runs its own code when a session starts, and you have not trusted "
-            "it yet. Open a session in it on your Mac and answer the question there first."
-        )
-    if missing := reply.get("missing_project"):
-        raise StartError(f"This session's project folder {missing} is no longer on your Mac.")
-    if error := reply.get("error"):
-        raise StartError(error)
-    return reply
-
-
-async def start_session(project: str, model: str = "") -> HostEntry:
-    """A new session in `project`, once it has finished starting."""
-    from pcode.remote import HostError, stop_entry
-    from pcode.rpc import RemoteError
-
-    options = ("--model", model) if model else ()
-    entry, error = await _started(
-        await _spawn_host(Path(project), "--workspace", project, *options)
-    )
-    if error:
-        with contextlib.suppress(HostError, RemoteError, OSError):
-            await stop_entry(entry)
-        raise StartError(f"This session could not start: {error}")
-    return entry
-
-
-async def resume_session(found: Found) -> HostEntry:
-    """A saved session running again, once it has finished starting.
-
-    One whose model does not work is returned too: another model is what starts it.
-    `_Keeper.resume` makes sure there is only one at a time.
-    """
-    from pcode.remote import HostError, stop_entry
-    from pcode.rpc import RemoteError
-    from pcode.sessions import is_open
-
-    if await asyncio.to_thread(is_open, found.directory):
-        raise StartError("This session is open in a terminal on your Mac. Continue it there.")
-    folders = Path(found.info.workspace), Path(found.info.project or found.info.workspace)
-    folder = next((folder for folder in folders if folder.is_dir()), Path.home())
-    entry, _ = await _started(await _spawn_host(folder, "--continue", found.info.id))
-    if entry.session_id not in ("", found.info.id):
-        # Something else opened it first, so this host went on with a copy.
-        with contextlib.suppress(HostError, RemoteError, OSError):
-            await stop_entry(entry)
-        raise StartError("This session was just opened on your Mac. Try again.")
-    return entry
-
-
 def _log_made(what: str, identity: str, error: str, started: float) -> None:
     """Not the error itself: it can name a project's folder."""
     outcome = "with a problem" if error else "without a problem"
     seconds = time.monotonic() - started
     logger.info("%s as %s in %.1f s, %s", what, identity or "nothing", seconds, outcome)
-
-
-async def fork_session(
-    found: Found,
-    *,
-    turn: str = "",
-    keep_turn: bool = False,
-    allows_startup_error: bool = False,
-) -> tuple[HostEntry, str]:
-    """A new session forked from `found`, and any running-turn prompt handed back as a draft.
-
-    Copies lock-free via `pcode --fork`, so `found` can be running a turn right now.
-    """
-    from pcode.remote import HostError, stop_entry
-    from pcode.rpc import RemoteError
-
-    folders = Path(found.info.workspace), Path(found.info.project or found.info.workspace)
-    folder = next((folder for folder in folders if folder.is_dir()), Path.home())
-    options = ["-c", found.info.id, "--fork", "--worktree"]
-    if turn:
-        options += ["--fork-turn", turn]
-    if keep_turn:
-        options.append("--fork-keep-turn")
-    entry, state = await _started_state(await _spawn_host(folder, *options))
-    error = state.get("startup_error") or ""
-    if error and not allows_startup_error:
-        with contextlib.suppress(HostError, RemoteError, OSError):
-            await stop_entry(entry)
-        raise StartError(f"This session could not start: {error}")
-    return entry, str(state.get("fork_draft") or "")
-
-
-async def _started_state(spawned: dict) -> tuple[HostEntry, dict]:
-    """The host `_spawn_host` started, once it has finished, and its `peek` state."""
-    from pcode.remote import HostError, request_host
-    from pcode.rpc import RemoteError
-
-    deadline = time.monotonic() + START_SECONDS
-    listed = False
-    while time.monotonic() < deadline:
-        entries = await asyncio.to_thread(list_hosts)
-        entry = next((entry for entry in entries if entry.id == spawned["id"]), None)
-        if entry is not None:
-            listed = True
-            try:
-                state = await request_host(entry, "peek")
-            except HostError, RemoteError, OSError:
-                state = {"startup_pending": True}  # Its socket comes after its entry.
-            if not state.get("startup_pending"):
-                return entry, state
-        elif listed or not alive(spawned["pid"]):
-            raise StartError(f"The session stopped while starting. See {spawned['log']}")
-        await asyncio.sleep(0.1)
-    raise StartError(f"The session is taking too long to start. See {spawned['log']}")
-
-
-async def _started(spawned: dict) -> tuple[HostEntry, str]:
-    """The host `_spawn_host` started, once it has finished, and why it can't answer if so."""
-    entry, state = await _started_state(spawned)
-    return entry, state.get("startup_error") or ""
 
 
 class _Keeper:
@@ -597,6 +425,9 @@ class _Connection:
         # The last request for each session, which the next one waits for.
         self._acting: dict[str, asyncio.Task] = {}
         self._syncing: asyncio.Task | None = None
+        # The hosts of sessions being made for this phone, by its request's tag. It shows them
+        # itself until it is told what they are called.
+        self._making: dict[str, str] = {}
         self._sessions_lock = asyncio.Lock()
         self._sent_sessions: tuple[list[dict], list[dict]] | None = None
         self._models: list[dict] = []
@@ -788,7 +619,9 @@ class _Connection:
         """Start a session with its first message. A phone that goes away meanwhile
         finds it in its list, so this outlives the connection."""
         identity, error = "", ""
+        entry: HostEntry | None = None
         started = time.monotonic()
+        tag = str(message.get("tag", ""))
         text = message.get("text")
         model, effort = str(message.get("model") or ""), str(message.get("effort") or "")
         try:
@@ -800,7 +633,9 @@ class _Connection:
             elif problem := start_problem(message):
                 error = problem
             else:
-                entry = await start_session(message["project"], model)
+                entry = await start_session(
+                    message["project"], model, spawned=partial(self._spawned, tag, text)
+                )
                 identity = entry.id
                 self._keeper.keep(entry)
                 if effort:
@@ -817,9 +652,37 @@ class _Connection:
             logger.exception("Could not start a session")
             error = "pcode could not start a session."
         _log_made("Started a session", identity, error, started)
-        tag = str(message.get("tag", ""))
+        await self._made(tag, entry if not error else None, error=error, session=identity)
+
+    def _spawned(self, tag: str, text: str, host: str) -> None:
+        """A host is starting for the request `tag`, to be sent `text` once it has."""
+        self._making[tag] = host
+        self._index.begin(host, text)
+
+    async def _made(self, tag: str, sent: HostEntry | None, **reply) -> None:
+        """Say what became of the request `tag`. `sent` is the host that took a first message."""
+        host = self._making.pop(tag, "")
+        if sent is not None:
+            self._keeper.run(self._settle(sent))
+        else:
+            self._index.settle(host)
         with contextlib.suppress(ConnectionClosed):
-            await self.send(type="done", tag=tag, error=error, session=identity)
+            try:
+                # First, so that its row is there when the phone lets go of its own.
+                if host:
+                    await self._push_sessions()
+            except ConnectionClosed:
+                raise
+            except Exception:
+                logger.exception("Could not list a session that was just made")
+            await self.send(type="done", tag=tag, **reply)
+
+    async def _settle(self, entry: HostEntry) -> None:
+        """List a new session as its host says, once its first message is no longer waiting."""
+        try:
+            await until_taken(entry)
+        finally:
+            self._index.settle(entry.id)
 
     async def _fork(self, message: dict) -> None:
         """Fork a session (optionally from a turn, with a model change and/or first message).
@@ -827,7 +690,9 @@ class _Connection:
         Runs on `_keeper` so it outlives the phone's connection, as `_start` does.
         """
         identity, draft, error = "", "", ""
+        entry: HostEntry | None = None
         started = time.monotonic()
+        tag = str(message.get("tag", ""))
         text = message.get("text") if isinstance(message.get("text"), str) else ""
         has_text = bool(text.strip())
         turn = str(message.get("turn") or "").strip()
@@ -851,6 +716,7 @@ class _Connection:
                     turn=turn,
                     keep_turn=has_text and not turn,
                     allows_startup_error=bool(model),
+                    spawned=partial(self._spawned, tag, text),
                 )
                 identity = entry.session_id or entry.id
                 self._keeper.keep(entry)
@@ -866,12 +732,9 @@ class _Connection:
             logger.exception("Could not fork a session")
             error = "pcode could not fork this session."
         _log_made(f"Forked session {message.get('session')!r}", identity, error, started)
-        tag = str(message.get("tag", ""))
-        reply = {"type": "done", "tag": tag, "error": error, "session": identity}
-        if draft and not has_text:
-            reply["draft"] = draft
-        with contextlib.suppress(ConnectionClosed):
-            await self.send(**reply)
+        extra = {"draft": draft} if draft and not has_text else {}
+        sent = entry if has_text and not error else None
+        await self._made(tag, sent, error=error, session=identity, **extra)
 
     async def _answer(self, message: dict, previous: asyncio.Task | None) -> None:
         """Do what `message` asks, after the session's `previous` one: messages arrive in
@@ -996,7 +859,10 @@ class _Connection:
 
     async def _push_sessions(self) -> None:
         async with self._sessions_lock:
-            rows, spaces = listing = await asyncio.to_thread(self._index.listing)
+            rows, spaces = await asyncio.to_thread(self._index.listing)
+            making = set(self._making.values())
+            rows = [row for row in rows if row["host"] not in making]
+            listing = rows, spaces
             if listing != self._sent_sessions:
                 await self.send(type="sessions", sessions=rows, spaces=spaces)
                 self._sent_sessions = listing
