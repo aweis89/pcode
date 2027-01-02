@@ -108,7 +108,7 @@ struct RenderedBlock: View, Equatable {
             if language.lowercased() == "chart", isOpen && isGrowing {
                 ChartPlaceholder()
             } else if language.lowercased() == "chart", let spec = ChartSpec(code: code) {
-                ChartBlock(spec: spec, source: code).tracksNearness()
+                ChartBlock(spec: spec, source: code)
             } else if language.lowercased() == "compare", isOpen && isGrowing {
                 MediaPlaceholder(caption: "Comparison", kind: .image)
             } else if language.lowercased() == "compare", let spec = ComparisonSpec(lines: ChartSpec.lines(of: code)) {
@@ -139,7 +139,7 @@ private struct AnswerComparison: View {
 
     var body: some View {
         switch files.place(of: spec) {
-        case .files(let files): ComparisonBlock(spec: spec, files: files).tracksNearness()
+        case .files(let files): ComparisonBlock(spec: spec, files: files)
         case .expected: MediaPlaceholder(caption: spec.title, kind: .image)
         case nil: CodeBlock(language: language, code: code)
         }

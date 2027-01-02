@@ -7,20 +7,13 @@ struct ChartBlock: View {
     /// The block's text, as written.
     let source: String
     @State private var large: ChartSpec?
-    @Environment(\.isNearScreen) private var isNear
 
     var body: some View {
-        Group {
-            if isNear {
-                PhoneChart(spec: spec)
-            } else {
-                Color.clear.accessibilityElement().accessibilityLabel(spec.summary)
-            }
-        }
+        PhoneChart(spec: spec)
         .frame(height: ChartFigure.height)
         .chartCard()
         .overlay(alignment: .topTrailing) {
-            if isNear { menu }
+            menu
         }
         .sheet(item: $large) { ChartSheet(spec: $0) }
     }

@@ -28,14 +28,23 @@ extension Watched {
 /// Tells what is on a page whether it is near the screen, as the page scrolls. What takes time is
 /// spread over frames, unless it already shows.
 @MainActor final class PageWatch: NSObject {
-    /// How many change in a frame.
-    private static let atOnce = 3
     /// How much further off than `reach` something is let go of, so that it isn't at each turn.
     private static let slack: CGFloat = 0.75
+    /// How far it scrolls, in pages, before it looks again. Looking at everything on a long page each
+    /// frame takes a phone as long as what it finds to do.
+    private static let stride: CGFloat = 0.125
+
+    private struct Waiting {
+        weak var view: UIView?
+        let isNear: Bool
+    }
 
     weak var page: UIScrollView? { didSet { checkSoon() } }
     private let watched = NSHashTable<UIView>.weakObjects()
     private var link: CADisplayLink?
+    /// The next one last.
+    private var waiting: [Waiting] = []
+    private var looked: (offset: CGFloat, size: CGSize)?
 
     override init() {
         super.init()
@@ -51,18 +60,18 @@ extension Watched {
 
     /// The page moved, or what is on it did.
     func update() {
-        // An item brings the texts in it.
-        for _ in 0..<2 {
-            let changes = changes()
-            let shown = changes.filter { $0.pages == 0 }
-            for change in shown { apply(change) }
-            // Also after these, whose insides may not be laid out yet.
-            if !changes.isEmpty { checkSoon() }
-            if shown.isEmpty { return }
-        }
+        guard let page else { return }
+        if let looked, looked.size == page.contentSize,
+           abs(looked.offset - page.contentOffset.y) < page.bounds.height * Self.stride { return }
+        look()
     }
 
     @objc func checkSoon() {
+        looked = nil
+        run()
+    }
+
+    private func run() {
         guard link == nil else { return }
         let link = CADisplayLink(target: DisplayTarget(self) { watch, _ in watch.tick() }, selector: #selector(DisplayTarget.tick))
         link.preferredFrameRateRange = .smooth
@@ -70,13 +79,35 @@ extension Watched {
         self.link = link
     }
 
+    /// Finds what has to change. What shows does at once, and the rest waits its turn.
+    private func look() {
+        guard let page else { return }
+        looked = (page.contentOffset.y, page.contentSize)
+        var changes = changes()
+        // An item brings the texts in it.
+        for _ in 0..<2 {
+            let shown = changes.filter { $0.isNear && $0.pages == 0 }
+            guard !shown.isEmpty else { break }
+            for change in shown { apply(change) }
+            changes = self.changes()
+        }
+        waiting = changes.sorted { $0.isNear == $1.isNear ? $0.pages > $1.pages : !$0.isNear }
+            .map { Waiting(view: $0.view, isNear: $0.isNear) }
+        if !waiting.isEmpty { run() }
+    }
+
+    /// One a frame: on a phone each takes 2 to 4 ms of the 8 there are.
     private func tick() {
-        let changes = changes().sorted { $0.isNear == $1.isNear ? $0.pages < $1.pages : $0.isNear }
-        for (index, change) in changes.enumerated() where index < Self.atOnce || change.isNear && change.pages == 0 {
-            apply(change)
+        if looked == nil { look() }
+        while let next = waiting.popLast() {
+            guard let view = next.view as? any Watched, view.window != nil, view.isNear != next.isNear else { continue }
+            apply((view, next.isNear, 0))
+            // What is in it is now there to be looked at, or it is still to go.
+            if (view as? Holder)?.holdsOthers == true { looked = nil }
+            return
         }
         // With no page in a window there is nothing to do either. It is set again once there is.
-        guard changes.isEmpty else { return }
+        guard looked != nil || page?.window == nil else { return }
         link?.invalidate()
         link = nil
     }
@@ -176,6 +207,8 @@ class Holder: UIView, Watched {
 
     var isBusy: Bool { false }
     var canLeave: Bool { !isBusy }
+    /// Whether there are others within it.
+    var holdsOthers: Bool { false }
 
     func setNear(_ isNear: Bool) {
         guard isNear != self.isNear else { return }
@@ -213,6 +246,7 @@ struct HostedItem<Content: View & Equatable>: UIViewRepresentable, Equatable {
         let controller: UIHostingController<AnyView>
         var isGrowing = false
         override var isBusy: Bool { isGrowing }
+        override var holdsOthers: Bool { true }
         /// Not from under a sheet, nor with a selection in it.
         override var canLeave: Bool { !isBusy && controller.presentedViewController == nil && !Self.isInUse(held) }
 
@@ -227,24 +261,15 @@ struct HostedItem<Content: View & Equatable>: UIViewRepresentable, Equatable {
             super.init(controller.view, reach: 1.5)
         }
 
-        override func setNear(_ isNear: Bool) {
-            // What it presents needs a controller to do it from.
-            if isNear { adopt() } else { controller.willMove(toParent: nil) }
-            super.setNear(isNear)
-            if isNear { controller.didMove(toParent: controller.parent) } else { controller.removeFromParent() }
-        }
-
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, isNear else { return }
-            adopt()
-            controller.didMove(toParent: controller.parent)
-        }
-
-        private func adopt() {
+            guard window != nil else { return }
+            // What it presents needs a controller to do it from. Once, also while its view is away.
             var next = self.next
             while let now = next, !(now is UIViewController) { next = now.next }
-            if let parent = next as? UIViewController, parent !== controller.parent { parent.addChild(controller) }
+            guard let parent = next as? UIViewController, parent !== controller.parent else { return }
+            parent.addChild(controller)
+            controller.didMove(toParent: parent)
         }
     }
 

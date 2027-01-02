@@ -1227,7 +1227,6 @@ private struct PromptPictures: View {
             ScrollView(.horizontal) { strip }.scrollIndicators(.hidden)
         }
         .quickLookPreview($opened)
-        .tracksNearness()
     }
 
     private var strip: some View {

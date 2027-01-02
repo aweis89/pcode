@@ -54,7 +54,6 @@ struct AnswerFile: View {
         case .file(let file):
             MediaTile(file: file, caption: reference.caption) { opened = $0 }
                 .quickLookPreview($opened)
-                .tracksNearness()
         case .expected:
             MediaPlaceholder(caption: reference.caption, kind: MediaKind(URL(fileURLWithPath: reference.path)))
         case nil:
@@ -140,7 +139,6 @@ private struct PictureReveal: View {
     let open: (URL) -> Void
     @State private var fraction: CGFloat = 0.5
     @Namespace private var canvas
-    @Environment(\.isNearScreen) private var isNear
 
     var body: some View {
         let size = MediaSize.fitted(files[0])
@@ -151,14 +149,8 @@ private struct PictureReveal: View {
             }
             Color.clear.aspectRatio(size, contentMode: .fit)
                 .overlay {
-                    if isNear {
-                        GeometryReader { proxy in
-                            reveal(in: proxy.size)
-                        }
-                    } else {
-                        Color.clear.accessibilityElement()
-                            .accessibilityLabel("\(spec.before.spoken), \(spec.after.spoken)")
-                            .accessibilityAddTraits(.isImage)
+                    GeometryReader { proxy in
+                        reveal(in: proxy.size)
                     }
                 }
                 .frame(maxWidth: size.width)
@@ -224,7 +216,7 @@ struct MediaTile: View {
             if [.image, .vector].contains(file.kind), file.missing == nil {
                 PictureTile(file: file, caption: caption, open: open)
             } else {
-                FileCard(file: file, caption: caption, open: open)
+                FileCard(file: file, caption: caption, open: open).tracksNearness()
             }
         }
         .textSelection(.disabled)
@@ -241,15 +233,7 @@ struct PictureTile: View {
     @Environment(Gateway.self) private var gateway
     @Environment(\.displayScale) private var displayScale
     @Environment(\.openedAsset) private var openedAsset
-    @Environment(\.isNearScreen) private var isNear
-    @State private var picture: Thumbnail.Picture?
     @State private var isUnreadable = false
-
-    private struct Look: Equatable {
-        let file: String
-        let place: URL?
-        let isNear: Bool
-    }
 
     private var state: MediaStore.State { gateway.media.state(of: file) }
     private var place: URL? { if case .ready(let place) = state { place } else { nil } }
@@ -257,55 +241,38 @@ struct PictureTile: View {
 
     var body: some View {
         let size = thumbnailSide.map { CGSize(width: $0, height: $0) } ?? MediaSize.fitted(file)
-        let room = Color.clear.aspectRatio(size, contentMode: .fit)
-        Group {
-            if isNear { button(in: room, size: size) } else { room.frame(maxWidth: size.width) }
-        }
-        .frame(minWidth: 44, minHeight: 44, alignment: .topLeading)
-        // Also while it is far: VoiceOver goes from one element to the next, however far that is.
-        .accessibilityElement()
-        .accessibilityLabel(caption.isEmpty ? file.name : caption)
-        .accessibilityValue(spoken)
-        .accessibilityAddTraits([.isImage, .isButton])
-        .accessibilityAction { act() }
-        // Let go of while it is far out of sight: an answer can have dozens.
-        .task(id: Look(file: file.id, place: place, isNear: isNear)) {
-            guard isNear else { return picture = nil }
-            // Here and not as it comes near: it can change while it is there. Also with one
-            // that was here: iOS, or newer files, may have taken its room since.
-            gateway.media.recall(file)
-            if state == .waiting, !isLarge { gateway.media.load(file, automatically: true) }
-            guard let place else { return picture = nil }
-            let pixels = Int(min(2400, max(size.width, size.height) * displayScale))
-            let made = await Thumbnail.of(place, maxPixels: pixels)
-            guard !Task.isCancelled else { return }
-            picture = made
-            isUnreadable = made == nil
-        }
-    }
-
-    private func button(in room: some View, size: CGSize) -> some View {
         Button(action: act) {
-            room
-                .overlay { content(isSmall: size.width < 150 || size.height < 80) }
-                .background(place == nil || picture == nil ? Color(.tertiarySystemFill) : .clear)
+            Color.clear
+                .aspectRatio(size, contentMode: .fit)
+                .overlay {
+                    NearPicture(
+                        place: place, maxPixels: Int(min(2400, max(size.width, size.height) * displayScale)),
+                        fills: thumbnailSide != nil
+                    ) {
+                        gateway.media.recall(file)
+                        if state == .waiting, !isLarge { gateway.media.load(file, automatically: true) }
+                    } read: { if isUnreadable != $0 { isUnreadable = $0 } }
+                }
+                .overlay { if place == nil || isUnreadable { status(isSmall: size.width < 150 || size.height < 80) } }
+                .background(place == nil ? Color(.tertiarySystemFill) : .clear)
                 .clipShape(.rect(cornerRadius: 10))
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.separator), lineWidth: 0.5) }
                 .frame(maxWidth: size.width)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: 44, alignment: .topLeading)
+        .accessibilityElement()
+        .accessibilityLabel(caption.isEmpty ? file.name : caption)
+        .accessibilityValue(spoken)
+        .accessibilityAddTraits([.isImage, .isButton])
+        .accessibilityAction { act() }
     }
 
+    /// In place of a picture that isn't there.
     @ViewBuilder
-    private func content(isSmall: Bool) -> some View {
-        if let picture, place != nil {
-            Image(decorative: picture.image, scale: displayScale)
-                .resizable()
-                .aspectRatio(contentMode: thumbnailSide == nil ? .fit : .fill)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { InkBacking(ink: picture.ink) }
-        } else if isSmall {
+    private func status(isSmall: Bool) -> some View {
+        if isSmall {
             Image(systemName: problem == nil ? "photo" : "exclamationmark.triangle").foregroundStyle(.secondary)
         } else {
             VStack(spacing: 8) {
@@ -366,11 +333,13 @@ struct InkBacking: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let ink, scheme == .dark, ink < 0.35 {
-            Color.white
-        } else if let ink, scheme == .light, ink > 0.75 {
-            Color(white: 0.12)
-        }
+        if let color = Self.color(behind: ink, isDark: scheme == .dark) { Color(color) }
+    }
+
+    nonisolated static func color(behind ink: CGFloat?, isDark: Bool) -> UIColor? {
+        guard let ink else { return nil }
+        if isDark { return ink < 0.35 ? .white : nil }
+        return ink > 0.75 ? UIColor(white: 0.12, alpha: 1) : nil
     }
 }
 
@@ -435,11 +404,9 @@ private struct FileCard: View {
                 }
             }
             .overlay {
-                if isNear {
-                    Image(systemName: video == nil && still == nil ? "film" : "play.fill")
-                        .font(.title3).foregroundStyle(.white)
-                        .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
-                }
+                Image(systemName: video == nil && still == nil ? "film" : "play.fill")
+                    .font(.title3).foregroundStyle(.white)
+                    .frame(width: 48, height: 48).background(.black.opacity(0.6), in: .circle)
             }
             .overlay(alignment: .bottomTrailing) {
                 if let duration = poster?.duration, video != nil {
