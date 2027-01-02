@@ -151,7 +151,7 @@ A reply counts as read after it's been open for a second, so you can glance at a
 
 **New Session** also lets you set that session's [context limit](composer.md#context-limit). It begins at your Mac's default for the project and model, which stays as it is.
 
-On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff.
+On iPad, turn to landscape to keep the list beside the conversation. Tap a turn's work or the changed files to inspect them alongside the transcript in a wide window. In a narrower window they open in a sheet. Tap a file for a larger diff, and swipe from there through the rest.
 
 With a hardware keyboard, use `⌘N` to start a session, `⌘K` to search, `⌃⌘←` and `⌃⌘→` to move between sessions, and `⌘Return` to send from the message box. Return by itself inserts a newline. As on Mac, `⌃⌘U` and `⌃⇧⌘U` go to the next and previous unread replies. `⌥⌘U` toggles the current session's read state, and `⇧⌘D` marks it done.
 
@@ -167,11 +167,11 @@ A new session or fork opens as soon as you tap **Start** or **Fork**, with your 
 
 Tap **+** beside the message box to add screenshots and photos from your library, an image you copied, or any file up to 25 MB. Images go to the model with your message, and other files are saved on your Mac for it to read.
 
-In an answer, drag the divider between matching screenshots to see what changed, or tap either side to open it full screen. Videos show a picture of what is in them. Tap to watch: small ones (up to 5 MB) are already loaded by the time you scroll to them, and larger ones download first.
+In an answer, drag the divider between matching screenshots to see what changed, or tap either side to open it full screen. From any picture or file you open, swipe on to the session's others, in the order they came. To start from the first, tap the picture button at the top on iPad, or **Attachments** in the controls menu on iPhone. Videos show a picture of what is in them. Tap to watch: small ones (up to 5 MB) are already loaded by the time you scroll to them, and larger ones download first.
 
 A message leaves the box as soon as you tap Send and shows faded until your Mac has it, so you can keep typing or send another. Without a connection it waits and goes once there is one. If it can't be sent, tap **Try Again** or **Edit** under it.
 
-At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Tap a line, and another to pick all the lines between them, then **Add to Message** to ask about them. Long lines wrap, and the button above the diff makes them scroll sideways instead.
+At the top right of a session you see the lines it added and removed, with an icon for where they stand: uncommitted, not merged, merged, or how its pull request is doing. Tap it for the changed files and pull requests, then tap a file for its diff. Swipe, or use the arrows below, to go on to the next file and read them all in order. Tap a line, and another to pick all the lines between them, then **Add to Message** to ask about them. Long lines scroll sideways, and the button above the diff wraps them instead.
 
 When a session has pushed work, a line under its last answer says whether **CI** is running, passed or failed, as [on the Mac](transcript.md). Tap it to open the checks on GitHub.
 

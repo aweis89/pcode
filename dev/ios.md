@@ -41,8 +41,11 @@ recordVideo`. `make ios-test` leaves these tests out.
 `gateway.py:506` and `TranscriptView.swift:5000-5004`, both files of its project, and before it
 a `read_file` step for lines 500–524 of `gateway.py`.
 
-`ONLY=testLinesOfADiffGoInTheMessage` needs a first session that changed a file by two lines or
-more in a row.
+`ONLY=testReviewingChangesAndAttachmentsInOrder` needs a first session that changed three files or
+more and whose answer shows four pictures, clips, documents or pages.
+
+`ONLY=testLinesOfADiffGoInTheMessage` needs a first session that changed two files or more, the
+first two by two lines or more in a row.
 
 For an 11-inch iPad simulator, set `PCODE_IOS_DEVICE` to its name or UDID.
 With two saved sessions on the throwaway server, run
@@ -232,9 +235,15 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   4,000 far off. VoiceOver gets the lines that show, as a text view goes through the whole file.
   Runestone did this at first. Without its grammars, which made the app 42 MB and not 18, it
   wasn't worth a fork to give it our colors.
-- **Quick Look opens everything but pages.** iOS can't show an SVG, so one is kept as a picture
-  `SVGRenderer` made. A `compare` block shows its sides under their headers and opens them
-  together. Matching small screenshot pairs use a draggable divider by default. `view: stacked`
+- **Files and diffs are read in order** (`Pager`). Tapping a changed file opens it among all of
+  them, and tapping a picture, file or drawing opens the session's slideshow there
+  (`SessionAssets`, the same list as Pcode.app's). A page becomes the current one once the scroll
+  rests, and only it and its neighbours exist. A web page keeps sideways drags for its own
+  controls, so there only the buttons turn the page. Quick Look can't show pages, drawings or
+  files still to load, so it is only a button, for selecting text in a picture or marking it up.
+  Side threads have no slideshow and still open Quick Look.
+- **iOS can't show an SVG,** so one is kept as a picture `SVGRenderer` made. A `compare` block
+  shows its sides under their headers. Matching small screenshot pairs use a draggable divider by default. `view: stacked`
   and `view: side-by-side` select the grid instead. Accessibility text sizes always stack.
 - **A page has the Mac's rules,** `WebPageRules.swift`, compiled into both apps. Its own dialogs
   (`alert`, `confirm`) don't show on the phone.

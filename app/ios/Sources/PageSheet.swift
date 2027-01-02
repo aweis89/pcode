@@ -1,13 +1,27 @@
 import SwiftUI
 import WebKit
 
-/// An HTML file an agent made, as a working page. What it may do is the same as on the Mac
-/// (`WebPageRules.swift`): it can load libraries, and reach nothing else.
+/// An HTML file an agent made, over everything else.
 struct PageSheet: View {
     let title: String
     let file: URL
-
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            WorkingPage(file: file)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+/// An HTML file an agent made, as a working page. What it may do is the same as on the Mac
+/// (`WebPageRules.swift`): it can load libraries, and reach nothing else.
+struct WorkingPage: View {
+    let file: URL
+
     @Environment(\.openURL) private var openURL
     /// Counts up to load it afresh.
     @State private var attempt = 0
@@ -15,37 +29,32 @@ struct PageSheet: View {
     @State private var link: URL?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if hasStopped {
-                    ContentUnavailableView {
-                        Label("This page stopped", systemImage: "macwindow")
-                    } actions: {
-                        Button("Reload") {
-                            attempt += 1
-                            hasStopped = false
-                        }
+        Group {
+            if hasStopped {
+                ContentUnavailableView {
+                    Label("This page stopped", systemImage: "macwindow")
+                } actions: {
+                    Button("Reload") {
+                        attempt += 1
+                        hasStopped = false
                     }
-                } else {
-                    PageView(file: file, onStop: { hasStopped = true }, onLink: { link = $0 })
-                        .id(attempt)
-                        .ignoresSafeArea(edges: .bottom)
                 }
+            } else {
+                PageView(file: file, onStop: { hasStopped = true }, onLink: { link = $0 })
+                    .id(attempt)
+                    .ignoresSafeArea(edges: .bottom)
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .alert(
-                "Open \(link?.host() ?? "") in your browser?",
-                isPresented: Binding { link != nil } set: { if !$0 { link = nil } },
-                presenting: link
-            ) { link in
-                Button("Open") { openURL(link) }
-                Button("Cancel", role: .cancel) {}
-            } message: { link in
-                let address = link.absoluteString
-                Text(address.count > 300 ? "\(address.prefix(300))… (\(address.count) characters)" : address)
-            }
+        }
+        .alert(
+            "Open \(link?.host() ?? "") in your browser?",
+            isPresented: Binding { link != nil } set: { if !$0 { link = nil } },
+            presenting: link
+        ) { link in
+            Button("Open") { openURL(link) }
+            Button("Cancel", role: .cancel) {}
+        } message: { link in
+            let address = link.absoluteString
+            Text(address.count > 300 ? "\(address.prefix(300))… (\(address.count) characters)" : address)
         }
     }
 }

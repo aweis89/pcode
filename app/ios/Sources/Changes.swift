@@ -12,6 +12,15 @@ struct Changes: Decodable, Equatable {
 
         var name: String { (path as NSString).lastPathComponent }
         var folder: String { (path as NSString).deletingLastPathComponent }
+
+        /// The files to read in order: what is `listed`, and the one being read where it was,
+        /// if it is no longer there.
+        static func pages(_ listed: [File], keeping shown: File, at place: Int) -> [File] {
+            guard !listed.contains(where: { $0.id == shown.id }) else { return listed }
+            var files = listed
+            files.insert(shown, at: min(place, files.count))
+            return files
+        }
     }
 
     struct Pull: Decodable, Equatable, Identifiable {

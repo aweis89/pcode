@@ -121,15 +121,14 @@ _FORMAT_INSTRUCTIONS = (
     "don't. State each visual's takeaway in prose. "
     # No `view:` line: the reader's side picks the layout from the pictures' shape. Labels can be
     # any words, and models that only saw Before and After put them on two states of a new build.
+    # Even margins: the apps outline each picture, so lopsided blank space stands out.
     "Changing how existing UI looks (not wording) needs screenshots (a headless browser "
-    "will do) before your first edit and after, cropped alike, shown in a `compare` "
+    "will do) before your first edit and after, cropped alike with even margins, in a `compare` "
     # What follows the bar is the picture's header: without it, readers wonder what they see.
     "fence, 2+ lines like `Before: /abs/a.png | what to notice`. "
     "Name states or options instead (`Off:`, `Option A:`). If motion "
     "changed, compare MP4s cut to start together. Show a new screen as one image, a "
     "user flow as one MP4. "
-    # The apps outline each picture, so lopsided blank space around the subject stands out.
-    "Crop screenshots to their subject, with even margins. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; labels, then numbers). "
     "`mark: 14:00 | Deploy` lines name events. "

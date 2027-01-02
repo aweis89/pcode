@@ -10,6 +10,7 @@ struct DrawingBlock: View {
     @State private var isLarge = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openedAsset) private var openedAsset
     @Environment(\.isNearScreen) private var isNear
 
     struct Picture {
@@ -21,13 +22,6 @@ struct DrawingBlock: View {
         let scheme: ColorScheme
         let isAway, isNear, isLarge: Bool
     }
-
-    /// A drawing takes about 10 MB, so those far from the screen are let go of, the last ones later.
-    private static let drawn: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
 
     var body: some View {
         Color.clear
@@ -44,9 +38,9 @@ struct DrawingBlock: View {
             .frame(maxWidth: .infinity)
             .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
             .contentShape(.rect)
-            .onTapGesture { isLarge = picture != nil }
+            .onTapGesture { if picture != nil { open() } }
             .contextMenu {
-                Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { isLarge = true }
+                Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { open() }
                     .disabled(picture == nil)
                 Button("Copy Drawing", systemImage: "photo.on.rectangle") { UIPasteboard.general.image = picture?.image }
                     .disabled(picture == nil)
@@ -66,7 +60,7 @@ struct DrawingBlock: View {
                     return
                 }
                 guard phase != .background, picture?.scheme != scheme else { return }
-                let drawn = await draw()
+                let drawn = await drawing.image(isDark: scheme == .dark)
                 guard !Task.isCancelled else { return }
                 if let drawn { picture = Picture(image: drawn, scheme: scheme) }
                 isMissing = drawn == nil
@@ -76,15 +70,28 @@ struct DrawingBlock: View {
             }
     }
 
+    /// Among the session's other pictures and files, where there are any.
+    private func open() {
+        if let openedAsset { openedAsset.wrappedValue = .drawing(drawing) } else { isLarge = true }
+    }
+}
+
+extension Drawing {
+    /// A drawing takes about 10 MB, so those far from the screen are let go of, the last ones later.
+    @MainActor private static let drawn: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
     /// Sharp enough to zoom, on its own card so it can be copied anywhere.
-    private func draw() async -> UIImage? {
-        let key = "\(scheme) \(drawing.format)\n\(drawing.source)" as NSString
+    @MainActor func image(isDark: Bool) async -> UIImage? {
+        let key = "\(isDark) \(format)\n\(source)" as NSString
         if let known = Self.drawn.object(forKey: key) { return known }
-        guard let made = await drawing.picture(
-            ThemedDrawing.phoneColors(isDark: scheme == .dark), scale: 3, isBacked: true),
-            // One that was stopped partway must not be kept.
-            !Task.isCancelled else { return nil }
-        let image = UIImage(cgImage: made, scale: CGFloat(made.width) / drawing.size.width, orientation: .up)
+        guard let made = await picture(ThemedDrawing.phoneColors(isDark: isDark), scale: 3, isBacked: true),
+              // One that was stopped partway must not be kept.
+              !Task.isCancelled else { return nil }
+        let image = UIImage(cgImage: made, scale: CGFloat(made.width) / size.width, orientation: .up)
         Self.drawn.setObject(image, forKey: key, cost: made.bytesPerRow * made.height)
         return image
     }
@@ -121,7 +128,7 @@ private struct DrawingSheet: View {
 }
 
 /// Pinch, pan and double-tap, as in Photos.
-private struct ZoomingImage: UIViewRepresentable {
+struct ZoomingImage: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context: Context) -> ZoomView { ZoomView(image) }
