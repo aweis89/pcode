@@ -172,6 +172,11 @@ struct OpenFileBuffer: Identifiable, Equatable {
         selectedLineRange?.lowerBound ?? highlightedLineRange?.lowerBound ?? pendingJumpLine
     }
 
+    /// The lines Back and Forward return to.
+    var historyLines: ClosedRange<Int>? {
+        highlightedLineRange ?? selectedLineRange
+    }
+
     /// The lines `⌘L` names, or nil to name the whole file.
     var lineReference: LineReference? {
         (selectedLineRange ?? highlightedLineRange).map { LineReference(path: displayPath, lines: $0) }
@@ -299,8 +304,19 @@ final class InspectorFilesStore: ObservableObject {
         return defaults.bool(forKey: markdownReaderModeKey)
     }
 
+    /// Markdown files opened at a line, shown as source whatever the mode: the reader has no lines.
+    @Published private var markdownSourcePaths: Set<String> = []
+
+    /// Whether the active file shows as rendered Markdown.
+    var showsMarkdownReader: Bool {
+        guard let buffer = activeBuffer, buffer.isMarkdown else { return false }
+        return markdownReaderMode && !markdownSourcePaths.contains(buffer.path)
+    }
+
     @Published var markdownReaderMode: Bool = InspectorFilesStore.defaultMarkdownReaderMode() {
         didSet {
+            // Choosing a mode applies to every file.
+            markdownSourcePaths.removeAll()
             UserDefaults.standard.set(markdownReaderMode, forKey: Self.markdownReaderModeKey)
         }
     }
@@ -487,6 +503,8 @@ final class InspectorFilesStore: ObservableObject {
             if !isHeldByUser, activeBuffer?.isDirty != true {
                 openFile(path: resolved, line: ref.startLine, endLine: ref.endLine)
                 followedPaths.insert(resolved)
+                // The agent's line, not one the user asked for: keep their choice of view.
+                markdownSourcePaths.remove(resolved)
             }
         }
     }
@@ -516,7 +534,12 @@ final class InspectorFilesStore: ObservableObject {
         guard !resolved.isEmpty else { return nil }
         followedPaths.remove(resolved)
         // A line is one of the source.
-        if line != nil { showsPage(false, for: resolved) }
+        if line != nil {
+            showsPage(false, for: resolved)
+            if OpenFileBuffer.isMarkdownPath(resolved) { markdownSourcePaths.insert(resolved) }
+        } else {
+            markdownSourcePaths.remove(resolved)
+        }
 
         let normalizedLine = line.map { max(1, $0) }
         let highlightRange: ClosedRange<Int>? = {
@@ -550,6 +573,24 @@ final class InspectorFilesStore: ObservableObject {
         }
         activeFilePath = resolved
         return buffer
+    }
+
+    /// Back or Forward to a file. One still open at the same lines is shown where the reader
+    /// left it, rather than scrolled to them again.
+    func restoreFile(path rawPath: String, lines: ClosedRange<Int>?, asReader: Bool) {
+        let resolved = resolvePath(rawPath)
+        if let lines, let buffer = openBuffers.first(where: { $0.path == resolved }),
+           buffer.historyLines == lines
+        {
+            followedPaths.remove(resolved)
+            showsPage(false, for: resolved)
+            activeFilePath = resolved
+            recheckFileOnDisk(path: resolved)
+        } else {
+            openFile(path: resolved, line: lines?.lowerBound, endLine: lines?.upperBound)
+        }
+        guard OpenFileBuffer.isMarkdownPath(resolved) else { return }
+        if asReader { markdownSourcePaths.remove(resolved) } else { markdownSourcePaths.insert(resolved) }
     }
 
     func updateText(_ newText: String, for path: String) {

@@ -356,6 +356,9 @@ enum SettingsChanges {
         let hold = isLive ? DictationHoldKeyPreferences.shared : DictationHoldKeyPreferences(defaults: defaults)
         switch anchor {
         case "speech.enabled": prefs.enabled = true
+        case "speech.provider": prefs.provider = .apple
+        case "speech.livePreview": prefs.livePreview = true
+        case "speech.maxMinutes": prefs.maxMinutes = SpeechLimit.standard
         case "speech.cleanup": prefs.cleanup = true
         case "speech.waveformStyle": prefs.waveformStyle = .bars
         case "speech.builtInTerms": prefs.useBuiltInTerms = true
@@ -695,6 +698,10 @@ enum SettingsChanges {
         let now = SpeechPreferences(defaults: saved.defaults)
         let base = SpeechPreferences(defaults: untouched)
         list.add("speech.enabled", now.enabled, default: base.enabled)
+        list.add("speech.provider", now.provider.title, default: base.provider.title)
+        list.add("speech.livePreview", now.livePreview, default: base.livePreview)
+        list.add(
+            "speech.maxMinutes", SpeechLimit.label(now.maxMinutes), default: SpeechLimit.label(base.maxMinutes))
         list.add("speech.cleanup", now.cleanup, default: base.cleanup)
         list.add("speech.waveformStyle", now.waveformStyle.title, default: base.waveformStyle.title)
         list.add("speech.builtInTerms", now.useBuiltInTerms, default: base.useBuiltInTerms)

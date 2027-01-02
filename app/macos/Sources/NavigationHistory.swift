@@ -20,6 +20,7 @@ struct NavigationLocation {
         let scope: DiffScope
         let source: String?
         let lines: ClosedRange<Int>?
+        let reader: Bool
         let following: Bool
 
         @MainActor init(_ pane: SessionPane) {
@@ -33,7 +34,8 @@ struct NavigationLocation {
             scope = state.diffScope
             let buffer = pane.filesStore.activeBuffer
             source = buffer?.path
-            lines = buffer?.highlightedLineRange ?? buffer?.selectedLineRange
+            lines = buffer?.historyLines
+            reader = pane.filesStore.showsMarkdownReader
             following = state.followAgent
         }
 
@@ -48,7 +50,7 @@ struct NavigationLocation {
             if state.followAgent != following { state.followAgent = following }
             if mode == .diff, diff != nil { state.fileScrollToken &+= 1 }
             if let source, mode == .source {
-                pane.filesStore.openFile(path: source, line: lines?.lowerBound, endLine: lines?.upperBound)
+                pane.filesStore.restoreFile(path: source, lines: lines, asReader: reader)
             } else if source == nil {
                 pane.filesStore.activeFilePath = nil
             }

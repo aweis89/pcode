@@ -10,6 +10,7 @@ struct PageSheet: View {
     var body: some View {
         NavigationStack {
             WorkingPage(file: file)
+                .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -21,7 +22,10 @@ struct PageSheet: View {
 /// (`WebPageRules.swift`): it can load libraries, and reach nothing else.
 struct WorkingPage: View {
     let file: URL
+    /// The page's own, where what is around it has another.
+    var pageScheme: ColorScheme?
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     /// Counts up to load it afresh.
     @State private var attempt = 0
@@ -42,7 +46,7 @@ struct WorkingPage: View {
             } else {
                 PageView(file: file, onStop: { hasStopped = true }, onLink: { link = $0 })
                     .id(attempt)
-                    .ignoresSafeArea(edges: .bottom)
+                    .environment(\.colorScheme, pageScheme ?? scheme)
             }
         }
         .alert(

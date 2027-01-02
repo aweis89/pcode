@@ -374,6 +374,65 @@ struct SpeechTests {
         func load() { loaded?.resume(); loaded = nil }
     }
 
+    /// An engine for a provider that writes finished text, and may fail at the end.
+    @MainActor private final class FinishedEngine: SpeechTranscribing {
+        let events: SpeechEvents
+        let writesFinishedText = true
+        var answer: Result<String, Error> = .success("")
+
+        init(events: SpeechEvents) { self.events = events }
+
+        func start() async throws { events.listening(true) }
+        func finish() async throws -> String { try answer.get() }
+        func cancel() async {}
+    }
+
+    @MainActor private final class RecordingTarget: DictationTarget {
+        let dictationTextView: NSTextView? = NSTextView()
+        var settingText = false
+        var toasts: [String] = []
+        var submitted = 0
+        func focus() {}
+        func dictationToast(_ text: String, seconds: TimeInterval) { toasts.append(text) }
+        func submitCurrentDraft() { submitted += 1 }
+    }
+
+    /// ⌘Return with a provider that writes finished text. That text lands as it came (cleanup
+    /// would make it "Ghostty") and is sent; live text without it is only left to check.
+    @Test(arguments: [
+        (Result<String, AssemblyAISession.Failure>.success("Open Gosti."), true),
+        (.success(""), false),
+        (.failure(.unreachable), false),
+    ])
+    @MainActor func onlyFinishedTextIsSent(answer: Result<String, AssemblyAISession.Failure>, isSent: Bool) async throws {
+        try #require(SpeechPreferences.shared.cleanup && SpeechPreferences.shared.useBuiltInTerms)
+        let target = RecordingTarget()
+        var engine: FinishedEngine?
+        let dictation = Dictation { events in
+            engine = FinishedEngine(events: events)
+            return engine
+        }
+        dictation.begin(target)
+        for _ in 0..<100 where dictation.phase != .listening { try await Task.sleep(for: .milliseconds(10)) }
+        engine?.events.text("open", " Gosti")
+        engine?.answer = answer.mapError { $0 }
+        dictation.finish(send: true)
+        for _ in 0..<1_000 where dictation.phase != .idle { try await Task.sleep(for: .milliseconds(10)) }
+        let landed = target.dictationTextView?.string ?? ""
+        #expect(target.submitted == (isSent ? 1 : 0))
+        #expect(target.toasts.count == (isSent ? 0 : 1))
+        #expect(isSent ? landed == "Open Gosti." : landed.contains("Ghostty"))
+    }
+
+    /// A provider takes only so many names, so the user's own come before the built-in list.
+    @Test func theUsersNamesComeFirst() {
+        let prefs = SpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        prefs.addTerm("Tango Dark")
+        prefs.addCorrection(heard: "zorblat", meant: "Zorblatt", contextual: false)
+        #expect(prefs.namesByImportance().prefix(2) == ["Tango Dark", "Zorblatt"])
+        #expect(Set(prefs.namesByImportance()) == Set(prefs.listedNames()))
+    }
+
     @Test @MainActor func wordsSpokenBeforeTheModelLoadsStillLand() async throws {
         let cleanup = SpeechPreferences.shared.cleanup
         SpeechPreferences.shared.cleanup = false
@@ -520,9 +579,9 @@ struct SpeechTests {
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32))
         buffer.frameLength = 32
         for i in 0..<32 { buffer.floatChannelData![0][i] = 0 }
-        #expect(!SpeechEngine.hasSound(buffer))
+        #expect(!SpeechInput.hasSound(buffer))
         buffer.floatChannelData![0][31] = 1e-6
-        #expect(SpeechEngine.hasSound(buffer))
+        #expect(SpeechInput.hasSound(buffer))
     }
 
     // MARK: Learning from corrections

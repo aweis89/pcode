@@ -145,7 +145,7 @@ struct InspectorSheet<Content: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { done }
                 .navigationDestination(for: Changes.File.self) { file in
-                    DiffPager(session: session, file: file)
+                    DiffPager(session: session, file: file) { inspector.showsInspectorSheet = false }
                         .id(file.id)
                         .toolbar { done }
                         // The files are in the column behind, and Done goes back to them.

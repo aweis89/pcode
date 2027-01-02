@@ -45,6 +45,8 @@ Point the agent at exact lines without retyping file paths:
 
 The reference shows as a short label, such as **orders.py:35–36**, and the code itself appears above the editor: the lines you picked beside a bar, with a couple of dimmed lines around them. Lines from a diff keep their `+` and `−`. Click the code to see it in its file, or its **×** to take the reference out. It sits beside any [images](composer.md#drafts-images-status-strip-and-editing-modes) and under any [quoted passages](transcript.md#reply-to-a-passage) in the same message, and the sent message keeps showing the code as it was, even after the agent changes it. The agent reads only the path and line numbers.
 
+The diffs that pop up when you rest the pointer on a changed file or an edit in [the transcript](transcript.md), and the **Slides**, take `⌘L` the same way.
+
 `⌘L` works the same way from a cursor or selection in **Source** mode (inserting `@path` when nothing is selected). While focus is inside the diff viewer, press `[` and `]` to step between changed files.
 
 In Pcode.app, `/diffs` opens this tab instead of the terminal diff browser. The CLI [`/diffs`](../commands.md#diff-browser) browser (also available when attached to the same background session from a terminal) adds persistent `Since review` checkpoints (`Ctrl+A`) and inline review notes (`Ctrl+N`); see [Review the changes: `/diffs`](../guide/scrollback.md#review-the-changes-diffs).

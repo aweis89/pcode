@@ -5,12 +5,12 @@ import QuartzCore
 /// `LinkPeek.swift`) floats a small card over the transcript without expanding or reflowing
 /// anything. Other collapsed rows (commands, tools, groups, notes) open on click instead.
 ///
-/// It is informational: a plain overlay view on the enclosing scroll view. One that fits
-/// hit-tests as nothing, so clicks, the cursor and scrolling all reach whatever is under
-/// it; one taller than its card scrolls, takes the pointer, and stays open while the
-/// pointer rests on it. It never takes key focus, never moves rows, and closes once the
-/// pointer leaves its row (or the peek), on transcript scroll, and on any key press or
-/// click in the window outside it.
+/// It is a plain overlay view on the enclosing scroll view. Text that fits hit-tests as
+/// nothing, so clicks, the cursor and scrolling all reach whatever is under it. One taller
+/// than its card, or a diff whose lines can be referenced, takes the pointer and stays open
+/// while the pointer rests on it, or while lines are picked. It never takes key focus, never
+/// moves rows, and closes once the pointer leaves its row (or the peek), on transcript scroll,
+/// and on any key press or click in the window outside it.
 @MainActor
 final class RowPeekScheduler {
     /// Dwell before a peek shows; long enough that resting the pointer while reading
@@ -35,11 +35,19 @@ final class RowPeekScheduler {
     /// A peek is pending or shown (`true`), or neither any more (`false`). Fires on change only.
     var onActiveChange: ((Bool) -> Void)?
 
+    /// The shown peek is in use (lines are picked in it): the pointer can go anywhere.
+    var isHeld: () -> Bool = { false }
+
     /// Whether a peek is pending or shown.
     var isActive: Bool { pendingItemID != nil || shownItemID != nil }
 
     /// The pointer now hovers `itemID`'s peekable region (`nil`: no peekable row).
     func hoverChanged(to itemID: String?) {
+        if shownItemID != nil, isHeld() {
+            cancelOpen()
+            cancelClose()
+            return
+        }
         if let itemID, itemID == shownItemID {
             // Back on the shown peek: a dwell started on another row meanwhile (an overshoot
             // past the card's edge) must not replace it.
@@ -147,6 +155,21 @@ final class RowPeekView: NSView {
     /// The text is taller than the card, so it scrolls: the peek then takes the pointer
     /// (scroll wheel, scroller) and stays open while the pointer rests on it.
     private(set) var isScrollable = false
+    /// Takes lines picked in the diff, where there is a message to put them in.
+    var onReference: ((LineReference, LineSnippet?) -> Void)?
+    /// The lines picked changed: whoever placed the card lays it out again, as an update, since
+    /// it makes room for the bar.
+    var onSelectionChange: (() -> Void)?
+    private var picker = DiffLinePicker()
+    private(set) var shownDiff: FileDiff?
+    /// The tallest the card can be where it is, before any room for the bar.
+    var heightLimit = RowPeekView.maxHeight
+    private var selectionBar: DiffSelectionBarHost?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    var selection: DiffSelection? { picker.selection }
+    private var showsDiff: Bool { diffScrollView?.isHidden == false }
+    /// Whether the pointer can be on it, rather than on what is underneath.
+    var takesPointer: Bool { isScrollable || (showsDiff && onReference != nil) }
     /// Fading out: no longer takes the pointer, so a click there reaches the transcript.
     var isDismissing = false
 
@@ -183,14 +206,20 @@ final class RowPeekView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// A peek that fits is purely informational: clicks, the cursor and scroll go to whatever
-    /// is underneath. One that scrolls takes the pointer so it can be scrolled.
+    deinit { keyMonitor.map(NSEvent.removeMonitor) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { clearSelection() }
+    }
+
+    /// Text that fits is purely informational: clicks, the cursor and scroll go to whatever
+    /// is underneath.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard isScrollable, !isDismissing, !isHidden, frame.contains(point) else { return nil }
+        guard takesPointer, !isDismissing, !isHidden, frame.contains(point) else { return nil }
         if let diffScrollView, !diffScrollView.isHidden {
-            // The diff's own rows take key focus when clicked; a peek never does.
             let hit = super.hitTest(point)
-            return hit is NSScroller ? hit : diffScrollView
+            return hit is NSScroller || onReference != nil ? hit : diffScrollView
         }
         return super.hitTest(point) ?? self
     }
@@ -203,6 +232,8 @@ final class RowPeekView: NSView {
         maxHeight: CGFloat = RowPeekView.maxHeight,
         theme: TranscriptTheme
     ) -> CGSize {
+        resetSelection()
+        shownDiff = nil
         scrollView.isHidden = false
         diffScrollView?.isHidden = true
         // Never wider than the room given, even below `minWidth` in a very narrow pane.
@@ -240,6 +271,9 @@ final class RowPeekView: NSView {
         theme: TranscriptTheme
     ) -> CGSize {
         isDismissing = false
+        // Edited meanwhile, the same numbers can be other lines.
+        if let selection, !keepsScroll || shownDiff.map(selection.lines) != selection.lines(in: diff) { resetSelection() }
+        shownDiff = diff
         let diffTheme = DiffTheme.make(
             isDark: theme.isDark,
             surfaceBackground: theme.background,
@@ -260,8 +294,9 @@ final class RowPeekView: NSView {
             diffs: [diff], layout: .unified, collapsedFiles: [], expandedGaps: [:],
             focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
             lineRowHeight: diffTheme.lineRowHeight, charAdvance: diffTheme.charAdvance,
-            // Takes back the gap left for a next file, so the card's padding is even.
-            bottomPadding: -DiffLayoutSnapshot.fileBottomSpacerHeight,
+            // Takes back the gap left for a next file, so the card's padding is even. The bar
+            // covers no line: a short card grows, and a long one scrolls past it.
+            bottomPadding: (selection == nil ? 0 : Self.selectionBarRoom) - DiffLayoutSnapshot.fileBottomSpacerHeight,
             // Always wrapping, even when every line fits, so the card only scrolls down.
             wrapCodeWidth: DiffLayoutSnapshot.unifiedWrapCodeWidth(viewportWidth: width - 2, theme: diffTheme),
             codeFont: diffTheme.codeFont,
@@ -276,18 +311,109 @@ final class RowPeekView: NSView {
         scrollView.isHidden = true
         view.isHidden = false
         view.scrollerStyle = .overlay
+        view.passesScrolling = !isScrollable && selection == nil
         // Full width, so changed lines are bands across the card, inside its border.
         view.frame = CGRect(x: 1, y: Self.diffPadY, width: max(1, width - 2), height: visibleHeight)
         view.layoutSubtreeIfNeeded()
         view.diffDocumentView.apply(
-            snapshot: content, layout: .unified, selection: nil, theme: diffTheme,
+            snapshot: content, layout: .unified, selection: selection, theme: diffTheme,
             followBottom: false, allowSmoothGlide: false)
         let scrolled = keepsScroll ? min(origin, max(0, content.totalHeight - visibleHeight)) : 0
         view.contentView.scroll(to: CGPoint(x: 0, y: scrolled))
         view.reflectScrolledClipView(view.contentView)
         view.diffDocumentView.reconcileVirtualizedViewport()
         applyColors(theme)
-        return CGSize(width: width, height: visibleHeight + Self.diffPadY * 2)
+        let size = CGSize(width: width, height: visibleHeight + Self.diffPadY * 2)
+        placeSelectionBar(in: size, isDark: theme.isDark)
+        return size
+    }
+
+    // MARK: Referencing lines
+
+    static let selectionBarRoom: CGFloat = 50
+    /// Narrower cards leave out the bar's file name: the row beside them has it.
+    private static let selectionBarNameWidth: CGFloat = 420
+
+    func clearSelection() {
+        guard selection != nil else { return }
+        resetSelection()
+        onSelectionChange?()
+    }
+
+    private func pick(_ line: DiffLine, in path: String, extends: Bool) {
+        guard onReference != nil else { return }
+        picker.click(line, in: path, extends: extends)
+        watchKeys()
+        onSelectionChange?()
+    }
+
+    private func referenceSelection() {
+        guard let selection, let onReference else { return }
+        let snippet = shownDiff.flatMap { LineSnippet(selection, in: $0) }
+        clearSelection()
+        onReference(selection.reference, snippet)
+    }
+
+    private func resetSelection() {
+        picker.clear()
+        selectionBar?.isHidden = true
+        watchKeys()
+    }
+
+    private func placeSelectionBar(in size: CGSize, isDark: Bool) {
+        guard let selection else {
+            selectionBar?.isHidden = true
+            return
+        }
+        let content = DiffSelectionBar(
+            selection: selection, showsName: size.width >= Self.selectionBarNameWidth,
+            reference: { [weak self] in self?.referenceSelection() },
+            clear: { [weak self] in self?.clearSelection() })
+        let bar = selectionBar ?? DiffSelectionBarHost(rootView: content)
+        bar.rootView = content
+        bar.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if bar.superview == nil { addSubview(bar) }
+        selectionBar = bar
+        bar.isHidden = false
+        let fitting = bar.fittingSize
+        bar.frame = CGRect(
+            x: max(4, size.width - fitting.width - 14), y: max(4, size.height - fitting.height - 10),
+            width: min(fitting.width, size.width - 8), height: fitting.height)
+    }
+
+    /// ⌘L and Escape are the picked lines' while there are some. The card never has key focus,
+    /// so they are taken on their way to whatever does.
+    private func watchKeys() {
+        if selection == nil {
+            keyMonitor.map(NSEvent.removeMonitor)
+            keyMonitor = nil
+        } else if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.handleKey(event) == true } ? nil : event
+            }
+        }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard takesKey(event) else { return false }
+        if event.keyCode == 53 { clearSelection() } else { referenceSelection() }
+        return true
+    }
+
+    /// Whether `event` is for the lines picked here.
+    func takesKey(_ event: NSEvent) -> Bool {
+        guard selection != nil, event.type == .keyDown, isOver(event.window) else { return false }
+        switch event.modifierFlags.intersection([.command, .option, .control, .shift]) {
+        case []: return event.keyCode == 53
+        case .command: return event.charactersIgnoringModifiers?.lowercased() == "l"
+        default: return false
+        }
+    }
+
+    /// Whether `other` is this card's window or one it is a child of.
+    private func isOver(_ other: NSWindow?) -> Bool {
+        guard let window, let other else { return false }
+        return sequence(first: window, next: \.parent).contains { $0 === other }
     }
 
     private func makeDiffScrollView(theme: DiffTheme) -> DiffScrollView {
@@ -298,11 +424,14 @@ final class RowPeekView: NSView {
         view.automaticallyAdjustsContentInsets = false
         view.setAccessibilityElement(false)
         view.diffDocumentView.setAccessibilityElement(false)
+        view.diffDocumentView.onLineClick = { [weak self] line, path, modifiers in
+            self?.pick(line, in: path, extends: modifiers.contains(.shift))
+        }
         // The store lives and dies with this view, so the observer is never removed.
         diffSyntax.addTokensReadyObserver { [weak view] hunkKey in
             view?.diffDocumentView.handleTokensReady(forHunkKey: hunkKey)
         }
-        addSubview(view)
+        addSubview(view, positioned: .below, relativeTo: selectionBar)
         diffScrollView = view
         return view
     }
@@ -448,6 +577,15 @@ extension TranscriptDocumentView {
             height: max(1, clip.height - insets.top - insets.bottom))
     }
 
+    func makeRowPeekScheduler() -> RowPeekScheduler {
+        let scheduler = RowPeekScheduler()
+        scheduler.onShow = { [weak self] id in self?.showRowPeek(for: id) }
+        scheduler.onHide = { [weak self] in self?.hideRowPeek() }
+        scheduler.isHeld = { [weak self] in self?.rowPeekView?.selection != nil }
+        scheduler.onActiveChange = { [weak self] active in self?.setRowPeekEventMonitor(active: active) }
+        return scheduler
+    }
+
     /// Tell the peek scheduler what the pointer rests on: a link with something to show, or a
     /// collapsed edit diff, and never while a mouse button is down (drag-selecting).
     func updateRowPeekHover(at point: CGPoint) {
@@ -526,6 +664,16 @@ extension TranscriptDocumentView {
         }
         let peek = rowPeekView ?? RowPeekView()
         rowPeekView = peek
+        peek.onReference = onReferenceLines.map { [weak self] reference in
+            { lines, snippet in
+                guard let self else { return }
+                let diff = self.rowPeekView?.shownDiff
+                self.rowPeek.cancel()
+                if let diff, self.referenceMoved(lines, in: diff, reference) { return }
+                reference(lines, snippet)
+            }
+        }
+        peek.onSelectionChange = { [weak self] in self?.rowPeekSelectionChanged() }
 
         let visible = unobscuredVisibleRect(in: scrollView)
         let margin = Self.peekMargin
@@ -533,7 +681,8 @@ extension TranscriptDocumentView {
         // so it can't run under the composer or past the top bar.
         let roomBelow = visible.maxY - margin - (anchorRect.maxY + Self.peekGap)
         let roomAbove = (anchorRect.minY - Self.peekGap) - (visible.minY + margin)
-        let size = configure(peek, CGSize(width: visible.width - margin * 2, height: max(roomBelow, roomAbove)))
+        peek.heightLimit = max(roomBelow, roomAbove)
+        let size = configure(peek, CGSize(width: visible.width - margin * 2, height: peek.heightLimit))
         let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
         let y = (size.height <= roomBelow || roomBelow >= roomAbove)
             ? anchorRect.maxY + Self.peekGap
@@ -560,10 +709,60 @@ extension TranscriptDocumentView {
         if peek.isScrollable { peek.flashScrollers() }
     }
 
-    /// The pointer (window coordinates) is on a shown peek that takes the pointer (one that
-    /// scrolls), so moving onto it keeps it open.
+    /// Make room in the shown peek for the bar, or take it back. Its top stays where it is,
+    /// so the lines do too.
+    private func rowPeekSelectionChanged() {
+        guard rowPeekShownState != nil, let peek = rowPeekView, let scrollView = enclosingScrollView,
+              let diff = peek.shownDiff else { return }
+        let visible = unobscuredVisibleRect(in: scrollView)
+        let top = convert(peek.frame, from: scrollView).minY
+        let size = peek.configure(
+            diff: diff, keepsScroll: true, maxWidth: visible.width - Self.peekMargin * 2,
+            maxHeight: min(
+                visible.maxY - Self.peekMargin - top,
+                peek.heightLimit + (peek.selection == nil ? 0 : RowPeekView.selectionBarRoom)),
+            typography: typography, theme: theme)
+        peek.setFrameSize(size)
+        // Let go with the pointer elsewhere: nothing keeps it open.
+        if peek.selection == nil, let window, !isPointerOverRowPeek(window.mouseLocationOutsideOfEventStream) {
+            rowPeek.hoverChanged(to: nil)
+        }
+    }
+
+    /// An edit's numbers are those of its time. Lines that later edits moved are referenced where
+    /// they are now, and ones that are gone are quoted instead. False when neither is needed.
+    private func referenceMoved(
+        _ picked: LineReference, in diff: FileDiff, _ reference: (LineReference, LineSnippet?) -> Void
+    ) -> Bool {
+        guard let directory = pathLinkBaseDirectories.first, let onAskAbout else { return false }
+        let selection = DiffSelection(path: picked.path, startLine: picked.lines.lowerBound, endLine: picked.lines.upperBound)
+        if let text = LineSnippet.text(of: picked.file(in: directory)), let now = selection.place(from: diff, in: text) {
+            guard now != picked.lines else { return false }
+            reference(LineReference(path: picked.path, lines: now), nil)
+            return true
+        }
+        let path = PathNormalizer.normalize(rawPath: picked.path, sessionDirectory: directory).displayPath
+        let code = selection.lines(in: diff).joined(separator: "\n")
+        guard let quote = ComposerQuote(text: "\(path), in an earlier edit:\n\(code)", origin: .file) else { return false }
+        onAskAbout(quote)
+        return true
+    }
+
+    /// The content moved. A peek goes with it, but one with lines picked in it is over the
+    /// transcript, not a row: streaming leaves it, and only the reader's own scrolling drops it.
+    func contentMovedUnderRowPeek(byReader isLiveScrolling: Bool) {
+        if rowPeek.isHeld(), !isLiveScrolling {
+            // The last event can also be from scrolling in the card.
+            guard let event = NSApp?.currentEvent, event.type == .scrollWheel, event.window === window,
+                  !isPointerOverRowPeek(event.locationInWindow) else { return }
+        }
+        rowPeek.cancel()
+    }
+
+    /// The pointer (window coordinates) is on a shown peek that takes the pointer, so moving
+    /// onto it keeps it open.
     func isPointerOverRowPeek(_ locationInWindow: NSPoint) -> Bool {
-        guard rowPeekShownState != nil, let peek = rowPeekView, peek.isScrollable,
+        guard rowPeekShownState != nil, let peek = rowPeekView, peek.takesPointer,
               !peek.isHidden, let host = peek.superview
         else { return false }
         return peek.frame.contains(host.convert(locationInWindow, from: nil))
@@ -575,6 +774,7 @@ extension TranscriptDocumentView {
         linkPeekTask = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
         peek.isDismissing = true
+        peek.clearSelection()
         peek.layer?.removeAllAnimations()
         guard !Motion.appKitReduceMotion, window != nil else {
             peek.removeFromSuperview()
@@ -611,6 +811,16 @@ extension TranscriptDocumentView {
             }
             return
         }
+        if rowPeek.isHeld() {
+            // Its row can move, or fold away with its turn; only another edit ends the picking.
+            guard let item = item(withID: shown.id), item.revision != shown.revision else { return }
+            if RowPeekContent.fileDiff(for: item)?.hunks == rowPeekView?.shownDiff?.hunks {
+                rowPeekShownState?.revision = item.revision
+            } else {
+                rowPeek.cancel()
+            }
+            return
+        }
         guard let item = item(withID: shown.id), item.revision == shown.revision,
               let row = mountedRow(forItemID: shown.id), row.frame == shown.frame,
               isLink || row.peekAnchorRect != nil
@@ -629,8 +839,9 @@ extension TranscriptDocumentView {
             rowPeekEventMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
-                // A click on a scrollable peek (its scroller) leaves it open.
-                if let self, event.window === self.window,
+                // A click on a peek that takes the pointer leaves it open, as do the keys for
+                // the lines picked in it.
+                if let self, event.window === self.window, self.rowPeekView?.takesKey(event) != true,
                    event.type == .keyDown || !self.isPointerOverRowPeek(event.locationInWindow)
                 {
                     self.rowPeek.cancel()

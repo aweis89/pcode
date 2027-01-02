@@ -118,7 +118,7 @@ Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md)
 
 *Typing / opens inline completion for built-in app commands, session commands, and installed skills.*
 
-Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Insert File popover) to fuzzy-search workspace files honoring `.gitignore` and insert a `./path` reference. You can also drop exact references straight from the inspector: press `⌘L` on a line or selection in the [Files](files.md) diff viewer or editor to insert `@path:Lstart-Lend`, or click **Reference** on a command or MCP call in [Activity](activity.md) to paste a formatted excerpt.
+Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Insert File popover) to fuzzy-search workspace files honoring `.gitignore` and insert a `./path` reference. You can also drop exact references straight from the inspector: press `⌘L` on a line or selection in the [Files](files.md) diff viewer or editor, or in any [diff that pops up](transcript.md), to insert `@path:Lstart-Lend`, or click **Reference** on a command or MCP call in [Activity](activity.md) to paste a formatted excerpt.
 
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-light.png#only-light){ .shot-medium }
 ![Composer @ file completion popup listing acme-api repository files](../assets/screenshots/app/at-menu-dark.png#only-dark){ .shot-medium }
@@ -127,13 +127,13 @@ The first file is highlighted automatically. Press `Return` or `Tab` to insert i
 
 ## Dictation
 
-On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup.
+On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup. To use [AssemblyAI](#transcribing-with-assemblyai) instead of Apple, tap **•••** above the session list, then **Dictation**.
 
 On iPhone, Pcode reduces background noise while you dictate.
 
 Pcode keeps your iPhone awake while you dictate. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
 
-Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
+Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Your computer gets only the message, not the audio.
 
 On macOS 26 or later, you can talk instead of type. Start in whichever way suits you:
 
@@ -152,17 +152,35 @@ While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancel
 
 To speak a command, start an empty prompt with "slash" and its name: "slash by the way, why is the build slow" becomes `/btw why is the build slow?`, and "slash compact" becomes `/compact`. Nothing runs until you press Return (`⌘Return` finishes and runs it in one go). If you meant the words themselves, `⌘Z` brings them back.
 
-Speech is transcribed on your Mac, and audio isn't saved unless you [keep your dictations](#keeping-your-dictations). Pcode then tidies each dictation, also on your Mac. A word that isn't in the dictionary is swapped for the closest name on your list, so "Gosti" becomes "Ghostty"; real words are left alone. With Apple Intelligence on, it also corrects words that came out misspelled ("gidelines" becomes "guidelines"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations.
+Unless you [choose AssemblyAI](#transcribing-with-assemblyai), speech is transcribed on your Mac, and audio isn't saved unless you [keep your dictations](#keeping-your-dictations). Pcode then tidies each dictation, also on your Mac. A word that isn't in the dictionary is swapped for the closest name on your list, so "Gosti" becomes "Ghostty"; real words are left alone. With Apple Intelligence on, it also corrects words that came out misspelled ("gidelines" becomes "guidelines"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations.
 
 Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. A name you fix also joins your **Custom terms**, so Pcode can catch other ways of mishearing it. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
 
 To add names ahead of time, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
 
+### Transcribing with AssemblyAI
+
+Apple's recogniser is free and private, but it often stumbles on developer terms. On a Mac, iPhone or iPad you can use [AssemblyAI's Dictation API](https://www.assemblyai.com/products/dictation-api) instead, with your own account:
+
+1. On a Mac, open **Settings → Speech**. On iPhone, tap **•••** above the session list, then **Dictation**. Each device has its own settings and needs the key once.
+2. Set **Transcribe with** to **AssemblyAI**.
+3. Paste an API key from your AssemblyAI dashboard and choose **Save**. Pcode checks that it works, then keeps it in the device's Keychain.
+
+Dictation works the same way otherwise. AssemblyAI gets up to 100 names so it can spell them: on a Mac your custom terms, then learned ones, then the built-in list; on iPhone the built-in list. It does the tidying itself too: it drops filler words and repeats, and follows corrections like "Thursday, no, Friday". Turn off **Fix names and filler words** to get your exact words.
+
+Three things to know:
+
+- **Your voice leaves your device** while you dictate. AssemblyAI can use it to train its models unless you opt out under [Data Controls](https://www.assemblyai.com/docs/data-controls), which needs a paid plan.
+- **AssemblyAI bills you** for each dictation ([pricing](https://www.assemblyai.com/pricing/)). The text you see while talking costs extra; turn off **Show text while you talk** to see it only when you stop.
+- **You need a connection.** Without one, dictation stops and says so. If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it. On iPhone, text from a dictation that was interrupted, by a call or by leaving the app, also waits for you to check it.
+
+A dictation with AssemblyAI stops after 5 minutes and keeps the text, so a microphone left on doesn't run up a bill. Change that with **Longest dictation**, from 1 to 20 minutes. Apple's has no limit.
+
 ### Keeping your dictations
 
 If dictation keeps getting something wrong, you can save what happened and look back at it. Turn on **Settings → Speech → Keep my dictations** (it's off by default). From then on each dictation is saved with its recording, what was heard, what cleanup suggested, what was kept, and the message you sent after your own edits. Dictations you cancel aren't saved.
 
-The files stay on your Mac in `~/.local/state/pcode/dictation`, readable only by you and left out of Time Machine backups: a `.wav` you can play, and a `.json` with the text. Pcode never sends them anywhere. Each one is deleted after 90 days, or sooner once they pass 1 GB in total. The same settings section shows how much is saved, opens the folder, and has **Delete All**. Turning the setting off stops saving but keeps what's there until it expires or you delete it.
+The files stay on your Mac in `~/.local/state/pcode/dictation`, readable only by you and left out of Time Machine backups: a `.wav` you can play, and a `.json` with the text. Pcode never sends these files anywhere. Each one is deleted after 90 days, or sooner once they pass 1 GB in total. The same settings section shows how much is saved, opens the folder, and has **Delete All**. Turning the setting off stops saving but keeps what's there until it expires or you delete it.
 
 ### Dictating with the Gemini app
 

@@ -251,6 +251,12 @@ enum SettingsSearch {
             let words = ["speech", "dictation", "voice", "microphone", "mic", "transcribe", "talk"]
             return [
                 Entry(.speech, "speech.enabled", "Dictation", in: "Dictation", words + ["push to talk", "hold to talk"]),
+                Entry(.speech, "speech.provider", "Transcribe with", in: "Dictation",
+                      words + ["provider", "apple", "assemblyai", "assembly", "api key", "cloud", "stt", "speech to text"]),
+                Entry(.speech, "speech.livePreview", "Show text while you talk", in: "Dictation",
+                      words + ["live", "preview", "draft", "assemblyai"]),
+                Entry(.speech, "speech.maxMinutes", "Longest dictation", in: "Dictation",
+                      words + ["limit", "length", "minutes", "maximum", "cost", "assemblyai"]),
                 Entry(.speech, "speech.cleanup", "Fix names and filler words", in: "Dictation",
                       words + ["apple intelligence", "cleanup", "filler", "punctuation"]),
                 Entry(.speech, "speech.waveformStyle", "Level display", in: "Dictation",

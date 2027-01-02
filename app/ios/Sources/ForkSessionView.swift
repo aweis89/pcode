@@ -56,7 +56,7 @@ struct ForkSessionView: View {
     @Environment(Gateway.self) private var gateway
     @Environment(\.dismiss) private var dismiss
     @State private var voice = VoiceDraft()
-    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
+    @AppStorage(SpeechSettingKey.cleanup) private var cleanup = true
     @State private var text: String
     @State private var files: [Attachment]
     @State private var isAttaching = false

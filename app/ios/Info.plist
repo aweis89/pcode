@@ -6,7 +6,7 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate messages on this device. Audio stays on the device.</string>
+	<string>Dictate messages. Audio stays on this device unless you choose AssemblyAI to transcribe it.</string>
 	<key>UIApplicationShortcutItems</key>
 	<array>
 		<dict>

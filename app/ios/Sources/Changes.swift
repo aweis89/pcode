@@ -126,16 +126,20 @@ struct DiffLine: Equatable, Identifiable {
     let id: Int
     let kind: Kind
     let text: String
+    /// Where it is in the file, or was if it is removed. Nil for what isn't a line of it.
+    var number: Int?
 
     static func lines(_ patch: String) -> [DiffLine] {
         guard !patch.isEmpty else { return [] }
         // The Mac sends hunks, and before them only what Git says of a rename or the like.
         var isInHunk = false
+        var (old, new) = (0, 0)
         return patch.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { index, line in
-            if let header = line.firstMatch(of: /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/) {
+            if let header = line.firstMatch(of: /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/) {
                 isInHunk = true
-                let place = header.2.isEmpty ? "" : "  \(header.2)"
-                return DiffLine(id: index, kind: .hunk, text: "Line \(header.1)\(place)")
+                (old, new) = (Int(header.1) ?? 0, Int(header.2) ?? 0)
+                let place = header.3.isEmpty ? "" : "  \(header.3)"
+                return DiffLine(id: index, kind: .hunk, text: "Line \(header.2)\(place)")
             }
             let kind: Kind = switch line.first {
             case "+" where isInHunk: .added
@@ -143,8 +147,43 @@ struct DiffLine: Equatable, Identifiable {
             case " ", nil: .context
             default: .note
             }
-            if kind == .note { isInHunk = false }
-            return DiffLine(id: index, kind: kind, text: String(line))
+            // Git says of a last line that no newline ends it, which doesn't end the hunk.
+            if kind == .note, line.first != "\\" { isInHunk = false }
+            var number: Int?
+            if isInHunk, kind != .note {
+                number = kind == .removed ? old : new
+                if kind != .added { old += 1 }
+                if kind != .removed { new += 1 }
+            }
+            return DiffLine(id: index, kind: kind, text: String(line), number: number)
+        }
+    }
+
+    /// The picked lines after a tap on `line`: from the first one tapped to it, as far as they
+    /// are in one part of the diff. A tap on the only one picked lets go of it.
+    static func picking(_ line: DiffLine, after picked: Picked?, in lines: [DiffLine]) -> Picked? {
+        guard line.number != nil else { return picked }
+        guard let picked else { return Picked(anchor: line.id, end: line.id) }
+        if picked.anchor == line.id, picked.end == line.id { return nil }
+        let between = min(picked.anchor, line.id)...max(picked.anchor, line.id)
+        let isOnePart = !lines.contains { between.contains($0.id) && $0.kind == .hunk }
+        return Picked(anchor: isOnePart ? picked.anchor : line.id, end: line.id)
+    }
+
+    /// Lines by `id`.
+    struct Picked: Equatable {
+        let anchor: Int
+        let end: Int
+        var ids: ClosedRange<Int> { min(anchor, end)...max(anchor, end) }
+
+        /// Where they are in the file at `path`, and how they read there. Removed lines are
+        /// numbered as the file was, so they count only where there are no others.
+        func quote(from lines: [DiffLine], path: String) -> (source: SourceQuote, code: String)? {
+            let picked = lines.filter { ids.contains($0.id) }
+            let still = picked.filter { $0.kind != .removed }.compactMap(\.number)
+            let numbers = still.isEmpty ? picked.compactMap(\.number) : still
+            guard let first = numbers.min(), let last = numbers.max() else { return nil }
+            return (SourceQuote(path: path, lines: first...last), picked.map(\.text).joined(separator: "\n"))
         }
     }
 

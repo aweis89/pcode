@@ -23,7 +23,7 @@ private final class DiffDisplayLinkProxy: NSObject {
 @MainActor
 final class DiffDocumentView: NSView, VirtualizedDocumentView {
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { takesKeyFocus }
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
     private(set) var snapshot: DiffLayoutSnapshot = .empty
@@ -128,8 +128,14 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
+        takeKeyFocus()
         super.mouseDown(with: event)
+    }
+
+    private var takesKeyFocus: Bool { (enclosingScrollView as? DiffScrollView)?.takesKeyFocus != false }
+
+    private func takeKeyFocus() {
+        if takesKeyFocus { window?.makeFirstResponder(self) }
     }
 
     private func withProgrammaticScroll(_ body: () -> Void) {
@@ -601,7 +607,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         case .fileHeader(let diff, let isCollapsed, let isFocused, let hasUnseen, let isCopied):
             guard let headerView = view as? DiffFileHeaderRowView else { return }
             headerView.onToggleCollapse = { [weak self] id, path in
-                self?.window?.makeFirstResponder(self)
+                self?.takeKeyFocus()
                 self?.onToggleCollapse?(id, path)
             }
             headerView.onEditInFilesTab = onEditInFilesTab
@@ -623,7 +629,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         case .expandGap(let payload):
             guard let gapView = view as? DiffExpandGapRowView else { return }
             gapView.onExpand = { [weak self] gap in
-                self?.window?.makeFirstResponder(self)
+                self?.takeKeyFocus()
                 self?.onExpandGap?(gap)
             }
             gapView.configure(payload: payload, theme: theme)
@@ -631,7 +637,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         case .unifiedLine(let payload):
             guard let lineView = view as? DiffUnifiedLineRowView else { return }
             lineView.onLineClick = { [weak self] line, path, flags in
-                self?.window?.makeFirstResponder(self)
+                self?.takeKeyFocus()
                 self?.onLineClick?(line, path, flags)
             }
             lineView.onMeasuredWidth = { [weak self] w in
@@ -651,7 +657,7 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
         case .sideBySideRow(let payload):
             guard let sbsView = view as? DiffSideBySideRowView else { return }
             sbsView.onLineClick = { [weak self] line, path, flags in
-                self?.window?.makeFirstResponder(self)
+                self?.takeKeyFocus()
                 self?.onLineClick?(line, path, flags)
             }
             sbsView.onMeasuredSideWidths = { [weak self] leftW, rightW in
@@ -769,9 +775,10 @@ final class DiffDocumentView: NSView, VirtualizedDocumentView {
 final class DiffScrollView: VirtualizedScrollView {
     let diffDocumentView: DiffDocumentView
     let stickyHeaderView = DiffFileHeaderRowView(frame: .zero)
-    /// Off for a diff only looked at (the transcript's hover card), so clicking it leaves key
-    /// focus where it is.
+    /// Off for a diff in a card, so clicking it leaves key focus where it is.
     var takesKeyFocus = true
+    /// For a diff that fits its card: scrolling over it scrolls what is under the card.
+    var passesScrolling = false
 
     override var acceptsFirstResponder: Bool { takesKeyFocus && super.acceptsFirstResponder }
 
@@ -891,6 +898,10 @@ final class DiffScrollView: VirtualizedScrollView {
     // MARK: - Axis-Latched Horizontal / Vertical Scroll Routing
 
     override func scrollWheel(with event: NSEvent) {
+        if passesScrolling {
+            nextResponder?.scrollWheel(with: event)
+            return
+        }
         let phase = event.phase
         let momentum = event.momentumPhase
 

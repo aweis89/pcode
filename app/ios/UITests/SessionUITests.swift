@@ -635,9 +635,84 @@ final class SessionUITests: XCTestCase {
         attach("changed files")
         file.tap()
         XCTAssertTrue(app.buttons["Wrap Lines"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '+'")).element(boundBy: 1)
-            .waitForExistence(timeout: 10))
+        XCTAssertTrue(addedLines.element(boundBy: 1).waitForExistence(timeout: 10))
         attach("diff")
+    }
+
+    /// Buttons, as they can be picked.
+    private var addedLines: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier == 'diff line' AND label BEGINSWITH '+'"))
+    }
+
+    /// Needs a first session that changed two files or more, the first two by two lines or more that
+    /// follow each other.
+    func testLinesOfADiffGoInTheMessage() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let changes = app.buttons["changes"]
+        XCTAssertTrue(changes.waitForExistence(timeout: 20))
+        changes.tap()
+        let files = app.buttons.matching(identifier: "changed file")
+        XCTAssertTrue(files.element(boundBy: 1).waitForExistence(timeout: 10))
+        let second = files.element(boundBy: 1).label.components(separatedBy: ",")[0]
+        files.element(boundBy: 0).tap()
+        let page = app.staticTexts["page"], quote = app.buttons["quote lines"].firstMatch
+        func expectPage(_ number: Int, line: UInt = #line) {
+            let shown = expectation(for: NSPredicate(format: "label BEGINSWITH %@", "\(number) of "), evaluatedWith: page)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, page.label, line: line)
+            XCTAssertTrue(addedLines.element(boundBy: 1).waitForExistence(timeout: 10), line: line)
+        }
+        /// From a line, which is there to be tapped too.
+        func swipe(to end: CGFloat) {
+            let start = addedLines.element(boundBy: 0).coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+            let across = app.frame.width * end
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: across, dy: 0)), withVelocity: .fast,
+                thenHoldForDuration: 0)
+        }
+        func pickTwo(line: UInt = #line) {
+            addedLines.element(boundBy: 0).tap()
+            XCTAssertTrue(quote.waitForExistence(timeout: 5), line: line)
+            XCTAssertTrue(quote.label.hasPrefix("Add Line "), quote.label, line: line)
+            addedLines.element(boundBy: 1).tap()
+            XCTAssertTrue(quote.label.hasPrefix("Add Lines "), quote.label, line: line)
+        }
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        // Lines that fit leave sideways swipes to the pager.
+        if app.buttons["Wrap Lines"].exists { app.buttons["Wrap Lines"].tap() }
+        expectPage(1)
+        XCTAssertFalse(quote.exists)
+        attach("no lines picked")
+        pickTwo()
+        attach("lines picked")
+        app.buttons["Clear Selection"].tap()
+        XCTAssertTrue(quote.waitForNonExistence(timeout: 5))
+
+        // Another file starts with none, and so does this one on the way back, however it is left.
+        pickTwo()
+        swipe(to: -0.45)
+        expectPage(2)
+        XCTAssertFalse(quote.exists)
+        attach("the next file")
+        pickTwo()
+        app.buttons["Previous"].firstMatch.tap()
+        expectPage(1)
+        XCTAssertFalse(quote.exists)
+        app.buttons["Next"].firstMatch.tap()
+        expectPage(2)
+        XCTAssertFalse(quote.exists)
+
+        pickTwo()
+        attach("lines picked in the next file")
+        quote.tap()
+        // Back in the conversation, ready to say something about them.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(page.exists)
+        XCTAssertTrue(app.staticTexts["From a file"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "\(second):")).firstMatch.exists)
+        attach("in the message")
     }
 
     /// Needs a first session whose answer names `gateway.py:506` and `TranscriptView.swift:5000-5004`

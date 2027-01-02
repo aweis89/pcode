@@ -137,6 +137,9 @@ struct SettingsAuditCoreTests {
         // Custom vocabulary/corrections do not count as non-default preferences.
         #expect(SpeechSettingsPane.isAtDefaults(prefs: prefs, holdPrefs: hold))
 
+        prefs.provider = .assemblyAI
+        prefs.livePreview = false
+        prefs.maxMinutes = 20
         prefs.cleanup = false
         prefs.waveformStyle = .wave
         prefs.keepDictations = true
@@ -146,6 +149,9 @@ struct SettingsAuditCoreTests {
 
         SpeechSettingsPane.resetDefaults(prefs: prefs, holdPrefs: hold)
         #expect(SpeechSettingsPane.isAtDefaults(prefs: prefs, holdPrefs: hold))
+        #expect(prefs.provider == .apple)
+        #expect(prefs.livePreview)
+        #expect(prefs.maxMinutes == 5)
         #expect(prefs.cleanup)
         #expect(prefs.waveformStyle == .bars)
         #expect(!prefs.keepDictations)

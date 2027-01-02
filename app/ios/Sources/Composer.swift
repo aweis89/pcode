@@ -16,7 +16,7 @@ struct Composer: View {
 
     @Environment(Gateway.self) private var gateway
     @State private var voice = VoiceDraft()
-    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
+    @AppStorage(SpeechSettingKey.cleanup) private var cleanup = true
     @State private var isAttaching = false
 
     private var problem: String? {

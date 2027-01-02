@@ -28,7 +28,6 @@ struct InspectorFilesTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedPath = false
-    @State private var suppressModeSync = false
 
     /// When the recorded files' patches are read again: with a new record, and as a turn ends.
     private struct RecordedLoad: Equatable {
@@ -252,13 +251,6 @@ struct InspectorFilesTabView: View {
             }
         }
         .background(surfaceBackground)
-        .onChange(of: state.viewerMode) { mode in
-            if suppressModeSync {
-                suppressModeSync = false
-                return
-            }
-            syncSelection(enteringMode: mode)
-        }
         .onChange(of: state.fileListFilter) { filter in
             if filter == .all, let active = filesStore.activeFilePath {
                 filesStore.revealInTree(active)
@@ -412,7 +404,7 @@ struct InspectorFilesTabView: View {
                 ],
                 selection: Binding(
                     get: { viewerMode },
-                    set: { state.selectViewerMode($0, selectedFileHasDiff: sourceDiff != nil) }),
+                    set: { selectMode($0) }),
                 accessibilityLabel: "Viewer mode")
 
             if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
@@ -481,13 +473,13 @@ struct InspectorFilesTabView: View {
         .padding(.trailing, 6)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: viewerMode)
         .animation(Motion.micro(reduceMotion: reduceMotion), value: filesStore.activeBuffer?.isDirty)
-        .animation(Motion.micro(reduceMotion: reduceMotion), value: filesStore.markdownReaderMode)
+        .animation(Motion.micro(reduceMotion: reduceMotion), value: filesStore.showsMarkdownReader)
     }
 
     private func markdownModeToggleButton(iconOnly: Bool) -> some View {
-        let isReader = filesStore.markdownReaderMode
+        let isReader = filesStore.showsMarkdownReader
         return Button {
-            filesStore.markdownReaderMode.toggle()
+            filesStore.markdownReaderMode = !isReader
         } label: {
             HStack(spacing: 3.5) {
                 Image(systemName: isReader ? "pencil" : "doc.richtext")
@@ -676,7 +668,7 @@ struct InspectorFilesTabView: View {
 
     private var showsSourceWrap: Bool {
         guard let buffer = filesStore.activeBuffer, buffer.canEdit else { return false }
-        return !(buffer.isMarkdown && filesStore.markdownReaderMode) && !filesStore.pagePaths.contains(buffer.path)
+        return !filesStore.showsMarkdownReader && !filesStore.pagePaths.contains(buffer.path)
     }
 
     private func optionsMenu(viewerWidth: CGFloat) -> some View {
@@ -713,7 +705,10 @@ struct InspectorFilesTabView: View {
                 Section {
                     Button("Open File…") { state.isQuickOpenPresented = true }
                     if let buffer = filesStore.activeBuffer, buffer.isMarkdown && buffer.canEdit {
-                        Toggle("Markdown Reader View", isOn: $filesStore.markdownReaderMode)
+                        Toggle("Markdown Reader View", isOn: Binding(
+                            get: { filesStore.showsMarkdownReader },
+                            set: { filesStore.markdownReaderMode = $0 }
+                        ))
                     }
                     if showsSourceWrap {
                         if filesStore.activeBuffer?.hasOversizedLine == true {
@@ -881,7 +876,6 @@ struct InspectorFilesTabView: View {
         state.unseenUpdatedFiles.remove(row.path)
         // A deleted file has no source to show; its diff is the file.
         if row.kind == .deleted && state.viewerMode == .source {
-            suppressModeSync = true
             state.viewerMode = .diff
         }
         switch state.viewerMode {
@@ -905,6 +899,14 @@ struct InspectorFilesTabView: View {
         state.isFileListDropdownPresented = false
         _ = filesStore.openFile(path: path)
         state.viewerMode = .source
+    }
+
+    /// The `Diff | Source` picker. Only it carries the file across: whatever else changes the
+    /// mode (a link, an edit card, Back) has already said which file and line to show.
+    private func selectMode(_ mode: FileViewerMode) {
+        let changes = state.viewerMode != mode
+        state.selectViewerMode(mode, selectedFileHasDiff: sourceDiff != nil)
+        if changes { syncSelection(enteringMode: mode) }
     }
 
     /// Keep the two viewers on the same file when the mode flips under `Changed`.

@@ -205,8 +205,7 @@ struct DiffViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var syntaxStore: DiffSyntaxStore
 
-    @State private var selection: DiffSelection?
-    @State private var selectionAnchor: (path: String, line: Int)?
+    @State private var picker = DiffLinePicker()
     @State private var expandedGaps: [DiffExpandedGapKey: [DiffLine]] = [:]
     @State private var updates = DiffUpdateTracker()
     @State private var copiedPath: String?
@@ -249,6 +248,7 @@ struct DiffViewer: View {
     }
 
     private var isDark: Bool { colorScheme == .dark }
+    private var selection: DiffSelection? { picker.selection }
 
     private var resolvedCodeFont: NSFont {
         if let codeFont { return codeFont }
@@ -356,7 +356,7 @@ struct DiffViewer: View {
                         },
                         onEscape: {
                             guard selection != nil else { return false }
-                            clearSelection()
+                            picker.clear()
                             return true
                         },
                         onReferenceSelection: {
@@ -395,7 +395,10 @@ struct DiffViewer: View {
                     }
 
                     if let selection {
-                        floatingSelectionBar(for: selection)
+                        DiffSelectionBar(
+                            selection: selection, reference: referenceCurrentSelection,
+                            openInEditor: showsFileHeaders ? openFocusedOrSelectedInEditor : nil,
+                            clear: { picker.clear() })
                             .padding(.trailing, 14)
                             .padding(.bottom, 12)
                             .transition(Motion.toastTransition(reduceMotion: reduceMotion))
@@ -440,8 +443,7 @@ struct DiffViewer: View {
     }
 
     private func resetTransientDiffState() {
-        selection = nil
-        selectionAnchor = nil
+        picker.clear()
         expandedGaps.removeAll()
         state.unseenUpdatedFiles.removeAll()
         updates = DiffUpdateTracker()
@@ -520,7 +522,7 @@ struct DiffViewer: View {
     // MARK: - Selection & Floating Reference Action
 
     private func handleLineTap(_ line: DiffLine, filePath: String, isShiftHeld: Bool) {
-        guard let lineNum = line.referenceLineNumber else { return }
+        guard line.referenceLineNumber != nil else { return }
 
         if state.focusedFilePath != filePath {
             suppressNextFocusScroll = true
@@ -529,22 +531,7 @@ struct DiffViewer: View {
         state.pauseFollowing()
         state.unseenUpdatedFiles.remove(filePath)
 
-        if isShiftHeld, let anchor = selectionAnchor, anchor.path == filePath {
-            selection = DiffSelection(path: filePath, startLine: anchor.line, endLine: lineNum)
-        } else if let current = selection,
-                  current.path == filePath,
-                  current.startLine == lineNum && current.endLine == lineNum
-        {
-            clearSelection()
-        } else {
-            selectionAnchor = (path: filePath, line: lineNum)
-            selection = DiffSelection(path: filePath, startLine: lineNum, endLine: lineNum)
-        }
-    }
-
-    private func clearSelection() {
-        selection = nil
-        selectionAnchor = nil
+        picker.click(line, in: filePath, extends: isShiftHeld)
     }
 
     private func referenceCurrentSelection() {
@@ -566,69 +553,6 @@ struct DiffViewer: View {
         if let first = diffs.first {
             actions.openInEditor(first.absolutePath ?? first.path, first.firstChangedLine)
         }
-    }
-
-    private func floatingSelectionBar(for selection: DiffSelection) -> some View {
-        HStack(spacing: 8) {
-            Text(selection.promptReference)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.head)
-                .frame(maxWidth: 200, alignment: .leading)
-
-            Button {
-                referenceCurrentSelection()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "text.quote")
-                        .font(.system(size: 10.5))
-                    Text("Reference (⌘L)")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.accentColor)
-                )
-                .foregroundStyle(.pcodeOnAccent)
-            }
-            .buttonStyle(.plain)
-
-            if showsFileHeaders {
-                Button {
-                    openFocusedOrSelectedInEditor()
-                } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Open selected line in Editor (⌘O)")
-            }
-
-            Button {
-                clearSelection()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Clear selection (Esc)")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(.regularMaterial)
-                .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.16), radius: 8, y: 3)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(Color.primary.opacity(isDark ? 0.16 : 0.10), lineWidth: 0.75)
-        )
     }
 
     // MARK: - Navigation & Streaming Update Tracking
