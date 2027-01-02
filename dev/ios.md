@@ -61,6 +61,9 @@ main thread's CPU time for each frame, which other work on the Mac changes littl
 TEST_RUNNER_PCODE_SCROLL_BENCH=/tmp/scroll.txt ONLY='TranscriptOpeningTests/scrollPastMedia()' app/scripts/ios.sh test
 ```
 
+`PCODE_SCROLL_ROWS` names a JSON file with the rows of a real conversation (`Transcript.rows`, with
+each answer's `media`) to scroll instead. Made-up ones hid that text, and not media, cost the most.
+
 ## On an iPhone or iPad
 
 By default `make ios-device` updates every reachable paired iPhone and iPad. Set `PCODE_IOS_DEVICE` to a name or UDID to update just one.
@@ -181,12 +184,16 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   Not while a finger moves it, nor while following an answer. `TranscriptText` keeps the sizes it
   measured, as stacks ask for the same ones again. Hand `ForEach` an array, not a slice: with a
   slice every text on screen was updated again for each batch.
-- **Only what is near the screen is drawn.** With no lazy stack, SwiftUI goes through every view of
-  the conversation for each frame of a scroll, in sight or not. Charts, drawings, comparisons and
-  pictures hold their exact place, and are made once within a page of the screen (`Nearness.swift`).
-  Text stays: making it again is what takes long. Two more things made scrolling stutter. State that
-  changes as a scroll starts or stops must not be read by the page's `body` (`Motion`), and
-  `ItemView` is equatable so that the page can change without its items.
+- **Only what is near the screen is in the window.** With no lazy stack, SwiftUI goes through every
+  view in the page's tree for each frame of a scroll, in sight or not: 7 ms for a conversation of
+  260 texts, where a page of two takes 1.6. So each item has a SwiftUI tree of its own
+  (`HostedItem`), and it and each text in it leave the window while far away (`Holder`). They are
+  kept, as making them again is what takes long, and come back a few a frame, or at once if they
+  would show (`PageWatch`). Charts, drawings, comparisons and pictures also let go of what they drew
+  and hold their exact place (`tracksNearness`). Nothing leaves while VoiceOver runs. What needs
+  the page's scroll view (`.scrollView`, `onScrollVisibilityChange`) finds none inside an item.
+- **State that changes as a scroll starts or stops must not be read by the page's `body`** (`Motion`).
+  Items are equatable, so that the page can change without them.
 - **Answers have no bubble,** which would squeeze code and tables. A table is a
   grid when each row fits on one line, or when wrapping its one long column makes it fit.
   Else one that is mostly figures scrolls sideways with its first column staying put, since

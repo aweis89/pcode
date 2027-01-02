@@ -194,6 +194,14 @@ enum TranscriptItem: Identifiable, Equatable {
         }
     }
 
+    /// Whether more of it is still to come.
+    var isGrowing: Bool {
+        switch self {
+        case .prompt(let row), .answer(let row), .note(let row): row.state == "running"
+        case .work(let work): work.isRunning
+        }
+    }
+
     /// The answer the conversation ends in, and the item to start reading it at: the line of
     /// work above it, which says how long it took, or the answer itself when there is none.
     struct Reading: Equatable {

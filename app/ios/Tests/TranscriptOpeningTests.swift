@@ -12,7 +12,9 @@ import UIKit
     }
 
     private func views<Kind: UIView>(_ kind: Kind.Type, in view: UIView) -> [Kind] {
-        (view as? Kind).map { [$0] } ?? view.subviews.flatMap { views(kind, in: $0) }
+        // Also those that are far from the screen, and so not in the window.
+        let inside = ((view as? Holder).map { [$0.held] } ?? view.subviews).flatMap { views(kind, in: $0) }
+        return ((view as? Kind).map { [$0] } ?? []) + inside
     }
 
     private static let paragraph = String(repeating: "Some words of an answer. ", count: 12)
@@ -267,6 +269,94 @@ import UIKit
         }
     }
 
+    private static let long = (1...30).flatMap { number -> [[String: Any]] in
+        var turn = turn(number, paragraphs: 6)
+        turn[1]["text"] = (turn[1]["text"] as! String) + "\n\n" + (1...12).map { "- Point \($0) of \(number)" }.joined(separator: "\n")
+        return turn
+    }
+
+    @Test func textIsThereWhereverThePageJumpsTo() async throws {
+        try await open(Self.long) { _, window, answer in
+            try await until { answer(1) != nil }
+            try await Task.sleep(for: .seconds(3))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            let all = views(Holder.self, in: window)
+            #expect(all.filter { !$0.isNear }.count > all.count / 2)
+            for part in [0.1, 0.9, 0.4, 0.0, 0.7] {
+                page.contentOffset.y = (page.contentSize.height - page.bounds.height) * part
+                // What the next frame shows.
+                window.layoutIfNeeded()
+                CATransaction.flush()
+                let shown = views(Holder.self, in: window).filter { holder in
+                    holder.window != nil && holder.convert(holder.bounds, to: page).intersects(page.bounds)
+                }
+                #expect(shown.count > 5)
+                #expect(shown.allSatisfy { $0.isNear && $0.held.superview === $0 && $0.held.frame == $0.bounds })
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    @Test func aSelectionStaysWhileItsTextIsFarAway() async throws {
+        try await open(Self.long) { _, window, answer in
+            try await until { answer(1) != nil }
+            try await Task.sleep(for: .seconds(1))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            page.contentOffset.y = page.contentSize.height - page.bounds.height
+            try await Task.sleep(for: .milliseconds(300))
+            let text = try #require(answer(30))
+            text.selectedRange = NSRange(location: 0, length: 6)
+            page.contentOffset.y = 0
+            try await Task.sleep(for: .seconds(3))
+            #expect(text.window != nil && text.selectedRange.length == 6)
+            #expect(answer(20)?.window == nil)
+        }
+    }
+
+    @Test func whatIsFarFromTheScreenIsLaidOutForANewWidth() async throws {
+        try await open(Self.long) { _, window, answer in
+            try await until { answer(1) != nil }
+            try await Task.sleep(for: .seconds(3))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            let wide = page.contentSize.height, frame = window.frame
+            window.frame.size.width = 320
+            try await Task.sleep(for: .seconds(1))
+            let narrow = page.contentSize.height
+            #expect(narrow > wide + 500)
+            // Nothing is another height once it comes near.
+            for part in stride(from: 1.0, through: 0, by: -0.05) {
+                page.contentOffset.y = (page.contentSize.height - page.bounds.height) * part
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(abs(page.contentSize.height - narrow) < 1)
+            window.frame = frame
+            try await Task.sleep(for: .seconds(1))
+            #expect(abs(page.contentSize.height - wide) < 1)
+        }
+    }
+
+    private struct Presenting: View, Equatable {
+        @State private var isShown = false
+        nonisolated static func == (a: Self, b: Self) -> Bool { true }
+        var body: some View {
+            Text("Item").task { isShown = true }.sheet(isPresented: $isShown) { Text("Sheet") }
+        }
+    }
+
+    @Test func anItemOpensItsSheets() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: HostedItem(content: Presenting(), isGrowing: false).environment(\.pageWatch, PageWatch()))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func presented(from controller: UIViewController?) -> Bool {
+            guard let controller else { return false }
+            return controller.presentedViewController != nil || controller.children.contains(where: presented)
+        }
+        try await until { presented(from: window.rootViewController) }
+    }
+
     /// How long the main thread works for each frame of a scroll past pictures, clips, charts and
     /// drawings, written to the file `PCODE_SCROLL_BENCH` names. See dev/ios.md.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PCODE_SCROLL_BENCH"] != nil))
@@ -290,7 +380,12 @@ import UIKit
         let pictures = (0..<6).map(png)
         let chart = "```chart\nbar | Time | s\nrun,before,after\na,3,2\nb,5,4\nc,8,3\n```"
         let drawing = "```svg\n<svg>\n<row><box id=\"a\" color=\"accent\">One</box><box id=\"b\">Two</box></row>\n<arrow from=\"a\" to=\"b\"/>\n</svg>\n```"
-        let rows: [[String: Any]] = (1...40).flatMap { number -> [[String: Any]] in
+        let environment = ProcessInfo.processInfo.environment
+        // A real conversation, as `mobile_transcript.py` makes its rows.
+        let given = try environment["PCODE_SCROLL_ROWS"].map {
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(filePath: $0))) as? [[String: Any]])
+        }
+        let rows: [[String: Any]] = given ?? (1...40).flatMap { number -> [[String: Any]] in
             var turn = Self.turn(number, paragraphs: 4)
             func file(_ name: String, _ bytes: Int) -> [String: Any] {
                 ["path": "/tmp/\(name)", "bytes": bytes, "stamp": "1", "width": 1600, "height": 1000]
@@ -310,12 +405,13 @@ import UIKit
             gateway.media.fetch = { file, _ in
                 try? await Task.sleep(for: .milliseconds(20))
                 guard file.kind == .image else { return .refused("No clip.") }
+                if given != nil, let data = try? Data(contentsOf: URL(filePath: file.path)) { return .data(data, total: data.count) }
                 let data = pictures[abs(file.path.hashValue) % pictures.count]
                 return .data(data, total: data.count)
             }
             gateway.media.fetchPoster = { file in pictures[abs(file.path.hashValue) % pictures.count] }
         }) { _, window, answer in
-            try await until { answer(1) != nil }
+            if given == nil { try await until { answer(1) != nil } } else { try await Task.sleep(for: .seconds(6)) }
             try await Task.sleep(for: .seconds(2))
             let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
             var report = ["content \(page.contentSize.height) texts \(views(UITextView.self, in: window).count)"]
