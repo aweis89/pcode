@@ -159,6 +159,8 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
         }))
     /// Puts selected text above the composer to ask about it; nil where no composer takes it.
     var onAskAbout: ((ComposerQuote) -> Void)?
+    /// Names lines picked in an edit's hover card in the message.
+    var onReferenceLines: ((LineReference, LineSnippet?) -> Void)?
     /// Keeps a page open in the side panel.
     var onShowPage: ((URL) -> Void)?
     /// Offers that beside a selection made with the mouse, while there is one.
@@ -432,13 +434,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     private var isApplyingDocumentHeight = false
     var hoveredItemID: String?
     /// Dwell-to-peek on collapsed rows (`RowPeek.swift`).
-    lazy var rowPeek: RowPeekScheduler = {
-        let scheduler = RowPeekScheduler()
-        scheduler.onShow = { [weak self] id in self?.showRowPeek(for: id) }
-        scheduler.onHide = { [weak self] in self?.hideRowPeek() }
-        scheduler.onActiveChange = { [weak self] active in self?.setRowPeekEventMonitor(active: active) }
-        return scheduler
-    }()
+    lazy var rowPeek = makeRowPeekScheduler()
     var rowPeekView: RowPeekView?
     /// The shown peek's row as it was when the peek opened (`validateRowPeek`).
     var rowPeekShownState: (id: String, revision: UInt64, frame: CGRect)?
@@ -722,7 +718,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
             hoverQuestion(question)
             hoverHeading(heading)
         }
-        // Resting on a scrollable peek keeps it (and its row's hover) open.
+        // Resting on a peek that takes the pointer keeps it (and its row's hover) open.
         if isPointerOverRowPeek(event.locationInWindow) {
             updateRowPeekHover(at: convert(event.locationInWindow, from: nil))
             NSCursor.arrow.set()
@@ -4511,8 +4507,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func handleBoundsDidChange() {
         guard let scrollView = enclosingScrollView else { return }
         let originY = scrollView.contentView.bounds.origin.y
-        // Anything that moves the content (scrolling, or streaming while pinned) drops a peek.
-        if abs(originY - lastClipOriginY) > 0.5 { rowPeek.cancel() }
+        if abs(originY - lastClipOriginY) > 0.5 { contentMovedUnderRowPeek(byReader: following.isLiveScrolling) }
         if isApplyingDocumentHeight {
             lastClipOriginY = originY
             return

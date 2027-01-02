@@ -837,9 +837,33 @@ struct ModelsTests {
         #expect(lines.map(\.kind) == [.note, .hunk, .context, .removed, .added, .context, .hunk, .removed])
         #expect(lines[1].text == "Line 162  def f():" && lines[6].text == "Line 1")
         #expect(lines[4].columns == 3)
+        #expect(lines.map(\.number) == [nil, nil, 162, 162, 163, 164, nil, 1])
+        // A last line without a newline is said so between the old one and the new.
+        let unended = DiffLine.lines("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b")
+        #expect(unended.map(\.kind) == [.hunk, .removed, .note, .added] && unended.map(\.number) == [nil, 1, nil, 1])
         #expect(DiffLine.lines("").isEmpty)
         #expect(try decode(#"{"type": "done", "tag": "t", "error": "", "patch": "@@", "cut": true}"#)
             == .done(tag: "t", error: "", session: nil, diff: .init(patch: "@@", cut: true)))
+    }
+
+    @Test func tappedLinesOfADiffAreQuoted() throws {
+        let lines = DiffLine.lines("@@ -4,3 +4,3 @@\n a\n-b\n+c\n d\n@@ -20 +20 @@\n-x\n+y")
+        func picking(_ taps: Int...) -> DiffLine.Picked? {
+            taps.reduce(nil) { DiffLine.picking(lines[$1], after: $0, in: lines) }
+        }
+        func quoted(_ picked: DiffLine.Picked?) -> String? {
+            picked?.quote(from: lines, path: "a.py").map { $0.source.text(around: $0.code) }
+        }
+        #expect(quoted(picking(3)) == "a.py:5\n+c")
+        // The next tap goes as far as that line, either way, always from the first.
+        #expect(quoted(picking(2, 4)) == "a.py:5-6\n-b\n+c\n d")
+        #expect(quoted(picking(3, 4, 1)) == "a.py:4-5\n a\n-b\n+c")
+        // Removed lines alone have the numbers they had.
+        #expect(quoted(picking(2)) == "a.py:5\n-b")
+        // Another part of the diff starts over, and what isn't a line of the file changes nothing.
+        #expect(quoted(picking(1, 7)) == "a.py:20\n+y")
+        #expect(picking(3, 5) == picking(3) && picking(3) != nil)
+        #expect(picking(3, 3) == nil && picking(5) == nil)
     }
 
     @MainActor @Test func aMessageLeavesTheBoxAtOnceAndCanBeTakenBack() throws {

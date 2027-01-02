@@ -725,6 +725,11 @@ final class DiffUnifiedLineRowView: NSView, DiffReusableRowView {
         needsDisplay = true
     }
 
+    /// A card's window is never key.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        (enclosingScrollView as? DiffScrollView)?.takesKeyFocus == false
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard let payload else { return }
         onLineClick?(payload.line, payload.filePath, event.modifierFlags)

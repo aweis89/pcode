@@ -130,18 +130,26 @@ struct LineSnippet: Codable, Equatable {
 
     /// Read from the file as it is now, or nil when it has no such lines to show.
     init?(_ reference: LineReference, in directory: String) {
-        let file = reference.file(in: directory)
-        guard Self.isReadable(file),
-              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxFileBytes,
-              let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        guard let text = Self.text(of: reference.file(in: directory)) else { return nil }
         self.init(reference.lines, of: text)
     }
 
-    init?(_ referenced: ClosedRange<Int>, of text: String) {
+    static func text(of file: URL) -> String? {
+        guard isReadable(file),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxFileBytes
+        else { return nil }
+        return try? String(contentsOf: file, encoding: .utf8)
+    }
+
+    static func lines(of text: String) -> [Substring] {
         // Not `isNewline`: git and editors don't count a form feed as the end of a line.
         var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
         if lines.last?.isEmpty == true { lines.removeLast() }
-        self.init(around: lines.enumerated().map { index, line in
+        return lines
+    }
+
+    init?(_ referenced: ClosedRange<Int>, of text: String) {
+        self.init(around: Self.lines(of: text).enumerated().map { index, line in
             Row(number: index + 1, text: String(line), isReferenced: referenced.contains(index + 1))
         })
     }

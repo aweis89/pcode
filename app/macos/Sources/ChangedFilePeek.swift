@@ -186,6 +186,7 @@ final class ChangedFilePeek: ObservableObject {
     private var files: [String: SessionResults.ChangedFile] = [:]
     private var diff: ((SessionResults.ChangedFile) -> FileDiff?)?
     private var theme: TranscriptTheme?
+    private var reference: ((LineReference, LineSnippet?) -> Void)?
     private var timer: Timer?
     /// The list as the diff was placed beside it, and how far its rows were from its top.
     private var listFrame = CGRect.zero
@@ -219,12 +220,14 @@ final class ChangedFilePeek: ObservableObject {
     /// The pointer came onto a file's row, or left it.
     func hoverChanged(
         _ inside: Bool, file: SessionResults.ChangedFile, theme: TranscriptTheme,
-        diff: @escaping (SessionResults.ChangedFile) -> FileDiff?
+        diff: @escaping (SessionResults.ChangedFile) -> FileDiff?,
+        reference: ((LineReference, LineSnippet?) -> Void)? = nil
     ) {
         if inside {
             files[file.id] = file
             self.theme = theme
             self.diff = diff
+            self.reference = reference
             hover.enter(file.id, now: ProcessInfo.processInfo.systemUptime)
             watch()
         } else {
@@ -293,6 +296,8 @@ final class ChangedFilePeek: ObservableObject {
                 refresh(beside: list, now: now)
             }
         }
+        // Lines are picked in it: it stays, wherever the pointer goes.
+        if hover.shown != nil, panel?.peek.selection != nil { return }
         switch hover.tick(at: pointerLocation(), now: now, card: panel?.shownFrame, side: side) {
         case .none:
             break
@@ -362,7 +367,8 @@ final class ChangedFilePeek: ObservableObject {
 
     private func show(_ diff: FileDiff, at place: Place, over list: FloatingPanel, isUpdate: Bool = false) -> Bool {
         guard let theme, let anchor else { return false }
-        let wasShown = panel?.shownFrame != nil
+        let before = panel?.shownFrame
+        let listMoved = list.frame != listFrame
         side = place.side
         let panel = panel ?? ChangedFilePanel()
         self.panel = panel
@@ -370,13 +376,25 @@ final class ChangedFilePeek: ObservableObject {
         shownDiff = diff
         listFrame = list.frame
         rowsOffset = Self.rowsOffset(of: anchor, in: list)
+        panel.peek.onReference = reference
+        panel.peek.onSelectionChange = { [weak self] in self?.selectionChanged() }
         let size = panel.peek.configure(
             diff: diff, keepsScroll: isUpdate, maxWidth: place.room.width, maxHeight: place.room.height,
             typography: Typography.shared.snapshot, theme: theme)
-        panel.show(
-            ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds),
-            over: list, fades: !wasShown, isUpdate: isUpdate)
+        var frame = ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds)
+        if isUpdate, !listMoved, place.side == .above, panel.peek.selection != nil, let before {
+            // Room for the bar goes down over the list, so the lines stay under the pointer.
+            frame.origin.y = before.maxY - frame.height
+        }
+        panel.show(frame, over: list, fades: before == nil, isUpdate: isUpdate)
         return true
+    }
+
+    /// The card makes room for the bar, or takes it back.
+    private func selectionChanged() {
+        guard panel?.shownFrame != nil, let shownDiff, let list = anchor?.window as? FloatingPanel,
+              let place = place(beside: list) else { return }
+        _ = show(shownDiff, at: place, over: list, isUpdate: true)
     }
 
     private func hidePanel(animated: Bool) { panel?.hide(animated: animated) }
@@ -434,6 +452,7 @@ final class ChangedFilePanel: NSPanel {
     func hide(animated: Bool) {
         guard shownFrame != nil || (!animated && isVisible) else { return }
         shownFrame = nil
+        peek.clearSelection()
         ignoresMouseEvents = true
         generation += 1
         let current = generation
