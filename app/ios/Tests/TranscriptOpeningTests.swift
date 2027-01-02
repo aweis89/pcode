@@ -290,7 +290,12 @@ import UIKit
         let pictures = (0..<6).map(png)
         let chart = "```chart\nbar | Time | s\nrun,before,after\na,3,2\nb,5,4\nc,8,3\n```"
         let drawing = "```svg\n<svg>\n<row><box id=\"a\" color=\"accent\">One</box><box id=\"b\">Two</box></row>\n<arrow from=\"a\" to=\"b\"/>\n</svg>\n```"
-        let rows: [[String: Any]] = (1...40).flatMap { number -> [[String: Any]] in
+        let environment = ProcessInfo.processInfo.environment
+        // A real conversation, as `mobile_transcript.py` makes its rows.
+        let given = try environment["PCODE_SCROLL_ROWS"].map {
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(filePath: $0))) as? [[String: Any]])
+        }
+        let rows: [[String: Any]] = given ?? (1...40).flatMap { number -> [[String: Any]] in
             var turn = Self.turn(number, paragraphs: 4)
             func file(_ name: String, _ bytes: Int) -> [String: Any] {
                 ["path": "/tmp/\(name)", "bytes": bytes, "stamp": "1", "width": 1600, "height": 1000]
@@ -310,12 +315,13 @@ import UIKit
             gateway.media.fetch = { file, _ in
                 try? await Task.sleep(for: .milliseconds(20))
                 guard file.kind == .image else { return .refused("No clip.") }
+                if given != nil, let data = try? Data(contentsOf: URL(filePath: file.path)) { return .data(data, total: data.count) }
                 let data = pictures[abs(file.path.hashValue) % pictures.count]
                 return .data(data, total: data.count)
             }
             gateway.media.fetchPoster = { file in pictures[abs(file.path.hashValue) % pictures.count] }
         }) { _, window, answer in
-            try await until { answer(1) != nil }
+            if given == nil { try await until { answer(1) != nil } } else { try await Task.sleep(for: .seconds(6)) }
             try await Task.sleep(for: .seconds(2))
             let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
             var report = ["content \(page.contentSize.height) texts \(views(UITextView.self, in: window).count)"]
