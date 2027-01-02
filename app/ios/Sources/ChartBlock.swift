@@ -11,7 +11,11 @@ struct ChartBlock: View {
 
     var body: some View {
         Group {
-            if isNear { PhoneChart(spec: spec) } else { Color.clear }
+            if isNear {
+                PhoneChart(spec: spec)
+            } else {
+                Color.clear.accessibilityElement().accessibilityLabel(spec.summary)
+            }
         }
         .frame(height: ChartFigure.height)
         .chartCard()

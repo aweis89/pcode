@@ -19,7 +19,7 @@ struct DrawingBlock: View {
 
     private struct Look: Equatable {
         let scheme: ColorScheme
-        let isAway, isNear: Bool
+        let isAway, isNear, isLarge: Bool
     }
 
     /// A drawing takes about 10 MB, so those far from the screen are let go of, the last ones later.
@@ -59,7 +59,7 @@ struct DrawingBlock: View {
             .accessibilityValue(drawing.words)
             .accessibilityAddTraits([.isImage, .isButton])
             // Again on coming back: iOS stops WebKit partway when the app leaves the screen.
-            .task(id: Look(scheme: scheme, isAway: phase == .background, isNear: isNear)) {
+            .task(id: Look(scheme: scheme, isAway: phase == .background, isNear: isNear, isLarge: isLarge)) {
                 guard isNear else {
                     // Its large view is open.
                     if !isLarge { picture = nil }
@@ -81,7 +81,9 @@ struct DrawingBlock: View {
         let key = "\(scheme) \(drawing.format)\n\(drawing.source)" as NSString
         if let known = Self.drawn.object(forKey: key) { return known }
         guard let made = await drawing.picture(
-            ThemedDrawing.phoneColors(isDark: scheme == .dark), scale: 3, isBacked: true) else { return nil }
+            ThemedDrawing.phoneColors(isDark: scheme == .dark), scale: 3, isBacked: true),
+            // One that was stopped partway must not be kept.
+            !Task.isCancelled else { return nil }
         let image = UIImage(cgImage: made, scale: CGFloat(made.width) / drawing.size.width, orientation: .up)
         Self.drawn.setObject(image, forKey: key, cost: made.bytesPerRow * made.height)
         return image

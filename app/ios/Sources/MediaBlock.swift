@@ -155,6 +155,10 @@ private struct PictureReveal: View {
                         GeometryReader { proxy in
                             reveal(in: proxy.size)
                         }
+                    } else {
+                        Color.clear.accessibilityElement()
+                            .accessibilityLabel("\(spec.before.spoken), \(spec.after.spoken)")
+                            .accessibilityAddTraits(.isImage)
                     }
                 }
                 .frame(maxWidth: size.width)
@@ -257,6 +261,12 @@ struct PictureTile: View {
             if isNear { button(in: room, size: size) } else { room.frame(maxWidth: size.width) }
         }
         .frame(minWidth: 44, minHeight: 44, alignment: .topLeading)
+        // Also while it is far: VoiceOver goes from one element to the next, however far that is.
+        .accessibilityElement()
+        .accessibilityLabel(caption.isEmpty ? file.name : caption)
+        .accessibilityValue(spoken)
+        .accessibilityAddTraits([.isImage, .isButton])
+        .accessibilityAction { act() }
         // Let go of while it is far out of sight: an answer can have dozens.
         .task(id: Look(file: file.id, place: place, isNear: isNear)) {
             guard isNear else { return picture = nil }
@@ -284,11 +294,6 @@ struct PictureTile: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityElement()
-        .accessibilityLabel(caption.isEmpty ? file.name : caption)
-        .accessibilityValue(spoken)
-        .accessibilityAddTraits([.isImage, .isButton])
-        .accessibilityAction { act() }
     }
 
     @ViewBuilder

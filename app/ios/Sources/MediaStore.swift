@@ -268,17 +268,21 @@ struct MediaCache {
     /// Remove the ones not looked at for longest, until the rest fit. Slow with many files.
     func prune() {
         let files = FileManager.default
+        func used(_ home: URL) -> Date {
+            (try? files.attributesOfItem(atPath: home.path))?[.modificationDate] as? Date ?? .distantPast
+        }
         let homes = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var kept = homes.map { home in
             let inside = (try? files.contentsOfDirectory(at: home, includingPropertiesForKeys: [.fileSizeKey])) ?? []
             let bytes = inside.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
-            let used = (try? files.attributesOfItem(atPath: home.path))?[.modificationDate] as? Date
-            return (home: home, bytes: bytes, used: used ?? .distantPast)
+            return (home: home, bytes: bytes, used: used(home))
         }.sorted { $0.used > $1.used }
         var total = kept.reduce(0) { $0 + $1.bytes }
         while total > limit, let oldest = kept.popLast() {
             // The newest stays, however large.
             guard !kept.isEmpty else { return }
+            // Looked at again since.
+            guard used(oldest.home) <= oldest.used else { continue }
             try? files.removeItem(at: oldest.home)
             total -= oldest.bytes
         }
