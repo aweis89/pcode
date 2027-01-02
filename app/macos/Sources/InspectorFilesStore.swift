@@ -299,8 +299,19 @@ final class InspectorFilesStore: ObservableObject {
         return defaults.bool(forKey: markdownReaderModeKey)
     }
 
+    /// Markdown files opened at a line, shown as source whatever the mode: the reader has no lines.
+    @Published private var markdownSourcePaths: Set<String> = []
+
+    /// Whether the active file shows as rendered Markdown.
+    var showsMarkdownReader: Bool {
+        guard let buffer = activeBuffer, buffer.isMarkdown else { return false }
+        return markdownReaderMode && !markdownSourcePaths.contains(buffer.path)
+    }
+
     @Published var markdownReaderMode: Bool = InspectorFilesStore.defaultMarkdownReaderMode() {
         didSet {
+            // Choosing a mode applies to every file.
+            markdownSourcePaths.removeAll()
             UserDefaults.standard.set(markdownReaderMode, forKey: Self.markdownReaderModeKey)
         }
     }
@@ -487,6 +498,8 @@ final class InspectorFilesStore: ObservableObject {
             if !isHeldByUser, activeBuffer?.isDirty != true {
                 openFile(path: resolved, line: ref.startLine, endLine: ref.endLine)
                 followedPaths.insert(resolved)
+                // The agent's line, not one the user asked for: keep their choice of view.
+                markdownSourcePaths.remove(resolved)
             }
         }
     }
@@ -516,7 +529,12 @@ final class InspectorFilesStore: ObservableObject {
         guard !resolved.isEmpty else { return nil }
         followedPaths.remove(resolved)
         // A line is one of the source.
-        if line != nil { showsPage(false, for: resolved) }
+        if line != nil {
+            showsPage(false, for: resolved)
+            if OpenFileBuffer.isMarkdownPath(resolved) { markdownSourcePaths.insert(resolved) }
+        } else {
+            markdownSourcePaths.remove(resolved)
+        }
 
         let normalizedLine = line.map { max(1, $0) }
         let highlightRange: ClosedRange<Int>? = {

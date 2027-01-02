@@ -21,7 +21,8 @@ struct SourceViewer: View {
     @State private var editorStatesByPath: [String: SourceEditorState] = [:]
     @State private var jumpCoordinator = SourceEditorJumpCoordinator()
     @State private var clipCoordinator = SourceEditorClipCoordinator()
-    @State private var lastAppliedJumpToken: UUID?
+    /// Each file's last jump. Coming back to a file keeps the reader's place instead of jumping again.
+    @State private var appliedJumpTokens: [String: UUID] = [:]
     @State private var hasTrailingOverflow = false
 
     private var isDark: Bool {
@@ -83,10 +84,9 @@ struct SourceViewer: View {
         .onDisappear {
             LSPCompletionPopup.dismiss()
         }
-        .onChange(of: store.activeFilePath) { newPath in
+        .onChange(of: store.activeFilePath) { _ in
             LSPCompletionPopup.dismiss()
             hasTrailingOverflow = false
-            jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
             clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
         }
@@ -99,7 +99,7 @@ struct SourceViewer: View {
             hasTrailingOverflow = false
             clipCoordinator.scheduleOverflowSync(forceNotify: true, resetTrackedWidth: true)
         }
-        .onChange(of: store.markdownReaderMode) { isReader in
+        .onChange(of: store.showsMarkdownReader) { isReader in
             LSPCompletionPopup.dismiss()
             if isReader {
                 hasTrailingOverflow = false
@@ -116,6 +116,7 @@ struct SourceViewer: View {
         .onChange(of: store.openBuffers.map(\.path)) { openPaths in
             let openSet = Set(openPaths)
             editorStatesByPath = editorStatesByPath.filter { openSet.contains($0.key) }
+            appliedJumpTokens = appliedJumpTokens.filter { openSet.contains($0.key) }
         }
         .onChange(of: activeBuffer?.pendingJumpToken) { _ in
             syncJumpIfNeeded()
@@ -239,7 +240,7 @@ struct SourceViewer: View {
                 }
                     .id("page:\(buffer.path)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if buffer.isMarkdown && store.markdownReaderMode {
+            } else if store.showsMarkdownReader {
                 let currentText = store.openBuffers.first(where: { $0.path == buffer.path })?.text ?? buffer.text
                 MarkdownReaderView(
                     markdown: currentText,
@@ -272,6 +273,8 @@ struct SourceViewer: View {
                 )
                 let language = CodeLanguage.detectLanguageFrom(url: URL(fileURLWithPath: buffer.path))
                 let config = makeEditorConfiguration(forPath: buffer.path)
+                let editorID = editorID(for: buffer)
+                let _ = jumpCoordinator.mountingEditorID = editorID
 
                 SourceEditor(
                     textBinding,
@@ -283,7 +286,7 @@ struct SourceViewer: View {
                     completionDelegate: store.lsp.completionProvider(forPath: buffer.path),
                     jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
                 )
-                .id("\(buffer.path)#\(store.reloadGeneration)")
+                .id(editorID)
                 .overlay(alignment: .trailing) {
                     if hasTrailingOverflow {
                         LinearGradient(
@@ -420,16 +423,21 @@ struct SourceViewer: View {
 
     // MARK: - Actions & Selection Sync
 
+    /// A file gets a new editor whenever its text is reloaded from disk.
+    private func editorID(for buffer: OpenFileBuffer) -> String {
+        "\(buffer.path)#\(store.reloadGeneration)"
+    }
+
     private func syncJumpIfNeeded() {
         guard let buffer = activeBuffer,
               let jumpLine = buffer.pendingJumpLine,
-              buffer.pendingJumpToken != lastAppliedJumpToken
+              buffer.pendingJumpToken != appliedJumpTokens[buffer.path]
         else { return }
-        if store.pagePaths.contains(buffer.path) || (buffer.isMarkdown && store.markdownReaderMode) {
+        if store.pagePaths.contains(buffer.path) || store.showsMarkdownReader {
             // Defer jump until SourceEditor is mounted (e.g. when switching back to Source).
             return
         }
-        lastAppliedJumpToken = buffer.pendingJumpToken
+        appliedJumpTokens[buffer.path] = buffer.pendingJumpToken
         let positions: [CursorPosition]
         if let range = buffer.highlightedLineRange, range.upperBound > range.lowerBound {
             positions = [
@@ -443,8 +451,10 @@ struct SourceViewer: View {
         }
         var currentState = editorStatesByPath[buffer.path] ?? SourceEditorState()
         currentState.cursorPositions = positions
+        // The editor scrolls back to a saved position on its next update, undoing the jump.
+        currentState.scrollPosition = nil
         editorStatesByPath[buffer.path] = currentState
-        jumpCoordinator.jump(to: positions, for: buffer.path)
+        jumpCoordinator.jump(to: positions, in: editorID(for: buffer))
     }
 
     private func reportSelectionToStore(_ positions: [CursorPosition]?, for path: String) {
@@ -1659,38 +1669,75 @@ private struct QuickOpenSearchField: NSViewRepresentable {
 }
 
 /// Coordinator that bridges programmatic jump-to-line requests onto `TextViewController`,
-/// scrolling the target line range into view immediately on attach or update.
+/// scrolling the target line into view once the editor it is meant for is on screen.
 @MainActor
 private final class SourceEditorJumpCoordinator: TextViewCoordinator {
+    /// The editor the viewer is building, so a new controller knows which one it belongs to.
+    var mountingEditorID: String?
     private weak var controller: TextViewController?
-    private var pendingJump: (path: String, positions: [CursorPosition])?
+    private var controllerEditorID: String?
+    private var pendingJump: (editorID: String, positions: [CursorPosition])?
+
+    private static let layoutRetryDelay: TimeInterval = 0.05
+    private static let maxLayoutRetries = 40
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
-        if let pendingJump {
-            self.pendingJump = nil
-            let positions = pendingJump.positions
-            DispatchQueue.main.async { [weak controller] in
-                controller?.setCursorPositions(positions, scrollToVisible: true)
+        controllerEditorID = mountingEditorID
+        schedulePendingJump()
+    }
+
+    /// Nothing to drop: an editor goes away after its replacement is prepared, so clearing
+    /// `controller` here would lose the new one.
+    func destroy() {}
+
+    func jump(to positions: [CursorPosition], in editorID: String) {
+        pendingJump = (editorID: editorID, positions: positions)
+        schedulePendingJump()
+    }
+
+    /// On a later turn, when the editor has its text and SwiftUI has mounted it.
+    private func schedulePendingJump() {
+        guard pendingJump != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.applyPendingJump(retries: Self.maxLayoutRetries) }
+    }
+
+    private func applyPendingJump(retries: Int) {
+        // Another file's editor: the right one picks the jump up in `prepareCoordinator`.
+        guard let pendingJump, let controller, controllerEditorID == pendingJump.editorID else { return }
+        guard let scrollView = controller.scrollView, scrollView.window != nil,
+              scrollView.contentView.bounds.height > 0
+        else {
+            guard retries > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.layoutRetryDelay) { [weak self] in
+                self?.applyPendingJump(retries: retries - 1)
             }
+            return
         }
+        self.pendingJump = nil
+        controller.setCursorPositions(pendingJump.positions)
+        revealSelectionStart(in: controller, scrollView: scrollView)
     }
 
-    func destroy() {
-        controller = nil
-    }
-
-    func clearPendingIfNotMatching(path: String?) {
-        if let pending = pendingJump, pending.path != path {
-            pendingJump = nil
-        }
-    }
-
-    func jump(to positions: [CursorPosition], for path: String) {
-        if let controller {
-            controller.setCursorPositions(positions, scrollToVisible: true)
-        } else {
-            pendingJump = (path: path, positions: positions)
+    /// The library's own `scrollToVisible` does nothing unless the editor has keyboard focus,
+    /// which a click on a link elsewhere leaves where it was.
+    private func revealSelectionStart(in controller: TextViewController, scrollView: NSScrollView) {
+        guard let textView = controller.textView,
+              let start = textView.selectionManager.textSelections.first?.range.location
+        else { return }
+        let clipView = scrollView.contentView
+        // Heights of wrapped lines are estimates until they are laid out, so the line can move
+        // as the view gets there.
+        for _ in 0..<8 {
+            guard let line = textView.layoutManager.rectForOffset(start) else { return }
+            let visible = clipView.bounds
+            if line.minY >= visible.minY, line.maxY <= visible.maxY { return }
+            // A third of the way down, leaving more room for what follows the line.
+            var target = visible
+            target.origin = CGPoint(x: 0, y: line.minY - visible.height / 3)
+            clipView.scroll(to: clipView.constrainBoundsRect(target).origin)
+            scrollView.reflectScrolledClipView(clipView)
+            textView.layoutManager.layoutLines()
         }
     }
 }
