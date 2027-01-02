@@ -61,6 +61,12 @@ TEST_RUNNER_PCODE_SCROLL_BENCH=/tmp/scroll.txt ONLY='TranscriptOpeningTests/scro
 `PCODE_SCROLL_ROWS` names a JSON file with the rows of a real conversation (`Transcript.rows`, with
 each answer's `media`) to scroll instead. Made-up ones hid that text, and not media, cost the most.
 
+Then measure on a phone. A fling runs on its efficiency cores, where three pieces in one frame took
+7 ms that a Mac's simulator never showed. `xctrace record --device <UDID> --template "Animation
+Hitches"` says which frames were late, and its `time-profile` what ran in them. Check that there are
+about 120 `hitches-updates` a second: with the phone locked or another app in front there are none,
+which reads as perfect.
+
 ## On an iPhone or iPad
 
 By default `make ios-device` updates every reachable paired iPhone and iPad. Set `PCODE_IOS_DEVICE` to a name or UDID to update just one.
@@ -185,9 +191,10 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   view in the page's tree for each frame of a scroll, in sight or not: 7 ms for a conversation of
   260 texts, where a page of two takes 1.6. So each item has a SwiftUI tree of its own
   (`HostedItem`), and it and each text in it leave the window while far away (`Holder`). They are
-  kept, as making them again is what takes long, and come back a few a frame, or at once if they
-  would show (`PageWatch`). Charts, drawings, comparisons and pictures also let go of what they drew
-  and hold their exact place (`tracksNearness`). Nothing leaves while VoiceOver runs. What needs
+  kept, as making them again is what takes long, and come back one a frame, or at once if they
+  would show (`PageWatch`). A picture is let go of while far too, by a view that loads it without
+  SwiftUI (`NearPicture`): as state, it had its surroundings made again three times in the middle
+  of a scroll. Nothing leaves while VoiceOver runs. What needs
   the page's scroll view (`.scrollView`, `onScrollVisibilityChange`) finds none inside an item.
 - **State that changes as a scroll starts or stops must not be read by the page's `body`** (`Motion`).
   Items are equatable, so that the page can change without them.
