@@ -5,6 +5,8 @@ import UIKit
 /// can have dozens. It comes and goes without SwiftUI, which would make its surroundings again each
 /// time, in the middle of a scroll.
 struct NearPicture: UIViewRepresentable {
+    /// Which version of which file it is.
+    let id: String
     /// Nil until the file is here.
     let place: URL?
     /// For its longer side.
@@ -21,9 +23,10 @@ struct NearPicture: UIViewRepresentable {
         private(set) var isNear = false
         fileprivate var wanted: () -> Void = {}
         fileprivate var read: (Bool) -> Void = { _ in }
-        private var file: (place: URL?, maxPixels: Int) = (nil, 0)
+        private var file: (id: String, place: URL?, maxPixels: Int) = ("", nil, 0)
         private var decoding: Task<Void, Never>?
         private var ink: CGFloat?
+        fileprivate weak var watch: PageWatch?
 
         init() {
             super.init(frame: .zero)
@@ -33,6 +36,11 @@ struct NearPicture: UIViewRepresentable {
 
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not from a nib") }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { watch?.checkSoon() }
+        }
+
         func setNear(_ isNear: Bool) {
             guard isNear != self.isNear else { return }
             self.isNear = isNear
@@ -41,10 +49,14 @@ struct NearPicture: UIViewRepresentable {
             load()
         }
 
-        fileprivate func show(_ place: URL?, maxPixels: Int) {
-            guard place != file.place || maxPixels != file.maxPixels else { return }
-            file = (place, maxPixels)
+        fileprivate func show(_ id: String, at place: URL?, maxPixels: Int) {
+            guard id != file.id || place != file.place || maxPixels != file.maxPixels else { return }
+            let isGone = id != file.id || place == nil && file.place != nil
+            file = (id, place, maxPixels)
             load()
+            // It changed while it is near. Not while SwiftUI is still updating.
+            guard isNear, isGone else { return }
+            Task { [weak self] in if let self, isNear, file.id == id { wanted() } }
         }
 
         private func load() {
@@ -75,14 +87,15 @@ struct NearPicture: UIViewRepresentable {
 
     func makeUIView(context: Context) -> View {
         let view = View()
-        context.environment.pageWatch?.add(view)
+        view.watch = context.environment.pageWatch
+        view.watch?.add(view)
         return view
     }
 
     func updateUIView(_ view: View, context: Context) {
         (view.wanted, view.read) = (wanted, read)
         view.contentMode = fills ? .scaleAspectFill : .scaleAspectFit
-        view.show(place, maxPixels: maxPixels)
+        view.show(id, at: place, maxPixels: maxPixels)
         // Nothing scrolls it away, so it is near. Not while SwiftUI is still updating.
         if context.environment.pageWatch == nil, !view.isNear { Task { view.setNear(true) } }
     }

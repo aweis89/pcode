@@ -246,7 +246,7 @@ struct PictureTile: View {
                 .aspectRatio(size, contentMode: .fit)
                 .overlay {
                     NearPicture(
-                        place: place, maxPixels: Int(min(2400, max(size.width, size.height) * displayScale)),
+                        id: file.id, place: place, maxPixels: Int(min(2400, max(size.width, size.height) * displayScale)),
                         fills: thumbnailSide != nil
                     ) {
                         gateway.media.recall(file)

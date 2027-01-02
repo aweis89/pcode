@@ -269,6 +269,28 @@ import UIKit
         }
     }
 
+    @Test func aPictureThatChangedWhileItShowsIsFetchedAgain() async throws {
+        func rows(_ stamp: String) -> [[String: Any]] {
+            [["id": "ask 1", "kind": "prompt", "text": "Question"],
+             ["id": "answer 1", "kind": "answer", "final": true, "text": "Answer 1 begins.\n\n![a](/tmp/a.png)",
+              "media": [["path": "/tmp/a.png", "bytes": 9, "stamp": stamp, "width": 160, "height": 100]]]]
+        }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 10)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 16, height: 10)) }
+        var asked: [String?] = []
+        try await open(rows("1"), prepare: { gateway in
+            gateway.media.fetch = { file, _ in
+                asked.append(file.stamp)
+                return .data(picture, total: picture.count)
+            }
+        }) { mac, window, _ in
+            @MainActor func shown() -> Bool { views(NearPicture.View.self, in: window).contains { $0.image != nil } }
+            try await until { shown() }
+            #expect(asked == ["1"])
+            mac.push(["type": "rows", "session": "s", "rows": rows("2")])
+            try await until { asked == ["1", "2"] && shown() }
+        }
+    }
+
     private static let long = (1...30).flatMap { number -> [[String: Any]] in
         var turn = turn(number, paragraphs: 6)
         turn[1]["text"] = (turn[1]["text"] as! String) + "\n\n" + (1...12).map { "- Point \($0) of \(number)" }.joined(separator: "\n")

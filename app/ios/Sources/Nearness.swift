@@ -44,7 +44,7 @@ extension Watched {
     private var link: CADisplayLink?
     /// The next one last.
     private var waiting: [Waiting] = []
-    private var looked: (offset: CGFloat, size: CGSize)?
+    private var looked: (offset: CGFloat, size: CGSize, room: CGSize)?
 
     override init() {
         super.init()
@@ -61,7 +61,7 @@ extension Watched {
     /// The page moved, or what is on it did.
     func update() {
         guard let page else { return }
-        if let looked, looked.size == page.contentSize,
+        if let looked, looked.size == page.contentSize, looked.room == page.bounds.size,
            abs(looked.offset - page.contentOffset.y) < page.bounds.height * Self.stride { return }
         look()
     }
@@ -81,19 +81,24 @@ extension Watched {
 
     /// Finds what has to change. What shows does at once, and the rest waits its turn.
     private func look() {
-        guard let page else { return }
-        looked = (page.contentOffset.y, page.contentSize)
-        var changes = changes()
+        // Before it is laid out nothing can be judged. `update` comes once it is.
+        guard let page, isLaidOut else { return }
+        looked = (page.contentOffset.y, page.contentSize, page.bounds.size)
+        var changes = changes(), bringsOthers = false
         // An item brings the texts in it.
         for _ in 0..<2 {
             let shown = changes.filter { $0.isNear && $0.pages == 0 }
             guard !shown.isEmpty else { break }
-            for change in shown { apply(change) }
+            for change in shown {
+                apply(change)
+                if (change.view as? Holder)?.holdsOthers == true { bringsOthers = true }
+            }
             changes = self.changes()
         }
         waiting = changes.sorted { $0.isNear == $1.isNear ? $0.pages > $1.pages : !$0.isNear }
             .map { Waiting(view: $0.view, isNear: $0.isNear) }
-        if !waiting.isEmpty { run() }
+        // What came with an item may have to be laid out before it can be judged.
+        if bringsOthers { checkSoon() } else if !waiting.isEmpty { run() }
     }
 
     /// One a frame: on a phone each takes 2 to 4 ms of the 8 there are.
@@ -106,11 +111,14 @@ extension Watched {
             if (view as? Holder)?.holdsOthers == true { looked = nil }
             return
         }
-        // With no page in a window there is nothing to do either. It is set again once there is.
-        guard looked != nil || page?.window == nil else { return }
+        // Not when told to look again meanwhile, unless there is no page to look at: `update` or
+        // `checkSoon` comes once there is.
+        guard looked != nil || !isLaidOut else { return }
         link?.invalidate()
         link = nil
     }
+
+    private var isLaidOut: Bool { page.map { $0.window != nil && $0.bounds.height > 0 } ?? false }
 
     private typealias Change = (view: any Watched, isNear: Bool, pages: CGFloat)
 
@@ -172,6 +180,12 @@ private struct Nearness: ViewModifier {
             let isBusy = false
             private(set) var isNear = false
             var found: ((Bool) -> Void)?
+            weak var watch: PageWatch?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                if window != nil { watch?.checkSoon() }
+            }
 
             func setNear(_ isNear: Bool) {
                 self.isNear = isNear
@@ -182,6 +196,7 @@ private struct Nearness: ViewModifier {
         func makeUIView(context: Context) -> View {
             let view = View()
             view.isUserInteractionEnabled = false
+            view.watch = watch
             watch.add(view)
             return view
         }
