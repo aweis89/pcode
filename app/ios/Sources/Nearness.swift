@@ -14,9 +14,15 @@ extension EnvironmentValues {
     /// How many pages from the screen it has to be ready.
     var reach: CGFloat { get }
     var isNear: Bool { get }
-    /// Whether it has to stay as it is.
+    /// Whether it has to be ready wherever it is.
     var isBusy: Bool { get }
+    /// Whether it may be let go of now.
+    var canLeave: Bool { get }
     func setNear(_ isNear: Bool)
+}
+
+extension Watched {
+    var canLeave: Bool { !isBusy }
 }
 
 /// Tells what is on a page whether it is near the screen, as the page scrolls. What takes time is
@@ -27,7 +33,7 @@ extension EnvironmentValues {
     /// How much further off than `reach` something is let go of, so that it isn't at each turn.
     private static let slack: CGFloat = 0.75
 
-    weak var page: UIScrollView?
+    weak var page: UIScrollView? { didSet { checkSoon() } }
     private let watched = NSHashTable<UIView>.weakObjects()
     private var link: CADisplayLink?
 
@@ -50,7 +56,8 @@ extension EnvironmentValues {
             let changes = changes()
             let shown = changes.filter { $0.pages == 0 }
             for change in shown { apply(change) }
-            if changes.count > shown.count { checkSoon() }
+            // Also after these, whose insides may not be laid out yet.
+            if !changes.isEmpty { checkSoon() }
             if shown.isEmpty { return }
         }
     }
@@ -68,7 +75,8 @@ extension EnvironmentValues {
         for (index, change) in changes.enumerated() where index < Self.atOnce || change.isNear && change.pages == 0 {
             apply(change)
         }
-        guard changes.isEmpty, page?.window != nil else { return }
+        // With no page in a window there is nothing to do either. It is set again once there is.
+        guard changes.isEmpty else { return }
         link?.invalidate()
         link = nil
     }
@@ -76,13 +84,16 @@ extension EnvironmentValues {
     private typealias Change = (view: any Watched, isNear: Bool, pages: CGFloat)
 
     private func apply(_ change: Change) {
-        change.view.setNear(change.isNear)
-        guard !change.isNear, let held = (change.view as? Holder)?.held else { return }
-        // All in it would come back at once. Out of the window, letting go of it takes no time.
-        for case let inner as any Watched in watched.allObjects
-        where inner.isNear && !inner.isBusy && inner !== change.view && inner.isDescendant(of: held) {
-            inner.setNear(false)
-        }
+        guard !change.isNear, let held = (change.view as? Holder)?.held else { return change.view.setNear(change.isNear) }
+        let inside = watched.allObjects.compactMap { $0 as? any Watched }
+            .filter { $0.isNear && $0 !== change.view && $0.isDescendant(of: held) }
+        // SwiftUI may not hear of it once out of the window, and would keep the pictures. So these first,
+        // and the whole on a later frame.
+        let drawn = inside.filter { !($0 is Holder) }
+        guard drawn.isEmpty else { return drawn.forEach { $0.setNear(false) } }
+        change.view.setNear(false)
+        // All the texts would come back at once. Out of the window, letting go of them takes no time.
+        for text in inside where text.canLeave { text.setNear(false) }
     }
 
     /// What isn't as it should be, and how many pages from the screen it is.
@@ -96,7 +107,7 @@ extension EnvironmentValues {
             let place = view.convert(view.bounds, to: page)
             let pages = max(0, seen.minY - place.maxY, place.minY - seen.maxY) / seen.height
             if view.isNear {
-                return isRead || view.isBusy || pages <= view.reach + Self.slack ? nil : (view, false, pages)
+                return isRead || pages <= view.reach + Self.slack || !view.canLeave ? nil : (view, false, pages)
             }
             return isRead || view.isBusy || pages <= view.reach ? (view, true, pages) : nil
         }
@@ -164,6 +175,7 @@ class Holder: UIView, Watched {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     var isBusy: Bool { false }
+    var canLeave: Bool { !isBusy }
 
     func setNear(_ isNear: Bool) {
         guard isNear != self.isNear else { return }
@@ -201,6 +213,12 @@ struct HostedItem<Content: View & Equatable>: UIViewRepresentable, Equatable {
         let controller: UIHostingController<AnyView>
         var isGrowing = false
         override var isBusy: Bool { isGrowing }
+        /// Not from under a sheet, nor with a selection in it.
+        override var canLeave: Bool { !isBusy && controller.presentedViewController == nil && !Self.isInUse(held) }
+
+        private static func isInUse(_ view: UIView) -> Bool {
+            view.subviews.contains { ($0 as? Holder)?.canLeave == false || isInUse($0) }
+        }
 
         init(_ root: AnyView) {
             controller = UIHostingController(rootView: root)
@@ -218,7 +236,7 @@ struct HostedItem<Content: View & Equatable>: UIViewRepresentable, Equatable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, isNear, controller.parent == nil else { return }
+            guard window != nil, isNear else { return }
             adopt()
             controller.didMove(toParent: controller.parent)
         }
@@ -226,7 +244,7 @@ struct HostedItem<Content: View & Equatable>: UIViewRepresentable, Equatable {
         private func adopt() {
             var next = self.next
             while let now = next, !(now is UIViewController) { next = now.next }
-            (next as? UIViewController)?.addChild(controller)
+            if let parent = next as? UIViewController, parent !== controller.parent { parent.addChild(controller) }
         }
     }
 

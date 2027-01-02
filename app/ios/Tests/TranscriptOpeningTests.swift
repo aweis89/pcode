@@ -297,6 +297,22 @@ import UIKit
         }
     }
 
+    @Test func aSelectionStaysWhileItsTextIsFarAway() async throws {
+        try await open(Self.long) { _, window, answer in
+            try await until { answer(1) != nil }
+            try await Task.sleep(for: .seconds(1))
+            let page = try #require(views(UIScrollView.self, in: window).first { !($0 is UITextView) && $0.contentSize.height > 5000 })
+            page.contentOffset.y = page.contentSize.height - page.bounds.height
+            try await Task.sleep(for: .milliseconds(300))
+            let text = try #require(answer(30))
+            text.selectedRange = NSRange(location: 0, length: 6)
+            page.contentOffset.y = 0
+            try await Task.sleep(for: .seconds(3))
+            #expect(text.window != nil && text.selectedRange.length == 6)
+            #expect(answer(20)?.window == nil)
+        }
+    }
+
     @Test func whatIsFarFromTheScreenIsLaidOutForANewWidth() async throws {
         try await open(Self.long) { _, window, answer in
             try await until { answer(1) != nil }

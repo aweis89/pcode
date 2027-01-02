@@ -413,6 +413,8 @@ private struct FileCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .task(id: file.id) { gateway.media.recall(file) }
+        // Or it would open by itself once the reader comes back.
+        .onChange(of: isNear) { if !isNear { isWanted = false } }
         .onChange(of: state) { _, now in
             guard isWanted, case .ready(let place) = now else { return }
             isWanted = false

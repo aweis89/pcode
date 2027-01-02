@@ -33,6 +33,13 @@ struct TranscriptText: View {
     var colors: [CodeColors.Span] = []
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.quoteSource) private var source
+    @Environment(\.thoughtIndent) private var thoughtIndent
+
+    /// As it is drawn: steps are set smaller than answers, and thoughts smaller still.
+    static func drawn(_ style: UIFont.TextStyle, isStep: Bool, isThought: Bool) -> UIFont.TextStyle {
+        isThought ? .footnote : isStep && style == .body ? .subheadline : style
+    }
 
     var body: some View {
         SelectableText(
@@ -41,7 +48,8 @@ struct TranscriptText: View {
             // For a list's marker. Asking the text view has it lay its text out again each time.
             .alignmentGuide(.firstTextBaseline) { _ in
                 let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
-                return UIFont.preferredFont(forTextStyle: style, compatibleWith: traits).ascender
+                let drawn = Self.drawn(style, isStep: source == .activity, isThought: thoughtIndent != nil)
+                return UIFont.preferredFont(forTextStyle: drawn, compatibleWith: traits).ascender
             }
     }
 
@@ -57,7 +65,7 @@ struct SelectableText: UIViewRepresentable {
         weak var coordinator: Coordinator?
         /// Being written out, or with a selection that leaving would end.
         override var isBusy: Bool {
-            coordinator?.reveal?.isLive == true || text.isFirstResponder || text.selectedRange.length > 0
+            coordinator?.reveal?.isActive == true || text.isFirstResponder || text.selectedRange.length > 0
         }
     }
 
@@ -128,7 +136,7 @@ struct SelectableText: UIViewRepresentable {
     private func styled(
         for traits: UITraitCollection, isStep: Bool, isThought: Bool, ink: UIColor, links: SourceLinks
     ) -> NSAttributedString {
-        let style = isThought ? .footnote : isStep && style == .body ? .subheadline : style
+        let style = TranscriptText.drawn(style, isStep: isStep, isThought: isThought)
         let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
         let text = links.applied(to: text)
         var result = text
