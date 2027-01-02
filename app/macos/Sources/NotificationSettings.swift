@@ -207,7 +207,7 @@ struct NotificationSettingsPane: View {
                 .padding(.leading, 18)
                 .settingsAnchor("notifications.questionPosition")
             } footer: {
-                Text("A question from any session drops down as one line at the top of the screen. Point at it to answer without opening Pcode. Turn this off to get cards and macOS alerts instead.")
+                Text("A question from any session drops down as a short preview at the top of the screen. Point at it to answer without opening Pcode. Turn this off to get cards and macOS alerts instead.")
                     .settingsFooter()
             }
             Section {

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Questions from any session, at the top of the screen and over whatever app is in front.
 ///
-/// A question arrives as one line, so it covers little of what is being read. Resting the mouse
+/// A question arrives as a short preview, so it covers little of what is being read. Resting the mouse
 /// on it opens the card for as long as the mouse stays; a click or the global shortcut keeps it
 /// open. The line counts any others waiting, and the open card lists them below its answers.
 ///
@@ -258,7 +258,7 @@ final class QuestionPanel {
 @MainActor
 final class QuestionDisclosure: ObservableObject {
     enum State {
-        /// One line.
+        /// A compact preview.
         case line
         /// The card, for as long as the mouse rests on it.
         case peek
@@ -309,7 +309,7 @@ final class QuestionDisclosure: ObservableObject {
         if state == .peek { hold() }
     }
 
-    /// Back to one line. A mouse still on it has to leave before it opens the card again.
+    /// Back to the preview. A mouse still on it has to leave before it opens the card again.
     func fold() { move(to: .line) }
 
     /// Keep the card open for the next question after an answer. False if it should fold.
@@ -370,7 +370,7 @@ enum QuestionStack {
 struct QuestionPanelView: View {
     /// A card sliding in under a click meant for something else must not take it as an answer.
     static let armDelay: Duration = .milliseconds(400)
-    static let lineHeight: CGFloat = 54
+    static let previewHeight: CGFloat = 78
     /// From the card's edge to its text.
     static let textInset: CGFloat = 16
 
@@ -397,7 +397,7 @@ struct QuestionPanelView: View {
                 card(event)
                     .id(event.id)
                     // Out from under the menu bar, or in place of the one just answered.
-                    .offset(y: shownID == event.id || reduceMotion || open ? 0 : -Self.lineHeight - 8)
+                    .offset(y: shownID == event.id || reduceMotion || open ? 0 : -Self.previewHeight - 8)
                     .opacity(shownID == event.id ? 1 : 0)
                     .allowsHitTesting(armedID == event.id)
             }
@@ -444,7 +444,7 @@ struct QuestionPanelView: View {
                 details(event, hidden: hidden).transition(.opacity)
                 others.transition(.opacity)
             } else {
-                line(event, hidden: hidden).frame(height: Self.lineHeight)
+                preview(event, hidden: hidden)
             }
         }
         .pcodeCardSurface(.appOrDefault)
@@ -453,7 +453,7 @@ struct QuestionPanelView: View {
         .accessibilityLabel("Question from Pcode")
     }
 
-    /// Lights up twice as a question comes in, which one line alone could let you miss.
+    /// Lights up twice as a question comes in, which the preview alone could let you miss.
     private var glow: some View {
         shape.stroke(Color.accentColor, lineWidth: 5).blur(radius: 7)
             .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : glows) { view, light in
@@ -466,19 +466,23 @@ struct QuestionPanelView: View {
             }
     }
 
-    private func line(_ event: SessionAttention, hidden: Bool) -> some View {
+    private func origin(_ event: SessionAttention, hidden: Bool) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 14)).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            Text(verbatim: hidden ? "Pcode has a question" : source(event))
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .help(hidden ? "" : source(event))
+    }
+
+    private func preview(_ event: SessionAttention, hidden: Bool) -> some View {
         let waiting = watcher.panelQuestions.count - 1
-        return HStack(spacing: 8) {
-            Button { disclosure.hold() } label: {
+        return Button { disclosure.hold() } label: {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if !hidden {
-                            Text(verbatim: title(event)).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                        }
-                        Text(verbatim: hidden ? "Pcode has a question" : question(event))
-                            .font(.system(size: 13.5, weight: .medium))
-                    }
-                    .lineLimit(1)
+                    origin(event, hidden: hidden)
                     Spacer(minLength: 0)
                     if waiting > 0 {
                         Text("\(waiting) more").font(.system(size: 11.5)).monospacedDigit()
@@ -487,15 +491,17 @@ struct QuestionPanelView: View {
                     }
                     QuestionFoldMark(open: false, shortcut: shortcut)
                 }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
+                .padding(.trailing, 24)
+                if !hidden {
+                    QuestionPreview(draft: watcher.draft(for: event))
+                }
             }
-            .buttonStyle(.plain)
-            .help(hidden ? "Open the question" : source(event))
-            .accessibilityHint("Opens the answers")
-            closeButton(event)
+            .padding(.horizontal, Self.textInset).padding(.top, 8).padding(.bottom, 11)
+            .contentShape(Rectangle())
         }
-        .padding(.leading, Self.textInset).padding(.trailing, 10)
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the answers")
+        .overlay(alignment: .topTrailing) { closeButton(event).padding(.top, 8).padding(.trailing, 10) }
     }
 
     private func closeButton(_ event: SessionAttention) -> some View {
@@ -522,16 +528,14 @@ struct QuestionPanelView: View {
 
     private func header(_ event: SessionAttention, hidden: Bool) -> some View {
         HStack(spacing: 8) {
-            Text(verbatim: hidden ? "Pcode has a question" : title(event))
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).help(hidden ? "" : source(event))
+            origin(event, hidden: hidden)
             Spacer(minLength: 4)
             Button { disclosure.fold() } label: {
                 QuestionFoldMark(open: true, shortcut: shortcut)
             }
             .buttonStyle(.plain)
-            .help("Fold to one line")
-            .accessibilityLabel("Fold to one line")
+            .help("Collapse question")
+            .accessibilityLabel("Collapse question")
             closeButton(event)
         }
         .padding(.leading, Self.textInset).padding(.trailing, 10).padding(.top, 8)
@@ -543,15 +547,9 @@ struct QuestionPanelView: View {
                 Button("Show Question") { watcher.revealedQuestionID = event.id }
                     .padding(.horizontal, Self.textInset).padding(.vertical, 8)
             } else {
-                if let context = event.questionContext {
-                    Text(verbatim: context)
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, Self.textInset).padding(.vertical, 4)
-                }
                 QuestionForm(
                     draft: watcher.draft(for: event), maxAnswersHeight: 380, keysLive: disclosure.keysLive,
-                    typingChanged: { disclosure.typing = $0 })
+                    presentation: .panel(context: event.questionContext), typingChanged: { disclosure.typing = $0 })
                     .padding(.horizontal, Self.textInset - QuestionMetrics.inset)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -560,14 +558,15 @@ struct QuestionPanelView: View {
                     draft: watcher.draft(for: event), hidden: hidden, held: disclosure.state == .held,
                     typing: disclosure.typing)
             }
-            .padding(.horizontal, Self.textInset).padding(.top, 6).padding(.bottom, 12)
+            .padding(.horizontal, Self.textInset).padding(.vertical, 11)
+            .background(Color.primary.opacity(0.035))
         }
     }
 
     private func footer(_ event: SessionAttention) -> some View {
         HStack(spacing: 14) {
-            Button("Open Session") { watcher.open(event) }
-            Menu("Remind Me") {
+            Button("Open Session", systemImage: "arrow.up.forward.square") { watcher.open(event) }
+            Menu("Remind Me", systemImage: "clock") {
                 ForEach([5, 15, 60], id: \.self) { minutes in
                     Button("In \(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
                 }
@@ -607,6 +606,17 @@ struct QuestionPanelView: View {
             }
             .padding(Self.textInset - QuestionMetrics.inset)
         }
+    }
+}
+
+/// Follow the active step even if the answer was started in the session.
+private struct QuestionPreview: View {
+    @ObservedObject var draft: QuestionDraft
+
+    var body: some View {
+        Text(verbatim: draft.current.question)
+            .font(.system(size: 14, weight: .semibold)).lineSpacing(1)
+            .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
 }
 
