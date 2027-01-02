@@ -120,7 +120,7 @@ struct SentMessage: Equatable {
                 files.append(File(id: files.count, name: name, isImage: false))
                 return name
             }
-            // Below the text they are shown anyway, so a line of nothing else goes.
+            // Above the text they are shown anyway, so a line of nothing else goes.
             if hasFiles, line.replacing(path, with: "").allSatisfy(\.isWhitespace) { continue }
             lines.append(rest)
         }

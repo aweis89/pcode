@@ -1245,6 +1245,15 @@ struct PromptBubble: View {
     var body: some View {
         let answers = AnsweredQuestion.parse(text)
         VStack(alignment: .leading, spacing: 6) {
+            // Above the words, as in the message box.
+            let images = files.filter(\.isImage)
+            if !images.isEmpty { PromptPictures(images: images) }
+            ForEach(files.filter { !$0.isImage }) { file in
+                Label(file.name, systemImage: "doc")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             ForEach(Array(quotes.enumerated()), id: \.offset) { _, quote in
                 SentQuote(quote).padding(.vertical, 2)
             }
@@ -1260,14 +1269,6 @@ struct PromptBubble: View {
                     Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
                         .font(.footnote.weight(.medium))
                 }
-            }
-            let images = files.filter(\.isImage)
-            if !images.isEmpty { PromptPictures(images: images) }
-            ForEach(files.filter { !$0.isImage }) { file in
-                Label(file.name, systemImage: "doc")
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
         }
         .padding(.horizontal, 14)
