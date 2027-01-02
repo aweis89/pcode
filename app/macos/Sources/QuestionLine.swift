@@ -245,7 +245,7 @@ private struct FoldedQuestionButton: View {
             // Older histories can lack the original tool arguments. Keep the
             // question reachable without pinning the form above the editor.
             .popover(isPresented: $fallback) {
-                QuestionForm(draft: draft).padding(6).frame(width: 390)
+                QuestionForm(draft: draft, context: event.questionContext).padding(6).frame(width: 390)
             }
             .claimsQuestionShortcut(for: event, watcher: watcher, toggle: openFallback)
         }
