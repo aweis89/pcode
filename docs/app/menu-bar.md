@@ -33,6 +33,14 @@ Spotlight, a keyboard shortcut, Siri, or your own automations:
 | **Approve Request** | Shows what a session wants to do and allows it once you confirm |
 | **Open Session** | Shows a session in Pcode |
 
+To start work by voice, say "New prompt in Pcode for" and the name of a project.
+Siri asks what the agent should do, and starts it in the background. Leave out the
+project and Siri asks for that too.
+
+The iPhone app has **Start Session** as well, also for the Action button. It starts
+the session on the Mac the app is connected to, without opening Pcode. If your Mac
+can't be reached, the prompt is kept in the app's session list to try again.
+
 For example, a shortcut that takes the selected text and runs **Start Session**
 sends a bug report from any app straight to an agent.
 

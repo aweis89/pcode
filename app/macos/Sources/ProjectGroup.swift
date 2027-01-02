@@ -142,6 +142,13 @@ struct ProjectGroup: Identifiable {
 
     var abbreviatedPath: String { Paths.abbreviate(path) }
 
+    /// When something last happened in one of its listed sessions.
+    var lastActive: Date {
+        let panes = openPanes.map { $0.lastResponseDate ?? $0.createdAt }
+        let sessions = recentSessions.compactMap(\.updatedDate) + hostedSessions.compactMap(\.updatedDate)
+        return (panes + sessions).max() ?? .distantPast
+    }
+
     var starredOpenPanes: [SessionPane] {
         openPanes.filter { pane in pane.sessionID.map(starredSessionIDs.contains) == true }
     }

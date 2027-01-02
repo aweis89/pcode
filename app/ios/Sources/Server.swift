@@ -250,6 +250,7 @@ final class ServerStore {
 
     func remove(_ server: Server) {
         keychain.delete(server.id.uuidString)
+        defaults.removeObject(forKey: Gateway.projectsKey(server.id))
         servers.removeAll { $0.id == server.id }
         if selected?.id == server.id { selected = servers.first }
         save()

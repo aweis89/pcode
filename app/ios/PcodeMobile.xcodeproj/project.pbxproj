@@ -57,6 +57,7 @@
 		AC10500000000000000000C7 /* Shared Usage */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Usage"; path = ../shared/Usage; sourceTree = "<group>"; };
 		ACD1C70000000000000000F3 /* Shared CI */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared CI"; path = ../shared/CI; sourceTree = "<group>"; };
 		ACD1C70000000000000000F4 /* Shared Code */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Code"; path = ../shared/Code; sourceTree = "<group>"; };
+		ACD1C70000000000000000F5 /* Shared Intents */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Intents"; path = ../shared/Intents; sourceTree = "<group>"; };
 		ACD1C70000000000000000F2 /* Shared Streaming */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Streaming"; path = ../shared/Streaming; sourceTree = "<group>"; };
 		ACD1C70000000000000000F1 /* Shared Speech */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Speech"; path = ../shared/Speech; sourceTree = "<group>"; };
 		AC10500000000000000000C5 /* Shared Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared Tests"; path = ../shared/Tests; sourceTree = "<group>"; };
@@ -81,6 +82,7 @@
 				AC10500000000000000000C7 /* Shared Usage */,
 				ACD1C70000000000000000F3 /* Shared CI */,
 				ACD1C70000000000000000F4 /* Shared Code */,
+				ACD1C70000000000000000F5 /* Shared Intents */,
 				ACD1C70000000000000000F2 /* Shared Streaming */,
 				ACD1C70000000000000000F1 /* Shared Speech */,
 				AC1050000000000000000009 /* Tests */,
@@ -130,6 +132,7 @@
 				AC10500000000000000000C7 /* Shared Usage */,
 				ACD1C70000000000000000F3 /* Shared CI */,
 				ACD1C70000000000000000F4 /* Shared Code */,
+				ACD1C70000000000000000F5 /* Shared Intents */,
 				ACD1C70000000000000000F2 /* Shared Streaming */,
 				ACD1C70000000000000000F1 /* Shared Speech */,
 			);

@@ -282,6 +282,8 @@ final class Gateway {
     private let phoneKey: () -> PhoneKey?
     /// Saves what lets this phone in on a computer when that changes. False when it could not.
     var onAccess: (Server) -> Bool = { _ in true }
+    /// Called when a computer has other projects than it had.
+    var onProjects: () -> Void = {}
 
     init(
         machines: Machines = Machines(), media: MediaStore = MediaStore(), answerSeconds: Double = 15,
@@ -377,6 +379,7 @@ final class Gateway {
     func leave() {
         guard deliveries > 0 else { return disconnect() }
         isAway = true
+        guard extraTime == .invalid else { return }
         extraTime = UIApplication.shared.beginBackgroundTask { [weak self] in
             // Out of time. It is called on the main thread.
             MainActor.assumeIsolated { self?.disconnectIfAway() }
@@ -1558,6 +1561,88 @@ final class Gateway {
         run(launch)
     }
 
+    enum Started: Equatable {
+        case started
+        /// The Mac has yet to answer. What becomes of it is in the list.
+        case starting
+        case failed(String)
+    }
+
+    /// `launch` for someone who waits to be told. One that can't go out stays in the list, to
+    /// try again, like any other that failed.
+    func start(_ launch: Launch, on server: Server, within seconds: Double) async -> Started {
+        await stayingConnected {
+            _ = await reach(server, within: seconds / 2) { status == .connected }
+            self.launch(launch)
+            var state = Started.starting
+            await wait(seconds / 2) {
+                let item = launches.first { $0.id == launch.id }
+                // A session that runs without its message has the reason on the message.
+                let sent = launched[launch.id].flatMap { opening(of: $0.session) }?.state
+                if let problem = item?.problem {
+                    state = .failed(problem)
+                } else if case .failed(let problem) = sent {
+                    state = .failed(problem)
+                } else if item == nil {
+                    state = .started
+                }
+                return state != .starting
+            }
+            return state
+        }
+    }
+
+    /// Ask `server` where a session can start. Nil when it can't be reached.
+    func loadProjects(of server: Server, within seconds: Double) async -> [Project]? {
+        await stayingConnected {
+            await reach(server, within: seconds) { areProjectsCurrent } ? projects : nil
+        }
+    }
+
+    /// Where a session could start when `server` last said: known at once, and without a connection.
+    func knownProjects(of server: Server) -> [Project] {
+        if areProjectsCurrent, server.id == self.server?.id { return projects }
+        guard let data = defaults.data(forKey: Self.projectsKey(server.id)) else { return [] }
+        return (try? JSONDecoder().decode([Project].self, from: data)) ?? []
+    }
+
+    nonisolated static func projectsKey(_ server: UUID) -> String { "projects.\(server.uuidString)" }
+
+    private func saveProjects() {
+        guard let server, let data = try? JSONEncoder().encode(projects) else { return }
+        let key = Self.projectsKey(server.id)
+        let old = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Project].self, from: $0) }
+        guard old != projects else { return }
+        defaults.set(data, forKey: key)
+        if Set(old ?? []) != Set(projects) { onProjects() }
+    }
+
+    /// Keep the connection for `work`, and no longer if nobody is looking: an action for Siri
+    /// runs while the app is out of sight.
+    private func stayingConnected<Result>(_ work: () async -> Result) async -> Result {
+        deliveries += 1
+        defer { delivered() }
+        if UIApplication.shared.applicationState == .background { leave() }
+        return await work()
+    }
+
+    /// Connect to `server`, or wait for the connection on its way, until `isDone`.
+    private func reach(_ server: Server, within seconds: Double, until isDone: () -> Bool) async -> Bool {
+        if self.server?.id != server.id || status == .disconnected { connect(to: server) } else { retry() }
+        return await wait(seconds) { isDone() || status == .failed(.refused) || status == .failed(.incompatible) }
+            && isDone()
+    }
+
+    /// Look a few times a second until `isDone`. False when it took too long.
+    @discardableResult
+    private func wait(_ seconds: Double, until isDone: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !isDone() {
+            guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
+        }
+        return true
+    }
+
     /// What a fork of `target` starts with, if that conversation is the one open.
     func rows(for target: ForkTarget, hasMessage: Bool) -> [Row] {
         guard let transcript, transcript.isLoaded, key(transcript.session) == key(target.session) else { return [] }
@@ -2024,6 +2109,7 @@ final class Gateway {
         case .projects(let projects):
             self.projects = projects
             areProjectsCurrent = true
+            saveProjects()
         case .models(let models, let efforts, let frequent):
             frequentModels = frequent
             // Weakest first, after the model's own.
