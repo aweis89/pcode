@@ -152,17 +152,34 @@ While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancel
 
 To speak a command, start an empty prompt with "slash" and its name: "slash by the way, why is the build slow" becomes `/btw why is the build slow?`, and "slash compact" becomes `/compact`. Nothing runs until you press Return (`⌘Return` finishes and runs it in one go). If you meant the words themselves, `⌘Z` brings them back.
 
-Speech is transcribed on your Mac, and audio isn't saved unless you [keep your dictations](#keeping-your-dictations). Pcode then tidies each dictation, also on your Mac. A word that isn't in the dictionary is swapped for the closest name on your list, so "Gosti" becomes "Ghostty"; real words are left alone. With Apple Intelligence on, it also corrects words that came out misspelled ("gidelines" becomes "guidelines"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations.
+Unless you [choose AssemblyAI](#transcribing-with-assemblyai), speech is transcribed on your Mac, and audio isn't saved unless you [keep your dictations](#keeping-your-dictations). Pcode then tidies each dictation, also on your Mac. A word that isn't in the dictionary is swapped for the closest name on your list, so "Gosti" becomes "Ghostty"; real words are left alone. With Apple Intelligence on, it also corrects words that came out misspelled ("gidelines" becomes "guidelines"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations.
 
 Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. A name you fix also joins your **Custom terms**, so Pcode can catch other ways of mishearing it. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
 
 To add names ahead of time, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
 
+### Transcribing with AssemblyAI
+
+Apple's recogniser is free and private, but it often stumbles on developer terms. On a Mac you can use [AssemblyAI's Dictation API](https://www.assemblyai.com/products/dictation-api) instead, with your own account:
+
+1. Open **Settings → Speech** and set **Transcribe with** to **AssemblyAI**.
+2. Paste an API key from your AssemblyAI dashboard and click **Save**. Pcode checks that it works, then keeps it in your Keychain.
+
+Dictation works the same way otherwise. AssemblyAI gets your first 100 names (custom terms, then learned ones, then the built-in list) so it can spell them, and does the tidying itself: it drops filler words and repeats, and follows corrections like "Thursday, no, Friday". Turn off **Fix names and filler words** to get your exact words.
+
+Three things to know:
+
+- **Your voice leaves your Mac** while you dictate. AssemblyAI can use it to train its models unless you opt out under [Data Controls](https://www.assemblyai.com/docs/data-controls), which needs a paid plan.
+- **AssemblyAI bills you** for each dictation ([pricing](https://www.assemblyai.com/pricing/)). The text you see while talking costs extra; turn off **Show text while you talk** to see it only when you stop.
+- **You need a connection.** If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it.
+
+One dictation can be up to 20 minutes long.
+
 ### Keeping your dictations
 
 If dictation keeps getting something wrong, you can save what happened and look back at it. Turn on **Settings → Speech → Keep my dictations** (it's off by default). From then on each dictation is saved with its recording, what was heard, what cleanup suggested, what was kept, and the message you sent after your own edits. Dictations you cancel aren't saved.
 
-The files stay on your Mac in `~/.local/state/pcode/dictation`, readable only by you and left out of Time Machine backups: a `.wav` you can play, and a `.json` with the text. Pcode never sends them anywhere. Each one is deleted after 90 days, or sooner once they pass 1 GB in total. The same settings section shows how much is saved, opens the folder, and has **Delete All**. Turning the setting off stops saving but keeps what's there until it expires or you delete it.
+The files stay on your Mac in `~/.local/state/pcode/dictation`, readable only by you and left out of Time Machine backups: a `.wav` you can play, and a `.json` with the text. Pcode never sends these files anywhere. Each one is deleted after 90 days, or sooner once they pass 1 GB in total. The same settings section shows how much is saved, opens the folder, and has **Delete All**. Turning the setting off stops saving but keeps what's there until it expires or you delete it.
 
 ### Dictating with the Gemini app
 

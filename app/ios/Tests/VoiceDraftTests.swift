@@ -45,14 +45,14 @@ struct VoiceDraftTests {
             previous = events
             let recorder = Recorder(events)
             recorder.final = "stale"
-            recorder.onFinish = events.interrupted
+            recorder.onFinish = { events.interrupted(.microphoneChanged) }
             return recorder
         }
         await voice.finish(cleanup: false) { _ in Issue.record("Sent interrupted dictation") }
         #expect(voice.problem != nil)
         await voice.record { Recorder($0) }
         previous?.text("late", "words")
-        previous?.interrupted()
+        previous?.interrupted(.microphoneChanged)
         #expect(voice.listening)
         #expect(voice.preview("original") == "original")
         voice.cancel()
@@ -65,7 +65,7 @@ struct VoiceDraftTests {
         await voice.record(draft: draft) { events in
             events.text("first", " second")
             let recorder = Recorder(events)
-            recorder.onFinish = events.interrupted
+            recorder.onFinish = { events.interrupted(.microphoneChanged) }
             recorder.final = "late"
             return recorder
         }

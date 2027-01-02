@@ -374,6 +374,46 @@ struct SpeechTests {
         func load() { loaded?.resume(); loaded = nil }
     }
 
+    /// An engine for a provider that writes finished text, and may fail at the end.
+    @MainActor private final class FinishedEngine: SpeechTranscribing {
+        let events: SpeechEvents
+        let writesFinishedText = true
+        var answer: Result<String, Error> = .success("")
+
+        init(events: SpeechEvents) { self.events = events }
+
+        func start() async throws { events.listening(true) }
+        func finish() async throws -> String { try answer.get() }
+        func cancel() async {}
+    }
+
+    /// Finished text lands as it came ("Gosti" would become "Ghostty"); a draft is cleaned up.
+    @Test(arguments: [
+        (Result<String, AssemblyAISession.Failure>.success("Open Gosti."), "Open Gosti."),
+        (.success(""), "open Ghostty"),
+        (.failure(.unreachable), "open Ghostty"),
+    ])
+    @MainActor func finishedTextSkipsCleanupAndAFailureKeepsTheDraft(
+        answer: Result<String, AssemblyAISession.Failure>, lands: String
+    ) async throws {
+        try #require(SpeechPreferences.shared.cleanup && SpeechPreferences.shared.useBuiltInTerms)
+        let (session, window) = composer("", selection: NSRange(location: 0, length: 0), id: "test-dictation-finished")
+        defer { session.stop(); window.contentView = nil }
+        var engine: FinishedEngine?
+        let dictation = Dictation { events in
+            engine = FinishedEngine(events: events)
+            return engine
+        }
+        dictation.begin(session)
+        for _ in 0..<100 where dictation.phase != .listening { try await Task.sleep(for: .milliseconds(10)) }
+        engine?.events.text("open", " Gosti")
+        engine?.answer = answer.mapError { $0 }
+        dictation.finish()
+        for _ in 0..<1_000 where dictation.phase != .idle { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(session.editor.textView.string.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            .caseInsensitiveCompare(lands.trimmingCharacters(in: CharacterSet(charactersIn: ". "))) == .orderedSame)
+    }
+
     @Test @MainActor func wordsSpokenBeforeTheModelLoadsStillLand() async throws {
         let cleanup = SpeechPreferences.shared.cleanup
         SpeechPreferences.shared.cleanup = false
@@ -520,9 +560,9 @@ struct SpeechTests {
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32))
         buffer.frameLength = 32
         for i in 0..<32 { buffer.floatChannelData![0][i] = 0 }
-        #expect(!SpeechEngine.hasSound(buffer))
+        #expect(!SpeechInput.hasSound(buffer))
         buffer.floatChannelData![0][31] = 1e-6
-        #expect(SpeechEngine.hasSound(buffer))
+        #expect(SpeechInput.hasSound(buffer))
     }
 
     // MARK: Learning from corrections

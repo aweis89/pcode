@@ -78,7 +78,7 @@ final class VoiceDraft {
                     guard let self, self.generation == id, self.listening else { return }
                     self.levels = Array(self.levels.suffix(15)) + [level]
                 }
-            }, audio: nil, interrupted: { [weak self] in
+            }, audio: nil, interrupted: { [weak self] _ in
                 guard let self, self.generation == id else { return }
                 self.interrupt()
             })
@@ -118,7 +118,7 @@ final class VoiceDraft {
         guard listening, let engine else { return }
         phase = .finishing
         let id = generation
-        let final = await Deadline.run(seconds: 10) { await engine.finish() }
+        let final = await Deadline.run(seconds: 10) { try? await engine.finish() }
         guard id == generation else { return }
         let words = final?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !words.isEmpty { heard = words }

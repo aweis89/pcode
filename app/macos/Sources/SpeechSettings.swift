@@ -8,6 +8,8 @@ final class SpeechPreferences: ObservableObject {
 
     enum Key {
         static let enabled = "PCodeSpeechEnabled"
+        static let provider = "PCodeSpeechProvider"
+        static let livePreview = "PCodeSpeechLivePreview"
         static let cleanup = "PCodeSpeechCleanup"
         static let builtInTerms = "PCodeSpeechBuiltInTerms"
         static let customTerms = "PCodeSpeechCustomTerms"
@@ -20,7 +22,11 @@ final class SpeechPreferences: ObservableObject {
 
     /// Show the microphone in composers and answer the Dictate shortcut.
     @Published var enabled: Bool { didSet { defaults.set(enabled, forKey: Key.enabled) } }
-    /// Run the on-device model over each dictation to fix names and drop fillers.
+    /// Who transcribes. Anything but Apple sends the audio off this Mac.
+    @Published var provider: SpeechProvider { didSet { defaults.set(provider.rawValue, forKey: Key.provider) } }
+    /// Show draft text while talking, where the provider charges extra for it. Apple always does.
+    @Published var livePreview: Bool { didSet { defaults.set(livePreview, forKey: Key.livePreview) } }
+    /// Fix names and drop fillers: the on-device model for Apple, else the provider's own cleanup.
     @Published var cleanup: Bool { didSet { defaults.set(cleanup, forKey: Key.cleanup) } }
     /// Include `SpeechCleanup.builtInTerms` with the user's own.
     @Published var useBuiltInTerms: Bool { didSet { defaults.set(useBuiltInTerms, forKey: Key.builtInTerms) } }
@@ -42,6 +48,8 @@ final class SpeechPreferences: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         enabled = defaults.object(forKey: Key.enabled) as? Bool ?? true
+        provider = defaults.string(forKey: Key.provider).flatMap(SpeechProvider.init) ?? .apple
+        livePreview = defaults.object(forKey: Key.livePreview) as? Bool ?? true
         cleanup = defaults.object(forKey: Key.cleanup) as? Bool ?? true
         useBuiltInTerms = defaults.object(forKey: Key.builtInTerms) as? Bool ?? true
         customTerms = defaults.stringArray(forKey: Key.customTerms) ?? []
@@ -134,12 +142,14 @@ final class SpeechPreferences: ObservableObject {
 
     /// Whether any configurable speech preference differs from its default (excluding user terms and corrections).
     var hasCustomPreferences: Bool {
-        !enabled || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
+        !enabled || provider != .apple || !livePreview || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
     }
 
     /// Return configurable speech preferences to defaults while keeping custom terms and learned corrections.
     func resetPreferences() {
         enabled = true
+        provider = .apple
+        livePreview = true
         cleanup = true
         waveformStyle = .bars
         useBuiltInTerms = true
@@ -172,10 +182,15 @@ struct SpeechSettingsPane: View {
                 }
                 .disabled(!Dictation.isSupported)
                 .settingsAnchor("speech.enabled")
+                SpeechProviderSettings()
+                    .disabled(!prefs.enabled || !Dictation.canRecord)
                 Toggle(isOn: $prefs.cleanup) {
                     SettingLabel(
                         "Fix names and filler words",
-                        detail: SpeechCleanup.isAvailable
+                        detail: prefs.provider == .assemblyAI
+                            ? "AssemblyAI spells your terms right, drops filler words and repeats, and follows corrections like "
+                                + "\u{201C}Thursday, no, Friday\u{201D}. Turn it off to get your exact words."
+                            : SpeechCleanup.isAvailable
                             ? "Swaps misheard names for popular ones and the ones you add below. Apple Intelligence then tidies the rest on "
                                 + "this Mac: misspellings, spoken symbols, repeats and filler words."
                             : "Swaps misheard names for popular ones and the ones you add below. To tidy filler words and repeats too, turn "
@@ -193,9 +208,7 @@ struct SpeechSettingsPane: View {
             } header: {
                 Text("Dictation")
             } footer: {
-                Text("Speech is transcribed on this Mac, and audio isn't saved unless you turn on Keep my dictations. "
-                    + "What you send still goes to your model as usual.")
-                    .settingsFooter()
+                Text(footer).settingsFooter()
             }
 
             Section {
@@ -273,7 +286,7 @@ struct SpeechSettingsPane: View {
                 Text("Learned corrections")
             } footer: {
                 Text("When you fix a word in dictated text, Pcode offers to remember it. Fixes for ordinary "
-                    + "words apply only when the sentence calls for them, and need Apple Intelligence.")
+                    + "words apply only when the sentence calls for them, and need Apple's transcription with Apple Intelligence.")
                     .settingsFooter()
             }
             .disabled(!prefs.enabled || !Dictation.isSupported)
@@ -283,7 +296,7 @@ struct SpeechSettingsPane: View {
             Section {
                 SettingsResetRow(
                     title: "Reset speech settings",
-                    detail: "Return dictation, hold-to-talk, and log preferences to their defaults. Custom terms, learned corrections, and saved recordings are kept.",
+                    detail: "Return dictation, hold-to-talk, and log preferences to their defaults. API keys, custom terms, learned corrections, and saved recordings are kept.",
                     disabled: Self.isAtDefaults(prefs: prefs, holdPrefs: holdPrefs)
                 ) {
                     Self.resetDefaults(prefs: prefs, holdPrefs: holdPrefs)
@@ -305,8 +318,22 @@ struct SpeechSettingsPane: View {
         holdPrefs.everywhere = false
     }
 
+    private var footer: String {
+        let audio = switch prefs.provider {
+        case .apple:
+            "Speech is transcribed on this Mac, and audio isn't saved unless you turn on Keep my dictations."
+        case .assemblyAI:
+            "While you dictate, your voice goes to AssemblyAI with your custom terms and learned names. It can use them to "
+                + "train its models unless you opt out on its site, which needs a paid plan."
+        }
+        return audio + " What you send still goes to your model as usual."
+    }
+
     private var dictationDetail: String {
-        guard Dictation.isSupported else { return "Needs macOS 26 or later on a Mac with on-device speech." }
+        guard Dictation.canRecord else { return "Needs macOS 26 or later." }
+        guard Dictation.isSupported else {
+            return "This Mac has no on-device speech recognition. Choose AssemblyAI to dictate."
+        }
         let chord = shortcuts.label(.dictate)
         let start = chord.isEmpty ? "Click the microphone in the composer" : "Press \(chord) or click the microphone"
         return "\(start) to dictate while a composer has the keyboard. Hold the shortcut to talk, release to stop; "

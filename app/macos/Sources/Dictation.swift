@@ -72,10 +72,24 @@ final class Dictation: ObservableObject {
     static let holdThreshold: TimeInterval = 0.35
 
     /// macOS 26's on-device recogniser runs on this Mac (asked once; it can't change at runtime).
-    nonisolated static let isSupported: Bool = {
+    private nonisolated static let hasOnDeviceSpeech: Bool = {
         if #available(macOS 26.0, *) { return SpeechEngine.isAvailable }
         return false
     }()
+
+    /// The microphone code needs macOS 26, whoever transcribes.
+    nonisolated static var canRecord: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
+    }
+
+    /// Dictation works here with the chosen provider.
+    nonisolated static var isSupported: Bool {
+        switch SpeechPreferences.shared.provider {
+        case .apple: hasOnDeviceSpeech
+        case .assemblyAI: canRecord
+        }
+    }
 
     private weak var session: (any DictationTarget)?
     private var transaction: DictationTransaction?
@@ -110,16 +124,19 @@ final class Dictation: ObservableObject {
     /// The edit must rest this long before it is offered, so a half-typed word never is.
     static var offerDelay: TimeInterval = 0.9
     static let suggestionLifetime: TimeInterval = 15
-    /// How long to wait for the recogniser's last words before landing what was shown.
-    static let finishDeadline: TimeInterval = 3
-    /// The same while the model is still loading: a short dictation can be over before it is.
+    /// The least to wait for the last words (`SpeechTranscribing.finishDeadline`) while the
+    /// model is still loading: a short dictation can be over before it is.
     static let startingFinishDeadline: TimeInterval = 10
     /// The engine hasn't finished starting.
     private var starting = false
 
     init(log: DictationLog? = nil, makeEngine: @escaping @MainActor (SpeechEvents) -> (any SpeechTranscribing)? = { events in
-        if #available(macOS 26.0, *) { return SpeechEngine(events: events) }
-        return nil
+        guard #available(macOS 26.0, *) else { return nil }
+        switch SpeechPreferences.shared.provider {
+        case .apple: return SpeechEngine(events: events)
+        case .assemblyAI:
+            return SpeechPreferences.shared.assemblyAI.map { AssemblyAIEngine(events: events, settings: $0) }
+        }
     }) {
         self.log = log
         self.makeEngine = makeEngine
@@ -153,6 +170,10 @@ final class Dictation: ObservableObject {
         }
         guard SpeechPreferences.shared.enabled else {
             session.dictationToast("Dictation is off in Settings › Speech.", seconds: 3)
+            return
+        }
+        if SpeechPreferences.shared.provider == .assemblyAI, SpeechPreferences.shared.assemblyAI == nil {
+            session.dictationToast("Add your AssemblyAI API key in Settings › Speech.", seconds: 5)
             return
         }
         let pressed = Self.shortcutPress()
@@ -218,10 +239,15 @@ final class Dictation: ObservableObject {
                 DispatchQueue.main.async { meter.push(level) }
             },
             audio: recording.map { recording in { recording.append($0) } },
-            interrupted: { [weak self] in
-                // The microphone changed (a headset plugged in): land what was heard.
+            interrupted: { [weak self] reason in
+                // Land what was heard.
                 guard let self, self.generation == generation else { return }
-                session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
+                switch reason {
+                case .microphoneChanged:  // a headset plugged in
+                    session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
+                case .tooLong:
+                    session.dictationToast("Dictation stopped: this is as long as one can be.", seconds: 5)
+                }
                 self.finish()
             })
         guard let engine = makeEngine(events) else { return end(restoring: true) }
@@ -258,23 +284,32 @@ final class Dictation: ObservableObject {
         guard let engine else { return cancel() }
         phase = .finishing
         meter.reset()
-        let deadline = starting ? Self.startingFinishDeadline : Self.finishDeadline
+        let deadline = max(engine.finishDeadline, starting ? Self.startingFinishDeadline : 0)
         let generation = generation
         let session = session
         let startedAt = startedAt ?? Date()
         Task { [weak self] in
-            let final = await Deadline.run(seconds: deadline) { await engine.finish() }
-            // An empty or late answer never discards words the user watched appear.
-            var raw = (final ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let final: Result<String, Error>? = await Deadline.run(seconds: deadline) {
+                do { return .success(try await engine.finish()) } catch { return .failure(error) }
+            }
             if final == nil { await engine.cancel() }
             guard let self, self.generation == generation else { return }
+            var raw = ""
+            var problem: String?
+            switch final {
+            case .success(let text): raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .failure(let error): problem = error.localizedDescription
+            case nil: if engine.writesFinishedText { problem = "The transcription took too long." }
+            }
+            let isFinished = engine.writesFinishedText && !raw.isEmpty
+            // An empty or late answer never discards words the user watched appear.
             if raw.isEmpty { raw = self.heard.trimmingCharacters(in: .whitespacesAndNewlines) }
             let heard = raw
             let prefs = SpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
             raw = SpeechCorrections.apply(raw, prefs.corrections)
             var swaps: [String: String] = [:]
-            if prefs.cleanup {
+            if prefs.cleanup, !isFinished {
                 let matched = SpeechNames.apply(
                     raw, names: prefs.listedNames(), unknown: SpeechPreferences.unknownWords(in: raw))
                 (raw, swaps) = (matched.text, matched.heard)
@@ -282,7 +317,7 @@ final class Dictation: ObservableObject {
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
             var suggested: String?
-            if !raw.isEmpty, prefs.cleanup, SpeechCleanup.isAvailable {
+            if !raw.isEmpty, prefs.cleanup, !isFinished, SpeechCleanup.isAvailable {
                 self.phase = .polishing
                 let terms = prefs.terms()
                 // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
@@ -318,7 +353,12 @@ final class Dictation: ObservableObject {
             if landed, !send, command == nil, let body, let composer = session as? ComposerSession {
                 self.watchForCorrections(in: composer, dictated: body, swaps: swaps)
             }
-            if text.isEmpty {
+            if let problem {
+                // A draft that was never finished is for the user to check, not to send.
+                session?.dictationToast(
+                    text.isEmpty ? "Dictation failed: \(problem)" : "\(problem) This is the live text, so check it.",
+                    seconds: 6)
+            } else if text.isEmpty {
                 session?.dictationToast("Didn't catch anything.", seconds: 3)
             } else if send, landed {
                 session?.submitCurrentDraft()
