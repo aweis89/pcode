@@ -474,6 +474,23 @@ extension TranscriptTests {
         doc.rowPeek.hoverChanged(to: "other")
         doc.rowPeek.fireClose()
         #expect(doc.rowPeek.shownItemID == "d" && doc.rowPeek.pendingItemID == nil)
+        // Output that arrives moves the rows under it; the card and the picked lines stay.
+        let picked = peek.frame
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 40))
+        doc.handleBoundsDidChange()
+        doc.validateRowPeek()
+        #expect(doc.rowPeek.shownItemID == "d" && peek.selection != nil && peek.frame == picked)
+        // Letting go takes back exactly the room the bar had.
+        peek.clearSelection()
+        #expect(peek.frame.size == before.size)
+        doc.contentMovedUnderRowPeek(byReader: false)
+        #expect(doc.rowPeek.shownItemID == nil)
+        scrollView.contentView.scroll(to: .zero)
+        doc.handleBoundsDidChange()
+        showPeek(doc)
+        let again = document.convert(CGPoint(x: 80, y: document.bounds.height - 4), to: nil)
+        scrollView.hitTest(scrollView.superview?.convert(again, from: nil) ?? again)?
+            .mouseDown(with: try event(.leftMouseDown, again))
 
         NSApp.sendEvent(try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,

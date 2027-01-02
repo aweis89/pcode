@@ -367,7 +367,8 @@ final class ChangedFilePeek: ObservableObject {
 
     private func show(_ diff: FileDiff, at place: Place, over list: FloatingPanel, isUpdate: Bool = false) -> Bool {
         guard let theme, let anchor else { return false }
-        let wasShown = panel?.shownFrame != nil
+        let before = panel?.shownFrame
+        let listMoved = list.frame != listFrame
         side = place.side
         let panel = panel ?? ChangedFilePanel()
         self.panel = panel
@@ -380,9 +381,12 @@ final class ChangedFilePeek: ObservableObject {
         let size = panel.peek.configure(
             diff: diff, keepsScroll: isUpdate, maxWidth: place.room.width, maxHeight: place.room.height,
             typography: Typography.shared.snapshot, theme: theme)
-        panel.show(
-            ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds),
-            over: list, fades: !wasShown, isUpdate: isUpdate)
+        var frame = ChangedFilePlacement.frame(size: size, side: place.side, list: place.list, bounds: place.bounds)
+        if isUpdate, !listMoved, place.side == .above, panel.peek.selection != nil, let before {
+            // Room for the bar goes down over the list, so the lines stay under the pointer.
+            frame.origin.y = before.maxY - frame.height
+        }
+        panel.show(frame, over: list, fades: before == nil, isUpdate: isUpdate)
         return true
     }
 

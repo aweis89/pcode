@@ -59,6 +59,46 @@ import Testing
         #expect(picker.selection == nil)
     }
 
+    @Test func linesOfAnOlderEditAreFoundWhereTheyAreNow() {
+        // `a`, `b1`, `b2` at 9 to 11.
+        let old = diff()
+        func place(_ lines: ClosedRange<Int>, _ text: String) -> ClosedRange<Int>? {
+            DiffSelection(path: "a.swift", startLine: lines.lowerBound, endLine: lines.upperBound).place(from: old, in: text)
+        }
+        let pad = String(repeating: "pad\n", count: 8)
+        let code = "let a = 1\nlet b1 = 2\nlet b2 = 2\n"
+        #expect(place(10...11, pad + code) == 10...11)
+        #expect(place(10...11, "new\nnew\n" + pad + code) == 12...13)
+        // The lines around changed: the picked ones are enough if there is one of them.
+        #expect(place(11...11, "let b2 = 2\n") == 1...1)
+        #expect(place(11...11, "let b2 = 2\nlet b2 = 2\n") == nil)
+        #expect(place(10...10, "gone\n") == nil)
+        #expect(place(10...10, "") == nil)
+    }
+
+    @Test func picksStayOnlyWhileTheyAreTheSameLines() throws {
+        let card = RowPeekView()
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 900, height: 600))
+        host.addSubview(card)
+        card.onReference = { _, _ in }
+        func lay(_ diff: FileDiff) {
+            card.frame.size = card.configure(
+                diff: diff, keepsScroll: true, maxWidth: 700, maxHeight: 500,
+                typography: Typography.shared.snapshot, theme: theme)
+        }
+        lay(diff(2))
+        try click(10, in: card)
+        // More after them.
+        lay(diff(4))
+        #expect(card.selection != nil)
+        // One more before them.
+        let moved = DiffParser.parseFile(
+            "@@ -9,2 +9,4 @@\n let a = 1\n-let old = 0\n+let new = 1\n+let b1 = 2\n+let b2 = 2\n", path: "a.swift",
+            lastModifiedAt: .distantPast)
+        lay(moved)
+        #expect(card.selection == nil)
+    }
+
     @Test func aCardWithNowhereToReferenceStaysOutOfTheWay() {
         let card = RowPeekView()
         let host = NSView(frame: CGRect(x: 0, y: 0, width: 900, height: 600))

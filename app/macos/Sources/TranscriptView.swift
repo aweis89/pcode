@@ -4507,8 +4507,7 @@ final class TranscriptDocumentView: NSView, NSUserInterfaceValidations, PathLink
     func handleBoundsDidChange() {
         guard let scrollView = enclosingScrollView else { return }
         let originY = scrollView.contentView.bounds.origin.y
-        // Anything that moves the content (scrolling, or streaming while pinned) drops a peek.
-        if abs(originY - lastClipOriginY) > 0.5 { rowPeek.cancel() }
+        if abs(originY - lastClipOriginY) > 0.5 { contentMovedUnderRowPeek(byReader: following.isLiveScrolling) }
         if isApplyingDocumentHeight {
             lastClipOriginY = originY
             return

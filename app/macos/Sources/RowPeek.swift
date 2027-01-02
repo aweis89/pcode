@@ -161,7 +161,9 @@ final class RowPeekView: NSView {
     /// it makes room for the bar.
     var onSelectionChange: (() -> Void)?
     private var picker = DiffLinePicker()
-    private var shownDiff: FileDiff?
+    private(set) var shownDiff: FileDiff?
+    /// The tallest the card can be where it is, before any room for the bar.
+    var heightLimit = RowPeekView.maxHeight
     private var selectionBar: DiffSelectionBarHost?
     nonisolated(unsafe) private var keyMonitor: Any?
     var selection: DiffSelection? { picker.selection }
@@ -269,7 +271,8 @@ final class RowPeekView: NSView {
         theme: TranscriptTheme
     ) -> CGSize {
         isDismissing = false
-        if !keepsScroll || diff.path != shownDiff?.path { resetSelection() }
+        // Edited meanwhile, the same numbers can be other lines.
+        if let selection, !keepsScroll || shownDiff.map(selection.lines) != selection.lines(in: diff) { resetSelection() }
         shownDiff = diff
         let diffTheme = DiffTheme.make(
             isDark: theme.isDark,
@@ -327,7 +330,7 @@ final class RowPeekView: NSView {
 
     // MARK: Referencing lines
 
-    private static let selectionBarRoom: CGFloat = 50
+    static let selectionBarRoom: CGFloat = 50
     /// Narrower cards leave out the bar's file name: the row beside them has it.
     private static let selectionBarNameWidth: CGFloat = 420
 
@@ -663,7 +666,10 @@ extension TranscriptDocumentView {
         rowPeekView = peek
         peek.onReference = onReferenceLines.map { [weak self] reference in
             { lines, snippet in
-                self?.rowPeek.cancel()
+                guard let self else { return }
+                let diff = self.rowPeekView?.shownDiff
+                self.rowPeek.cancel()
+                if let diff, self.referenceMoved(lines, in: diff, reference) { return }
                 reference(lines, snippet)
             }
         }
@@ -675,7 +681,8 @@ extension TranscriptDocumentView {
         // so it can't run under the composer or past the top bar.
         let roomBelow = visible.maxY - margin - (anchorRect.maxY + Self.peekGap)
         let roomAbove = (anchorRect.minY - Self.peekGap) - (visible.minY + margin)
-        let size = configure(peek, CGSize(width: visible.width - margin * 2, height: max(roomBelow, roomAbove)))
+        peek.heightLimit = max(roomBelow, roomAbove)
+        let size = configure(peek, CGSize(width: visible.width - margin * 2, height: peek.heightLimit))
         let x = max(visible.minX + margin, min(textX - RowPeekView.padX, visible.maxX - size.width - margin))
         let y = (size.height <= roomBelow || roomBelow >= roomAbove)
             ? anchorRect.maxY + Self.peekGap
@@ -705,18 +712,51 @@ extension TranscriptDocumentView {
     /// Make room in the shown peek for the bar, or take it back. Its top stays where it is,
     /// so the lines do too.
     private func rowPeekSelectionChanged() {
-        guard let shown = rowPeekShownState, let peek = rowPeekView, let scrollView = enclosingScrollView,
-              let diff = item(withID: shown.id).flatMap(RowPeekContent.fileDiff) else { return }
+        guard rowPeekShownState != nil, let peek = rowPeekView, let scrollView = enclosingScrollView,
+              let diff = peek.shownDiff else { return }
         let visible = unobscuredVisibleRect(in: scrollView)
         let top = convert(peek.frame, from: scrollView).minY
         let size = peek.configure(
             diff: diff, keepsScroll: true, maxWidth: visible.width - Self.peekMargin * 2,
-            maxHeight: visible.maxY - Self.peekMargin - top, typography: typography, theme: theme)
+            maxHeight: min(
+                visible.maxY - Self.peekMargin - top,
+                peek.heightLimit + (peek.selection == nil ? 0 : RowPeekView.selectionBarRoom)),
+            typography: typography, theme: theme)
         peek.setFrameSize(size)
         // Let go with the pointer elsewhere: nothing keeps it open.
         if peek.selection == nil, let window, !isPointerOverRowPeek(window.mouseLocationOutsideOfEventStream) {
             rowPeek.hoverChanged(to: nil)
         }
+    }
+
+    /// An edit's numbers are those of its time. Lines that later edits moved are referenced where
+    /// they are now, and ones that are gone are quoted instead. False when neither is needed.
+    private func referenceMoved(
+        _ picked: LineReference, in diff: FileDiff, _ reference: (LineReference, LineSnippet?) -> Void
+    ) -> Bool {
+        guard let directory = pathLinkBaseDirectories.first, let onAskAbout else { return false }
+        let selection = DiffSelection(path: picked.path, startLine: picked.lines.lowerBound, endLine: picked.lines.upperBound)
+        if let text = LineSnippet.text(of: picked.file(in: directory)), let now = selection.place(from: diff, in: text) {
+            guard now != picked.lines else { return false }
+            reference(LineReference(path: picked.path, lines: now), nil)
+            return true
+        }
+        let path = PathNormalizer.normalize(rawPath: picked.path, sessionDirectory: directory).displayPath
+        let code = selection.lines(in: diff).joined(separator: "\n")
+        guard let quote = ComposerQuote(text: "\(path), in an earlier edit:\n\(code)", origin: .file) else { return false }
+        onAskAbout(quote)
+        return true
+    }
+
+    /// The content moved. A peek goes with it, but one with lines picked in it is over the
+    /// transcript, not a row: streaming leaves it, and only the reader's own scrolling drops it.
+    func contentMovedUnderRowPeek(byReader isLiveScrolling: Bool) {
+        if rowPeek.isHeld(), !isLiveScrolling {
+            // The last event can also be from scrolling in the card.
+            guard let event = NSApp?.currentEvent, event.type == .scrollWheel, event.window === window,
+                  !isPointerOverRowPeek(event.locationInWindow) else { return }
+        }
+        rowPeek.cancel()
     }
 
     /// The pointer (window coordinates) is on a shown peek that takes the pointer, so moving
@@ -767,6 +807,16 @@ extension TranscriptDocumentView {
             if isLink {
                 if let target = linkPeekTarget, mountedRow(forItemID: target.itemID) == nil { rowPeek.cancel() }
             } else if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
+                rowPeek.cancel()
+            }
+            return
+        }
+        if rowPeek.isHeld() {
+            // Its row can move, or fold away with its turn; only another edit ends the picking.
+            guard let item = item(withID: shown.id), item.revision != shown.revision else { return }
+            if RowPeekContent.fileDiff(for: item)?.hunks == rowPeekView?.shownDiff?.hunks {
+                rowPeekShownState?.revision = item.revision
+            } else {
                 rowPeek.cancel()
             }
             return
