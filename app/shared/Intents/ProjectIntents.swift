@@ -78,6 +78,28 @@ struct StartSessionIntent: AppIntent {
     }
 }
 
+/// For a follow-up. There is no session to name, so none to mix up.
+struct MessageOpenSessionIntent: AppIntent {
+    static let title: LocalizedStringResource = "Message Open Session"
+    static let description = IntentDescription(
+        "Sends a follow-up message to the Pcode coding agent session that is open now. Use it when the person names no project, or says this, the current or the open session. To begin new work in a project they name, start a session instead.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(
+        title: "Message",
+        description: "What to tell the agent, in the person's own words and in full. Leave out the app's name.",
+        inputOptions: .init(multiline: true), requestValueDialog: "What do you want to tell it?")
+    var message: String
+
+    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$message) to the open session") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let said = try await SiriPromptService.shared.sendToOpenSession(message)
+        return .result(dialog: "\(said)")
+    }
+}
+
 // The Siri AI developer preview calls these itself, with what it took from a sentence. It is
 // what `@AppIntent(.tool)` expands to: the macro can't be used on a type that older systems
 // have too, and a second intent for 27.3 would show up twice in Shortcuts.
@@ -88,4 +110,6 @@ struct StartSessionIntent: AppIntent {
 #if canImport(AppIntents, _version: 301.2)
 @available(macOS 27.3, iOS 27.3, *)
 extension StartSessionIntent: ToolIntent {}
+@available(macOS 27.3, iOS 27.3, *)
+extension MessageOpenSessionIntent: ToolIntent {}
 #endif

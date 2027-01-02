@@ -99,7 +99,11 @@ struct PcodeMobileApp: App {
             .onChange(of: store.selection, initial: true) { old, new in
                 // At first, unless an action for Siri has connected already: its prompt is on the way.
                 if old == new, gateway.status != .disconnected { return }
-                if old.id != new.id { gateway.forget() }
+                if old.id != new.id {
+                    gateway.forget()
+                    // Siri only knows the projects of the one in use.
+                    PcodeShortcuts.updateAppShortcutParameters()
+                }
                 reconnect()
             }
             // Tailscale came on, or there is Wi-Fi again: no need to wait for the next try.

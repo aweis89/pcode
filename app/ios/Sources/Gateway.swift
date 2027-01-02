@@ -187,7 +187,9 @@ final class Gateway {
     /// go meanwhile.
     private(set) var outbox: [String: [Outgoing]] = [:]
     /// Sessions the Mac is still making, or failed to.
-    private(set) var launches: [Launch] = []
+    private(set) var launches: [Launch] = [] {
+        didSet { saveFailedLaunches() }
+    }
     /// Those it has made since, by `Launch.id`: what the session is called, and what it began as.
     private(set) var launched: [String: (session: String, launch: Launch)] = [:]
     /// The most bytes one attached file can have. Nil when this Mac takes none.
@@ -304,6 +306,7 @@ final class Gateway {
             await self?.piece(of: file, from: offset) ?? .refused(MediaStore.stopped)
         }
         media.fetchPoster = { [weak self] file in await self?.poster(of: file) }
+        restoreFailedLaunches()
         reports.onNew = { [weak self] in
             self?.hasOfferedReports = false
             self?.offerReports()
@@ -1195,6 +1198,18 @@ final class Gateway {
     /// in `outbox` until the conversation has it.
     func sendDraft(to session: String) {
         let key = key(session)
+        post(
+            drafts[key] ?? "", files: attachments[key] ?? [], quotes: quotes.removeValue(forKey: key) ?? [],
+            to: session)
+        drafts[key] = ""
+        attachments[key] = []
+    }
+
+    @discardableResult
+    private func post(
+        _ text: String, files: [Attachment] = [], quotes: [MessageQuote] = [], to session: String
+    ) -> Outgoing {
+        let key = key(session)
         // An ordinary reply closes the whole group, even after a partial send.
         var answeredQuestionID: String?
         if let pending = question(for: session) {
@@ -1204,13 +1219,45 @@ final class Gateway {
             questionDrafts.removeValue(forKey: settledKey)?.cancelAdvance()
             answeredQuestionID = canonicalID
         }
-        outbox[key, default: []].append(Outgoing(
-            text: drafts[key] ?? "", files: attachments[key] ?? [], server: server?.id,
-            quotes: quotes.removeValue(forKey: key) ?? [], questionID: answeredQuestionID))
-        drafts[key] = ""
-        attachments[key] = []
+        let item = Outgoing(
+            text: text, files: files, server: server?.id, quotes: quotes, questionID: answeredQuestionID)
+        outbox[key, default: []].append(item)
         problems[key] = nil
         deliver(to: key)
+        return item
+    }
+
+    enum Sent: Equatable {
+        case sent
+        /// For one before it, for the session to start or for the connection to come back.
+        case waiting
+        /// It was not taken on at all.
+        case unreachable
+        case failed(String)
+    }
+
+    /// Send `text` to `session` for someone who waits to be told. What is typed there stays.
+    func send(_ text: String, to session: String, on server: Server, within seconds: Double) async -> Sent {
+        await stayingConnected {
+            guard await reach(server, within: seconds / 2, until: { status == .connected }) else { return .unreachable }
+            let item = post(text, to: session)
+            var sent = Sent.waiting
+            await wait(seconds / 2) {
+                // It goes from the list once the conversation shows it.
+                switch outbox.values.joined().first(where: { $0.id == item.id })?.state {
+                case nil, .sent: sent = .sent
+                case .failed(let problem): sent = .failed(problem)
+                case .waiting, .sending: return false
+                }
+                return true
+            }
+            return sent
+        }
+    }
+
+    func title(of session: String) -> String? {
+        let title = sessions.first { $0.isNamed(key(session)) }?.title ?? origin(of: session)?.title
+        return title?.isEmpty == true ? nil : title
     }
 
     /// What is on its way to `session` and not in its conversation yet.
@@ -1573,6 +1620,13 @@ final class Gateway {
     func start(_ launch: Launch, on server: Server, within seconds: Double) async -> Started {
         await stayingConnected {
             _ = await reach(server, within: seconds / 2) { status == .connected }
+            guard self.server?.id == server.id else {
+                // Another was picked meanwhile. The prompt is not for that one.
+                var launch = launch
+                (launch.server, launch.problem) = (server.id, "Pcode switched to another computer.")
+                addFailed(launch)
+                return .failed("Pcode switched to another computer.")
+            }
             self.launch(launch)
             var state = Started.starting
             await wait(seconds / 2) {
@@ -1626,11 +1680,60 @@ final class Gateway {
         return await work()
     }
 
-    /// Connect to `server`, or wait for the connection on its way, until `isDone`.
+    private func addFailed(_ launch: Launch) {
+        launches.append(launch)
+        outbox[launch.id] = [Outgoing(
+            text: launch.text, files: launch.files, server: launch.server, opens: true,
+            state: .failed(launch.problem ?? ""))]
+    }
+
+    /// A first message that didn't go out, for the next time the app runs. One from Siri may
+    /// not have been on screen yet.
+    private struct SavedLaunch: Codable, Equatable {
+        let server: UUID
+        let project: Project
+        let text: String
+        let model: String
+        let effort: String
+        var contextLimit: Int?
+        let problem: String
+    }
+    private static let failedLaunchesKey = "failedLaunches"
+
+    private func saveFailedLaunches() {
+        let failed = launches.compactMap { launch -> SavedLaunch? in
+            // Files are too large to keep here, and without them the message may make no sense.
+            guard case .new(let project) = launch.source, launch.files.isEmpty,
+                  let server = launch.server, let problem = launch.problem else { return nil }
+            return SavedLaunch(
+                server: server, project: project, text: launch.text, model: launch.choice.model,
+                effort: launch.choice.effort, contextLimit: launch.settings.contextLimit, problem: problem)
+        }
+        guard !failed.isEmpty || defaults.object(forKey: Self.failedLaunchesKey) != nil else { return }
+        defaults.set(failed.isEmpty ? nil : try? JSONEncoder().encode(failed), forKey: Self.failedLaunchesKey)
+    }
+
+    private func restoreFailedLaunches() {
+        guard let data = defaults.data(forKey: Self.failedLaunchesKey),
+              let failed = try? JSONDecoder().decode([SavedLaunch].self, from: data) else { return }
+        for saved in failed {
+            addFailed(Launch(
+                source: .new(saved.project), text: saved.text,
+                choice: ModelChoice(model: saved.model, effort: saved.effort),
+                settings: StartSettings(contextLimit: saved.contextLimit),
+                server: saved.server, problem: saved.problem))
+        }
+    }
+
+    /// Connect to `server`, or wait for the connection on its way, until `isDone`. False too when
+    /// another computer is picked meanwhile.
     private func reach(_ server: Server, within seconds: Double, until isDone: () -> Bool) async -> Bool {
         if self.server?.id != server.id || status == .disconnected { connect(to: server) } else { retry() }
-        return await wait(seconds) { isDone() || status == .failed(.refused) || status == .failed(.incompatible) }
-            && isDone()
+        await wait(seconds) {
+            isDone() || self.server?.id != server.id
+                || status == .failed(.refused) || status == .failed(.incompatible)
+        }
+        return self.server?.id == server.id && isDone()
     }
 
     /// Look a few times a second until `isDone`. False when it took too long.

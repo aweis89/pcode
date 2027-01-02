@@ -161,6 +161,26 @@ struct AppPromptBackend: SiriPromptBackend {
         if show, let front = AgentStatusStore.frontWorkspace() { front.select(pane) }
         return "Started a session in \(project.name)."
     }
+
+    func sendToOpenSession(_ prompt: String) async throws -> String {
+        _ = try await PcodeIntentSupport.workspace()
+        // Of the window last used. With none open, what was selected in it is not on screen.
+        guard let workspace = WorkspaceController.existing?.workspace, let window = workspace.window,
+              window.isVisible || window.isMiniaturized || NSApp.isHidden else { throw SiriPromptError.noOpenSession }
+        return try Self.send(prompt, toOpenSessionOf: workspace)
+    }
+
+    static func send(_ prompt: String, toOpenSessionOf workspace: Workspace) throws -> String {
+        guard workspace.spaceLayout.visible.contains(.sessions), let pane = workspace.selectedPane else {
+            throw SiriPromptError.noOpenSession
+        }
+        if case .failed = pane.composer.connection {
+            throw SiriPromptError.notSent("The open session isn't connected.")
+        }
+        let title = pane.isBlank ? "" : pane.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        pane.composer.submitPrompt(prompt)
+        return title.isEmpty ? "Sent to the open session." : "Sent to “\(title)”."
+    }
 }
 
 // MARK: Actions
@@ -310,6 +330,13 @@ struct PcodeShortcuts: AppShortcutsProvider {
                 "New prompt in \(.applicationName)", "New prompt in \(.applicationName) for \(\.$project)",
             ],
             shortTitle: "Start Session", systemImageName: "plus.bubble")
+        AppShortcut(
+            intent: MessageOpenSessionIntent(),
+            phrases: [
+                "Message the open \(.applicationName) session", "Message my \(.applicationName) session",
+                "Send a message in \(.applicationName)",
+            ],
+            shortTitle: "Message Open Session", systemImageName: "arrow.up.message")
         AppShortcut(
             intent: AskPcodeIntent(),
             phrases: ["Ask \(.applicationName)"],

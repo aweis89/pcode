@@ -21,6 +21,11 @@ struct AppPromptBackend: SiriPromptBackend {
         return projects.map { Self.entity($0, on: server) }
     }
 
+    func refreshedProjects() async throws -> [ProjectEntity]? {
+        let server = try server()
+        return await gateway.loadProjects(of: server, within: 5)?.map { Self.entity($0, on: server) }
+    }
+
     func start(_ prompt: String, in project: ProjectEntity, show: Bool) async throws -> String {
         let server = try server()
         // A saved shortcut can name one on another Mac, which may have the same folder.
@@ -32,6 +37,19 @@ struct AppPromptBackend: SiriPromptBackend {
         case .started: return "Started a session in \(project.name)."
         case .starting: return "Sent to your Mac. The session in \(project.name) is still starting."
         case .failed(let problem): throw SiriPromptError.notStarted(problem)
+        }
+    }
+
+    func sendToOpenSession(_ prompt: String) async throws -> String {
+        let server = try server()
+        guard let session = gateway.transcript?.session else { throw SiriPromptError.noOpenSession }
+        let outcome = await gateway.send(prompt, to: session, on: server, within: patience)
+        let title = gateway.title(of: session).map { "“\($0)”" } ?? "the open session"
+        switch outcome {
+        case .sent: return "Sent to \(title)."
+        case .waiting: return "It waits in \(title), and isn't sent yet."
+        case .unreachable: throw SiriPromptError.unreachable
+        case .failed(let problem): throw SiriPromptError.notSent(problem)
         }
     }
 
@@ -61,5 +79,12 @@ struct PcodeShortcuts: AppShortcutsProvider {
                 "New prompt in \(.applicationName)", "New prompt in \(.applicationName) for \(\.$project)",
             ],
             shortTitle: "Start Session", systemImageName: "plus.bubble")
+        AppShortcut(
+            intent: MessageOpenSessionIntent(),
+            phrases: [
+                "Message the open \(.applicationName) session", "Message my \(.applicationName) session",
+                "Send a message in \(.applicationName)",
+            ],
+            shortTitle: "Message Open Session", systemImageName: "arrow.up.message")
     }
 }
