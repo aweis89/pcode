@@ -34,6 +34,9 @@ struct QuestionForm: View {
     }
 
     @ObservedObject var draft: QuestionDraft
+    /// Why the agent asks, under the question, where the conversation doesn't already say it.
+    var context: String?
+    var contextLineLimit: Int?
     /// Room the answers may take before they scroll.
     var maxAnswersHeight: CGFloat = 320
     /// Whether number keys pick an answer right now.
@@ -61,6 +64,12 @@ struct QuestionForm: View {
                     if index > 0 { line.padding(.vertical, 6) }
                     if index == draft.step {
                         head
+                        if let context {
+                            Text(verbatim: context).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                                .lineSpacing(1).lineLimit(contextLineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, QuestionMetrics.inset).padding(.bottom, 6)
+                        }
                         answers.id(index).transition(.opacity)
                     } else {
                         other(index)

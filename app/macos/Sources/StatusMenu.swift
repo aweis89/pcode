@@ -238,7 +238,9 @@ private struct StatusMenuRow: View {
                 StatusMenuApproval(item: item, approval: approval, store: store).id(approval.id)
             } else if let question = item.question {
                 if question.kind == "question", let watcher = store.watcher {
-                    QuestionForm(draft: watcher.draft(for: question), maxAnswersHeight: 260).id(question.id)
+                    QuestionForm(
+                        draft: watcher.draft(for: question), context: question.questionContext, maxAnswersHeight: 260
+                    ).id(question.id)
                 } else if question.kind == SessionAttention.handover {
                     Button("Show Browser") {
                         close()
@@ -257,6 +259,8 @@ private struct StatusMenuRow: View {
                 .fill(hovering ? Color.primary.opacity(0.06) : .clear))
         .onHover { hovering = $0 }
     }
+
+    private var showsForm: Bool { item.question?.kind == "question" && store.watcher != nil }
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -280,8 +284,8 @@ private struct StatusMenuRow: View {
                 }
             }
             // The question itself is what gets answered below, so don't cut it short.
-            // An approval's card says what it is for.
-            if item.approval == nil {
+            // An approval's card says what it is for, and a question's form asks it.
+            if item.approval == nil, !showsForm {
                 Text(item.state == .needsYou ? item.detail : item.project)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)

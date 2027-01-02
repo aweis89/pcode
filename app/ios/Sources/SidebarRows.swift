@@ -188,8 +188,9 @@ private struct SessionQuestionPreview: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            previewText
+            Text(question.summaryQuestion)
                 .font(.caption)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if question.questions.count > 1 {
@@ -208,18 +209,6 @@ private struct SessionQuestionPreview: View {
             }
         }
         .padding(.vertical, 1)
-    }
-
-    private var previewText: Text {
-        let header = question.summaryHeader
-        let text = question.summaryQuestion
-        if header.isEmpty {
-            return Text(text).foregroundStyle(.secondary)
-        }
-        let topic = Text(header).fontWeight(.semibold).foregroundStyle(Color.accentColor)
-        let dot = Text(" · ").foregroundStyle(.tertiary)
-        let body = Text(text).foregroundStyle(.secondary)
-        return Text("\(topic)\(dot)\(body)")
     }
 }
 

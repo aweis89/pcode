@@ -83,11 +83,6 @@ final class MobileQuestionDraft {
         return nextOpen == nil ? "Send" : "Next"
     }
 
-    func title(of index: Int) -> String {
-        guard questions.indices.contains(index) else { return "\(index + 1)" }
-        return questions[index].header.isEmpty ? "\(index + 1)" : questions[index].header
-    }
-
     func show(_ index: Int) {
         guard questions.indices.contains(index), !hasSubmitted else { return }
         cancelAdvance()
@@ -194,7 +189,6 @@ struct QuestionFoldedBar: View {
     let pending: PendingQuestion
     let draft: MobileQuestionDraft
     let onExpand: () -> Void
-    @Environment(\.colorScheme) private var scheme
     @State private var expandHaptic = 0
 
     var body: some View {
@@ -203,40 +197,31 @@ struct QuestionFoldedBar: View {
             onExpand()
         } label: {
             HStack(spacing: 9) {
-                QuestionAccentDot()
-                summaryText
-                    .font(.subheadline)
+                Text(draft.current.question)
+                    .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
                 if pending.questions.count > 1 {
                     Text(draft.isStarted
-                        ? "\(draft.answeredCount)/\(pending.questions.count)"
-                        : "\(pending.questions.count)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.14),
-                            in: Capsule()
-                        )
+                        ? "\(draft.answeredCount) of \(pending.questions.count)"
+                        : "\(pending.questions.count) questions")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 Image(systemName: "chevron.up")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .frame(minHeight: 44)
-            .background(
-                Color.accentColor.opacity(scheme == .dark ? 0.10 : 0.05),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-            )
             .glassEffect(.regular, in: .rect(cornerRadius: 20))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(scheme == .dark ? 0.32 : 0.24), lineWidth: 0.5)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
             )
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
@@ -254,22 +239,10 @@ struct QuestionFoldedBar: View {
             ? "\(base), \(draft.answeredCount) of \(pending.questions.count) answered"
             : "\(base), \(pending.questions.count) questions"
     }
-
-    private var summaryText: Text {
-        let header = draft.current.header
-        let question = draft.current.question
-        if header.isEmpty {
-            return Text(question).fontWeight(.medium).foregroundStyle(.primary)
-        }
-        let topic = Text(header).fontWeight(.semibold).foregroundStyle(Color.accentColor)
-        let dot = Text(" · ").foregroundStyle(.tertiary)
-        let body = Text(question).fontWeight(.medium).foregroundStyle(.primary)
-        return Text("\(topic)\(dot)\(body)")
-    }
 }
 
-/// Interactive multi-step question card matching the macOS redesign, crafted for iOS 26
-/// Liquid Glass, touch targets, haptics, and swipe-down folding.
+/// The question a session waits on, as one quiet card like the Mac's: nothing boxed inside it, and
+/// color only for what is recommended, picked or sends. Swiping it down folds it.
 struct QuestionCardView: View {
     let pending: PendingQuestion
     @Bindable var draft: MobileQuestionDraft
@@ -278,17 +251,14 @@ struct QuestionCardView: View {
     let onDismiss: () -> Void
     let onSubmit: @MainActor (String) -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var isTypingOwn: Bool
     @GestureState private var dragY: CGFloat = 0
     @State private var foldHaptic = 0
     @State private var bodyHeight: CGFloat = 120
-    @Namespace private var tabNamespace
 
     private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 26, style: .continuous) }
-    private var hairline: Color { Color.accentColor.opacity(scheme == .dark ? 0.20 : 0.15) }
     /// Keep the header and footer reachable even on compact/landscape screens or large Dynamic Type.
     private var maxBodyHeight: CGFloat {
         if verticalSizeClass == .compact { return isTypingOwn ? 110 : 185 }
@@ -297,14 +267,7 @@ struct QuestionCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            grabber
             headerRow
-                .padding(.top, 2)
-                .padding(.bottom, 8)
-            Rectangle()
-                .fill(hairline)
-                .frame(height: 0.5)
-                .padding(.bottom, 12)
             ScrollView {
                 QuestionStepBody(
                     context: pending.questionContext,
@@ -323,22 +286,13 @@ struct QuestionCardView: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(max(bodyHeight, 88), maxBodyHeight))
             footerRow
-                .padding(.top, 12)
+                .padding(.horizontal, QuestionStepBody.inset)
+                .padding(.top, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .background(
-            Color.accentColor.opacity(scheme == .dark ? 0.08 : 0.04),
-            in: cardShape
-        )
+        .padding(.horizontal, 8)
+        .padding(.bottom, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .overlay(
-            cardShape.strokeBorder(
-                Color.accentColor.opacity(scheme == .dark ? 0.28 : 0.20),
-                lineWidth: 0.5
-            )
-        )
+        .overlay(cardShape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
         .offset(y: dragY)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -352,20 +306,6 @@ struct QuestionCardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from Pcode")
         .accessibilityIdentifier("question card")
-    }
-
-    private var grabber: some View {
-        HStack {
-            Spacer()
-            Capsule()
-                .fill(Color.secondary.opacity(0.32))
-                .frame(width: 34, height: 4)
-            Spacer()
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .gesture(foldGesture)
-        .accessibilityHidden(true)
     }
 
     private var foldGesture: some Gesture {
@@ -387,42 +327,62 @@ struct QuestionCardView: View {
     }
 
     private var headerRow: some View {
-        HStack(spacing: 6) {
-            QuestionAccentDot()
-            if draft.questions.count > 1 {
-                QuestionStepPills(draft: draft, namespace: tabNamespace)
-            } else {
-                let topic = draft.current.header.isEmpty ? "Question" : draft.current.header
-                Text(topic)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .gesture(foldGesture)
+        HStack(spacing: 0) {
+            if draft.questions.count > 1 { stepper }
+            Spacer(minLength: 0)
+            headerIconButton(title: "Fold Question", symbol: "chevron.down", identifier: "fold question") {
+                isTypingOwn = false
+                foldHaptic += 1
+                onFold()
             }
-            HStack(spacing: 0) {
-                headerIconButton(
-                    title: "Fold Question",
-                    symbol: "chevron.down",
-                    identifier: "fold question"
-                ) {
-                    isTypingOwn = false
-                    foldHaptic += 1
-                    onFold()
-                }
-                headerIconButton(
-                    title: "Dismiss Question",
-                    symbol: "xmark",
-                    identifier: "dismiss question",
-                    disabled: !canDismiss
-                ) {
-                    isTypingOwn = false
-                    onDismiss()
-                }
+            headerIconButton(
+                title: "Dismiss Question", symbol: "xmark", identifier: "dismiss question", disabled: !canDismiss
+            ) {
+                isTypingOwn = false
+                onDismiss()
             }
-            .padding(.trailing, -6)
         }
+        .frame(minHeight: 44)
+        .overlay(alignment: .top) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.32))
+                .frame(width: 34, height: 4)
+                .padding(.top, 8)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+        // Fixed-size controls in one line: the question below grows all the way.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        // Over its buttons too, which would otherwise take a swipe that starts on them.
+        .highPriorityGesture(foldGesture)
+    }
+
+    /// Back to an earlier question, or on without answering this one.
+    private var stepper: some View {
+        HStack(spacing: 0) {
+            headerIconButton(
+                title: "Previous Question", symbol: "chevron.left", identifier: "previous question",
+                disabled: draft.step == 0
+            ) { step(to: draft.step - 1) }
+            Text("\(draft.step + 1) of \(draft.questions.count)")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .accessibilityLabel("Question \(draft.step + 1) of \(draft.questions.count)")
+                .accessibilityValue(
+                    draft.answer.skipped ? "Skipped" : draft.answer.isEmpty ? "Not answered" : "Answered")
+            headerIconButton(
+                title: "Next Question", symbol: "chevron.right", identifier: "next question",
+                disabled: draft.step >= draft.questions.count - 1
+            ) { step(to: draft.step + 1) }
+        }
+    }
+
+    private func step(to index: Int) {
+        draft.show(index)
+        // VoiceOver stays on the arrow, while the question it is about to answer changes.
+        AccessibilityNotification.Announcement(
+            "Question \(draft.step + 1) of \(draft.questions.count): \(draft.current.question)").post()
     }
 
     private func headerIconButton(
@@ -434,10 +394,8 @@ struct QuestionCardView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.caption.weight(.bold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(disabled ? .quaternary : .secondary)
-                .frame(width: 28, height: 28)
-                .background(Color(.tertiarySystemFill), in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -449,18 +407,17 @@ struct QuestionCardView: View {
 
     private var footerRow: some View {
         HStack(spacing: 10) {
-            footerLeading
+            mode
             Spacer(minLength: 8)
             if !draft.answer.hasWords {
                 Button {
                     isTypingOwn = false
                     draft.skip(onSubmit: onSubmit)
                 } label: {
-                    Text("Skip")
+                    Text(draft.answer.skipped ? "Skipped" : "Skip")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 40)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -480,8 +437,10 @@ struct QuestionCardView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
-                    .frame(minHeight: 40)
+                    .frame(minHeight: 36)
                     .background(Color.accentColor, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.isBusy)
@@ -489,50 +448,40 @@ struct QuestionCardView: View {
                 .accessibilityIdentifier("advance question")
             }
         }
+        // One height whatever it holds, so choosing an answer doesn't move the card.
+        .frame(minHeight: 44)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
-    @ViewBuilder private var footerLeading: some View {
-        if draft.questions.count > 1 {
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(draft.questions.indices, id: \.self) { index in
-                        let isCurrent = index == draft.step
-                        let answered = !draft.answers[index].isEmpty
-                        let skipped = draft.answers[index].skipped
-                        Capsule()
-                            .fill(
-                                isCurrent
-                                    ? Color.accentColor
-                                    : (answered && !skipped
-                                        ? Color.accentColor.opacity(0.45)
-                                        : Color.secondary.opacity(0.28))
-                            )
-                            .frame(width: isCurrent ? 14 : 6, height: 6)
-                    }
-                }
-                Text("\(draft.step + 1) of \(draft.questions.count)")
-                    .font(.caption.weight(.medium).monospacedDigit())
+    /// How many answers it takes, and the way to change that while it can be.
+    @ViewBuilder private var mode: some View {
+        if draft.canSwitchMode {
+            Button { draft.switchMode() } label: {
+                Text(draft.multiSelect ? "Choose just one" : "Choose several")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: draft.step)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Question \(draft.step + 1) of \(draft.questions.count)")
-        } else if draft.multiSelect && !draft.answer.picked.isEmpty {
-            let count = draft.answer.picked.count
-            Text("\(count) selected")
-                .font(.footnote.weight(.medium).monospacedDigit())
-                .foregroundStyle(Color.accentColor)
-        } else {
-            Text(draft.current.options.isEmpty ? "Write a reply" : "Tap to choose")
-                .font(.caption)
+            .buttonStyle(.plain)
+            .disabled(draft.isBusy)
+            .accessibilityHint(
+                draft.multiSelect ? "Answers with one tap" : "Lets you choose more than one answer")
+            .accessibilityIdentifier("switch question mode")
+        } else if draft.multiSelect {
+            Text("Choose any that apply")
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
 }
 
-/// One step's context, prompt, hairline-divided option list, and custom reply field.
+/// One step's context, prompt, options, and custom reply field.
 /// Scoped per `draft.step` so switching steps cleanly resets option height measurements.
 private struct QuestionStepBody: View {
+    /// From a row's edge to its text. A picked row's highlight fills it.
+    static let inset: CGFloat = 10
+
     let context: String?
     let question: AskedQuestion
     @Bindable var draft: MobileQuestionDraft
@@ -540,33 +489,26 @@ private struct QuestionStepBody: View {
     let isCompact: Bool
     let onSubmit: @MainActor (String) -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var groupShape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
-    private var hairline: Color { Color.accentColor.opacity(scheme == .dark ? 0.20 : 0.15) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: isCompact ? 8 : 10) {
-            if let context {
-                Text(context)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: isCompact ? 4 : 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(question.question)
-                    .font(.callout.weight(.semibold))
+                    .font(.headline)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                if draft.multiSelect || draft.showsModeSwitch { mode }
+                if let context {
+                    Text(context)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.horizontal, Self.inset)
             VStack(spacing: 0) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
-                    if index > 0 {
-                        Rectangle().fill(hairline).frame(height: 0.5)
-                    }
                     QuestionOptionCell(
                         option: option,
                         multiSelect: draft.multiSelect,
@@ -577,52 +519,10 @@ private struct QuestionStepBody: View {
                     }
                     .opacity(draft.isBusy && !draft.answer.picked.contains(index) ? 0.45 : 1)
                 }
-                if !question.options.isEmpty {
-                    Rectangle().fill(hairline).frame(height: 0.5)
-                }
                 ownAnswerRow
                     .opacity(draft.isBusy && draft.answer.trimmed.isEmpty ? 0.45 : 1)
             }
-            .background(
-                Color.primary.opacity(scheme == .dark ? 0.055 : 0.03),
-                in: groupShape
-            )
-            .clipShape(groupShape)
-            .overlay(
-                groupShape.strokeBorder(
-                    Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.16),
-                    lineWidth: 0.5
-                )
-            )
         }
-    }
-
-    /// How many answers it takes, and the way to change that.
-    private var mode: some View {
-        HStack(spacing: 8) {
-            if draft.multiSelect {
-                Text("Pick any that apply").foregroundStyle(.secondary)
-            }
-            if draft.showsModeSwitch {
-                Button { draft.switchMode() } label: {
-                    Text(draft.multiSelect ? "Pick One" : "Pick Several")
-                        .fontWeight(.medium)
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle().inset(by: -6))
-                }
-                .buttonStyle(.plain)
-                .disabled(!draft.canSwitchMode)
-                .opacity(draft.canSwitchMode ? 1 : 0.45)
-                .accessibilityHint(
-                    draft.canSwitchMode
-                        ? (draft.multiSelect ? "Answers with one tap" : "Lets you choose more than one answer")
-                        : "Keep just one answer to switch back")
-                .accessibilityIdentifier("switch question mode")
-            }
-        }
-        .font(.footnote)
-        .opacity(draft.isBusy ? 0.45 : 1)
     }
 
     private var ownAnswerRow: some View {
@@ -649,87 +549,26 @@ private struct QuestionStepBody: View {
                 .labelStyle(.iconOnly)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
-                .padding(.trailing, -6)
+                .padding(.trailing, -10)
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, 1)
         .frame(minHeight: 46)
-        .background(active ? Color.accentColor.opacity(scheme == .dark ? 0.12 : 0.06) : .clear)
+        .contentShape(Rectangle())
+        .onTapGesture { isTypingOwn.wrappedValue = true }
     }
 }
 
-/// Horizontally scrollable step pills for multi-question cards, with animated active pill.
-private struct QuestionStepPills: View {
-    let draft: MobileQuestionDraft
-    let namespace: Namespace.ID
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(draft.questions.indices, id: \.self) { index in
-                        let isCurrent = index == draft.step
-                        let answered = !draft.answers[index].isEmpty
-                        let skipped = draft.answers[index].skipped
-                        Button {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
-                                draft.show(index)
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if answered {
-                                    Image(systemName: skipped ? "minus" : "checkmark")
-                                        .font(.caption2.weight(.bold))
-                                }
-                                Text(draft.title(of: index))
-                            }
-                            .font(.caption.weight(isCurrent ? .semibold : .medium))
-                            .foregroundStyle(
-                                isCurrent
-                                    ? Color.accentColor
-                                    : (answered && !skipped ? Color.accentColor.opacity(0.8) : Color.secondary)
-                            )
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 7)
-                            .background {
-                                if isCurrent {
-                                    Capsule()
-                                        .fill(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.14))
-                                        .matchedGeometryEffect(id: "activeQuestionTab", in: namespace)
-                                }
-                            }
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .id(index)
-                        .accessibilityLabel("Question \(index + 1): \(draft.questions[index].question)")
-                        .accessibilityValue(skipped ? "Skipped" : answered ? "Answered" : "Not answered")
-                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-                    }
-                }
-            }
-            .onChange(of: draft.step) { _, step in
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(step)
-                }
-            }
-        }
-    }
-}
-
-/// One touch-sized option row inside `QuestionStepBody`'s hairline-divided group.
+/// One touch-sized option row inside `QuestionStepBody`.
 private struct QuestionOptionCell: View {
     let option: AskedQuestion.Option
     let multiSelect: Bool
     let picked: Bool
     let action: () -> Void
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: action) {
@@ -761,13 +600,12 @@ private struct QuestionOptionCell: View {
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 11)
+            .padding(.horizontal, QuestionStepBody.inset)
+            .padding(.vertical, 10)
             .frame(minHeight: 48)
-            .background(picked ? Color.accentColor.opacity(scheme == .dark ? 0.18 : 0.10) : .clear)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuestionRowStyle(picked: picked))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(option.recommended ? "\(option.label), recommended" : option.label)
         .accessibilityHint(option.detail)
@@ -783,15 +621,8 @@ private struct QuestionOptionCell: View {
 
     private var recommendedBadge: some View {
         Text("Recommended")
-            .font(.caption2.weight(.semibold))
+            .font(.footnote.weight(.medium))
             .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
-            .background(
-                Color.accentColor.opacity(scheme == .dark ? 0.20 : 0.13),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .fixedSize()
     }
 
     @ViewBuilder private var indicator: some View {
@@ -828,17 +659,17 @@ private struct QuestionOptionCell: View {
     }
 }
 
-/// Subtle accent status dot shared between the expanded card and folded bar.
-private struct QuestionAccentDot: View {
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.accentColor.opacity(0.20))
-                .frame(width: 14, height: 14)
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 7.5, height: 7.5)
-        }
-        .accessibilityHidden(true)
+/// Rounded fill under a picked row, and under a finger.
+private struct QuestionRowStyle: ButtonStyle {
+    let picked: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(fill(pressed: configuration.isPressed), in: .rect(cornerRadius: 14))
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if picked { return .accentColor.opacity(scheme == .dark ? 0.18 : 0.10) }
+        return pressed ? .primary.opacity(0.06) : .clear
     }
 }
