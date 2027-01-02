@@ -18,11 +18,12 @@ struct SlideshowView: View {
 
     var body: some View {
         let asset = assets.first { $0.id == current }
+        let isPage = asset?.file?.kind == .page
         NavigationStack {
             // A page has sliders and the like of its own to drag.
-            Pager(items: assets, current: $current, isLocked: asset?.file?.kind == .page) { asset, isCurrent in
+            Pager(items: assets, current: $current, isLocked: isPage) { asset, isCurrent in
                 switch asset.content {
-                case .file(let file): FileSlide(file: file, isCurrent: isCurrent)
+                case .file(let file): FileSlide(file: file, title: asset.title, isCurrent: isCurrent)
                 case .drawing(let drawing): DrawingSlide(drawing: drawing)
                 }
             }
@@ -39,7 +40,7 @@ struct SlideshowView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                PagerControls(items: assets, current: $current)
+                PagerControls(items: assets, current: $current, usesArrowKeys: !isPage)
             }
         }
         .quickLookPreview($previewed)
@@ -49,6 +50,7 @@ struct SlideshowView: View {
 /// A file, fetched once it or the one beside it shows. A large one says how large and waits.
 private struct FileSlide: View {
     let file: MediaFile
+    let title: String
     let isCurrent: Bool
     @Environment(Gateway.self) private var gateway
 
@@ -69,6 +71,9 @@ private struct FileSlide: View {
         case .ready(let place):
             switch file.kind {
             case .image, .vector: PictureSlide(file: file, place: place)
+                .accessibilityElement()
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isImage)
             case .video, .audio: PlayerSlide(file: file, place: place, isCurrent: isCurrent)
             case .pdf: DocumentView(file: place)
             case .page: WorkingPage(file: place)
@@ -151,6 +156,10 @@ private struct DrawingSlide: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.secondarySystemBackground))
+        .accessibilityElement()
+        .accessibilityLabel(drawing.title ?? "Drawing")
+        .accessibilityValue(drawing.words)
+        .accessibilityAddTraits(.isImage)
         .task(id: scheme) {
             let drawn = await drawing.image(isDark: scheme == .dark)
             guard !Task.isCancelled else { return }
@@ -180,7 +189,13 @@ private struct PlayerSlide: View {
                 Color.black
             }
         }
-        .task(id: place) { player = AVPlayer(url: place) }
+        .task(id: place) {
+            // Or the silent switch would mute it. What dictation sets ignores the switch too, and
+            // may be in use.
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playAndRecord { try? session.setCategory(.playback) }
+            player = AVPlayer(url: place)
+        }
         .onChange(of: isCurrent) { player?.pause() }
         .onDisappear { player?.pause() }
     }

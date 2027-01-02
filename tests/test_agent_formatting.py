@@ -35,8 +35,8 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
             assert client not in _FORMAT_INSTRUCTIONS
         # When to make a visual, not only how to write one.
         assert (
-            "before your first edit and after, cropped alike, shown in a `compare` fence"
-            in instructions
+            "before your first edit and after, cropped alike with even margins, "
+            "in a `compare` fence" in instructions
         )
         assert "`Before: /abs/a.png | what to notice`" in instructions
         assert "Name states or options instead" in instructions

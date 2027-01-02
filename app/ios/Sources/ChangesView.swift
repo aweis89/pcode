@@ -215,8 +215,12 @@ struct DiffPager: View {
                 PagerControls(items: files, current: current)
             }
             // Its counts change with each edit.
-            .onChange(of: listed, initial: true) { _, listed in
-                guard let index = listed.firstIndex(where: { $0.id == shown.id }) else { return }
+            .onChange(of: listed, initial: true) { old, listed in
+                guard let index = listed.firstIndex(where: { $0.id == shown.id }) else {
+                    // Where it was until now: others may have gone from before it.
+                    place = old.firstIndex { $0.id == shown.id } ?? place
+                    return
+                }
                 (shown, place) = (listed[index], index)
             }
     }

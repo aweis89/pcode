@@ -83,4 +83,33 @@ import UIKit
             #expect(abs(pages.contentOffset.x - 2 * width) < 1, "at \(pages.contentOffset.x) of \(width)")
         }
     }
+
+    @Observable @MainActor final class List {
+        var ids = [1, 2, 3, 4]
+        var current = 3
+    }
+
+    private struct Listed: View {
+        @Bindable var list: List
+        var body: some View {
+            Pager(items: list.ids.map { Item(id: $0) }, current: $list.current) { item, _ in Text("\(item.id)") }
+        }
+    }
+
+    @Test func pagesThatComeAndGoBeforeItKeepThePage() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let list = List()
+        window.rootViewController = UIHostingController(rootView: Listed(list: list).ignoresSafeArea())
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for ids in [[1, 2, 3, 4], [0, 1, 2, 3, 4], [2, 3, 4], [3, 4]] {
+            list.ids = ids
+            try await Task.sleep(for: .milliseconds(700))
+            let pages = try #require(views(UIScrollView.self, in: window).first)
+            let place = try #require(ids.firstIndex(of: 3))
+            #expect(list.current == 3)
+            #expect(abs(pages.contentOffset.x - CGFloat(place) * window.bounds.width) < 1, "\(ids) at \(pages.contentOffset.x)")
+        }
+    }
 }

@@ -11,10 +11,16 @@ struct DrawingBlock: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @Environment(\.openedAsset) private var openedAsset
+    @Environment(\.isNearScreen) private var isNear
 
     struct Picture {
         let image: UIImage
         let scheme: ColorScheme
+    }
+
+    private struct Look: Equatable {
+        let scheme: ColorScheme
+        let isAway, isNear, isLarge: Bool
     }
 
     var body: some View {
@@ -47,7 +53,12 @@ struct DrawingBlock: View {
             .accessibilityValue(drawing.words)
             .accessibilityAddTraits([.isImage, .isButton])
             // Again on coming back: iOS stops WebKit partway when the app leaves the screen.
-            .task(id: "\(scheme) \(phase == .background)") {
+            .task(id: Look(scheme: scheme, isAway: phase == .background, isNear: isNear, isLarge: isLarge)) {
+                guard isNear else {
+                    // Its large view is open.
+                    if !isLarge { picture = nil }
+                    return
+                }
                 guard phase != .background, picture?.scheme != scheme else { return }
                 let drawn = await drawing.image(isDark: scheme == .dark)
                 guard !Task.isCancelled else { return }
@@ -66,11 +77,23 @@ struct DrawingBlock: View {
 }
 
 extension Drawing {
+    /// A drawing takes about 10 MB, so those far from the screen are let go of, the last ones later.
+    @MainActor private static let drawn: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
     /// Sharp enough to zoom, on its own card so it can be copied anywhere.
     @MainActor func image(isDark: Bool) async -> UIImage? {
-        await picture(ThemedDrawing.phoneColors(isDark: isDark), scale: 3, isBacked: true).map {
-            UIImage(cgImage: $0, scale: CGFloat($0.width) / size.width, orientation: .up)
-        }
+        let key = "\(isDark) \(format)\n\(source)" as NSString
+        if let known = Self.drawn.object(forKey: key) { return known }
+        guard let made = await picture(ThemedDrawing.phoneColors(isDark: isDark), scale: 3, isBacked: true),
+              // One that was stopped partway must not be kept.
+              !Task.isCancelled else { return nil }
+        let image = UIImage(cgImage: made, scale: CGFloat(made.width) / size.width, orientation: .up)
+        Self.drawn.setObject(image, forKey: key, cost: made.bytesPerRow * made.height)
+        return image
     }
 }
 

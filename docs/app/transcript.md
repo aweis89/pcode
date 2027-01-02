@@ -176,7 +176,7 @@ Tap a project file named in an answer, such as `gateway.py:342`, to read it on y
 Pictures, videos, sounds, PDFs, comparisons and web pages in an answer show on the iPhone as well, fetched from your Mac as you read:
 
 - Pictures load as you scroll to them. Large ones, and everything else, wait for a tap and say how big they are first.
-- Tap a picture, video, sound, PDF or drawing to open it, zoom in or share it, then swipe or use the arrows to go through everything else the session showed, in order. The eye button opens a picture in Quick Look, where you can select its text.
+- Tap a picture, video, sound or PDF to open it, zoom in or share it, or a drawing to zoom in. Then swipe or use the arrows to go through everything else the session showed, in order. The eye button opens a picture in Quick Look, where you can select its text.
 - Tap a web page to use it. It has the same limits as on your Mac. Swiping moves the page's own controls, so go on with the arrows.
 
 Only files an answer in that session shows can be fetched, up to 100 MB each, and your Mac has to be awake and connected. What you have already opened stays on the phone for a while. An older pcode on your Mac shows them as text instead, so update it if you see only captions.

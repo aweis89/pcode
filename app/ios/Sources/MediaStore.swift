@@ -41,7 +41,14 @@ final class MediaStore {
     /// Which computer the files are on.
     @ObservationIgnored var machine = ""
 
-    private var states: [String: State] = [:]
+    /// What is known of one file. Each is observed by itself: with all of them in one, every picture
+    /// of the conversation was updated for each piece of any file that came.
+    @Observable final class Entry {
+        fileprivate(set) var state: State?
+    }
+
+    @ObservationIgnored private var entries: [String: Entry] = [:]
+    @ObservationIgnored private var tidying: Task<Void, Never>?
     /// Videos the Mac has no picture of. Trying takes it seconds, while other files wait.
     @ObservationIgnored private var posterless: Set<String> = []
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
@@ -53,29 +60,36 @@ final class MediaStore {
     init(cache: MediaCache = MediaCache()) { self.cache = cache }
 
     func state(of file: MediaFile) -> State {
-        states[file.id] ?? file.missing.map(State.failed) ?? .waiting
+        entry(file.id).state ?? file.missing.map(State.failed) ?? .waiting
+    }
+
+    private func entry(_ id: String) -> Entry {
+        if let known = entries[id] { return known }
+        let new = Entry()
+        entries[id] = new
+        return new
     }
 
     /// Use the copy from an earlier look, if it is still here.
     func recall(_ file: MediaFile) {
-        if case .ready(let place) = states[file.id], !FileManager.default.fileExists(atPath: place.path) {
-            states[file.id] = nil
+        if case .ready(let place) = entry(file.id).state, !FileManager.default.fileExists(atPath: place.path) {
+            entry(file.id).state = nil
         }
-        guard states[file.id] == nil, let kept = cache.kept(file, on: machine) else { return }
-        states[file.id] = .ready(kept)
+        guard entry(file.id).state == nil, let kept = cache.kept(file, on: machine) else { return }
+        entry(file.id).state = .ready(kept)
     }
 
     func load(_ file: MediaFile, automatically: Bool = false) {
         recall(file)
-        if case .ready = states[file.id] { return }
+        if case .ready = entry(file.id).state { return }
         guard tasks[file.id] == nil else { return }
-        states[file.id] = .loading(0)
+        entry(file.id).state = .loading(0)
         tasks[file.id] = Task {
             let outcome = await download(file, automatically: automatically)
             // Stopped, and maybe asked for again since.
             guard !Task.isCancelled else { return }
             tasks[file.id] = nil
-            states[file.id] = outcome
+            entry(file.id).state = outcome
         }
     }
 
@@ -95,19 +109,21 @@ final class MediaStore {
         guard let data, let partial = try? cache.partial() else { return nil }
         defer { try? FileManager.default.removeItem(at: partial) }
         guard (try? data.write(to: partial)) != nil else { return nil }
+        tidy()
         return try? cache.keep(partial, as: picture, on: machine)
     }
 
     func stop(_ file: MediaFile) {
         tasks.removeValue(forKey: file.id)?.cancel()
-        states[file.id] = nil
+        entry(file.id).state = nil
     }
 
     /// The session is no longer open, so nothing more of its files can come.
     func leave() {
         for task in tasks.values { task.cancel() }
         tasks = [:]
-        states = [:]
+        // Views hold on to these, so they stay and start over.
+        for entry in entries.values where entry.state != nil { entry.state = nil }
         posterless = []
     }
 
@@ -131,12 +147,14 @@ final class MediaStore {
                     try handle.write(contentsOf: data)
                     offset += data.count
                     if offset < total {
-                        states[asked.id] = .loading(Double(offset) / Double(total))
+                        entry(asked.id).state = .loading(Double(offset) / Double(total))
                         continue
                     }
                     try handle.close()
                     if file.kind == .vector { try await draw(partial, sized: file) }
-                    return .ready(try cache.keep(partial, as: file, on: machine))
+                    let place = try cache.keep(partial, as: file, on: machine)
+                    tidy()
+                    return .ready(place)
                 case .refused(let reason, let now):
                     // It changed since the answer came, so start over with what it is now.
                     guard let now, now.stamp != nil, !hasRestarted else { return .failed(now?.missing ?? reason) }
@@ -152,6 +170,17 @@ final class MediaStore {
             return .failed("This drawing can’t be shown.")
         } catch {
             return .failed("This device could not save the file.")
+        }
+    }
+
+    /// Make room, off the main thread, as it looks at every file there is. Once for all that come
+    /// together.
+    private func tidy() {
+        guard tidying == nil else { return }
+        tidying = Task { [cache] in
+            try? await Task.sleep(for: .seconds(2))
+            await Task.detached(priority: .utility) { cache.prune() }.value
+            tidying = nil
         }
     }
 
@@ -233,22 +262,27 @@ struct MediaCache {
         try? FileManager.default.removeItem(at: home)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: partial, to: place)
-        prune(except: home.lastPathComponent)
         return place
     }
 
-    private func prune(except newest: String) {
+    /// Remove the ones not looked at for longest, until the rest fit. Slow with many files.
+    func prune() {
         let files = FileManager.default
+        func used(_ home: URL) -> Date {
+            (try? files.attributesOfItem(atPath: home.path))?[.modificationDate] as? Date ?? .distantPast
+        }
         let homes = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var kept = homes.map { home in
             let inside = (try? files.contentsOfDirectory(at: home, includingPropertiesForKeys: [.fileSizeKey])) ?? []
             let bytes = inside.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
-            let used = (try? files.attributesOfItem(atPath: home.path))?[.modificationDate] as? Date
-            return (home: home, bytes: bytes, used: used ?? .distantPast)
+            return (home: home, bytes: bytes, used: used(home))
         }.sorted { $0.used > $1.used }
         var total = kept.reduce(0) { $0 + $1.bytes }
         while total > limit, let oldest = kept.popLast() {
-            guard oldest.home.lastPathComponent != newest else { continue }
+            // The newest stays, however large.
+            guard !kept.isEmpty else { return }
+            // Looked at again since.
+            guard used(oldest.home) <= oldest.used else { continue }
             try? files.removeItem(at: oldest.home)
             total -= oldest.bytes
         }

@@ -7,27 +7,38 @@ struct ChartBlock: View {
     /// The block's text, as written.
     let source: String
     @State private var large: ChartSpec?
+    @Environment(\.isNearScreen) private var isNear
 
     var body: some View {
-        PhoneChart(spec: spec)
-            .frame(height: ChartFigure.height)
-            .chartCard()
-            .overlay(alignment: .topTrailing) {
-                Menu("Chart Options", systemImage: "ellipsis") {
-                    Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { large = spec }
-                    Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csvWithUnits }
-                    Button("Copy Source", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = "```chart\n\(source)\n```"
-                    }
-                }
-                .labelStyle(.iconOnly)
-                // The chart's own text stops growing about here too.
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                .foregroundStyle(.secondary)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
+        Group {
+            if isNear {
+                PhoneChart(spec: spec)
+            } else {
+                Color.clear.accessibilityElement().accessibilityLabel(spec.summary)
             }
-            .sheet(item: $large) { ChartSheet(spec: $0) }
+        }
+        .frame(height: ChartFigure.height)
+        .chartCard()
+        .overlay(alignment: .topTrailing) {
+            if isNear { menu }
+        }
+        .sheet(item: $large) { ChartSheet(spec: $0) }
+    }
+
+    private var menu: some View {
+        Menu("Chart Options", systemImage: "ellipsis") {
+            Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { large = spec }
+            Button("Copy Data as CSV", systemImage: "tablecells") { UIPasteboard.general.string = spec.csvWithUnits }
+            Button("Copy Source", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = "```chart\n\(source)\n```"
+            }
+        }
+        .labelStyle(.iconOnly)
+        // The chart's own text stops growing about here too.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .foregroundStyle(.secondary)
+        .frame(width: 44, height: 44)
+        .contentShape(.rect)
     }
 }
 

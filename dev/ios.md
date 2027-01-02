@@ -50,6 +50,14 @@ With two saved sessions on the throwaway server, run
 landscape sidebar and keyboard shortcuts. If the first session has tool steps,
 it also opens and closes the Work inspector.
 
+To measure scrolling, give the test a file to write to. It scrolls through 40 turns and reports the
+main thread's CPU time for each frame, which other work on the Mac changes little. Budget 8.3 ms at
+120 Hz. `PCODE_SCROLL_KIND` (`text`, `pictures`, `video`, `figures`) leaves out the rest:
+
+```sh
+TEST_RUNNER_PCODE_SCROLL_BENCH=/tmp/scroll.txt ONLY='TranscriptOpeningTests/scrollPastMedia()' app/scripts/ios.sh test
+```
+
 ## On an iPhone or iPad
 
 By default `make ios-device` updates every reachable paired iPhone and iPad. Set `PCODE_IOS_DEVICE` to a name or UDID to update just one.
@@ -170,6 +178,12 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   Not while a finger moves it, nor while following an answer. `TranscriptText` keeps the sizes it
   measured, as stacks ask for the same ones again. Hand `ForEach` an array, not a slice: with a
   slice every text on screen was updated again for each batch.
+- **Only what is near the screen is drawn.** With no lazy stack, SwiftUI goes through every view of
+  the conversation for each frame of a scroll, in sight or not. Charts, drawings, comparisons and
+  pictures hold their exact place, and are made once within a page of the screen (`Nearness.swift`).
+  Text stays: making it again is what takes long. Two more things made scrolling stutter. State that
+  changes as a scroll starts or stops must not be read by the page's `body` (`Motion`), and
+  `ItemView` is equatable so that the page can change without its items.
 - **Answers have no bubble,** which would squeeze code and tables. A table is a
   grid when each row fits on one line, or when wrapping its one long column makes it fit.
   Else one that is mostly figures scrolls sideways with its first column staying put, since
@@ -186,7 +200,7 @@ Mac notices that a phone is gone (`PONG_SECONDS`), which a relay has to tell it 
   of the kinds an answer shows, judged by the real name behind any link. The Mac decides from its
   own copy of the conversation. A connected phone can already do more, so this is a second line.
 - **One piece is on its way at a time,** whatever the file, so a video holds up neither the
-  pictures nor a ping. Pictures and videos up to 5 MB load once they are on screen; anything else
+  pictures nor a ping. Pictures and videos up to 5 MB load once they are within a page of the screen; anything else
   on a tap. A video's poster comes from the Mac first (`poster` message, advertised as `posters`
   in `hello`; Quick Look makes it), and from the video itself once that is here.
   The Mac sends up to 100 MB. The phone keeps them in Caches, by computer, path and `stamp`, up

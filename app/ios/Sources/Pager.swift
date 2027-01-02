@@ -53,6 +53,8 @@ struct Pager<Item: Identifiable, Page: View>: View where Item.ID: Sendable {
             }
             // Turning the device keeps how far it had scrolled, which is then another page.
             .onChange(of: room.size.width) { reached.scrollTo(id: current) }
+            // So does a page that comes or goes before this one.
+            .onChange(of: items.map(\.id)) { reached.scrollTo(id: current) }
             .ignoresSafeArea(.container)
         }
         .background { ContentPopBlocker() }
@@ -63,6 +65,8 @@ struct Pager<Item: Identifiable, Page: View>: View where Item.ID: Sendable {
 struct PagerControls<Item: Identifiable>: ToolbarContent {
     let items: [Item]
     @Binding var current: Item.ID
+    /// Off for a page that has its own use for them.
+    var usesArrowKeys = true
 
     var body: some ToolbarContent {
         if items.count > 1 {
@@ -70,7 +74,7 @@ struct PagerControls<Item: Identifiable>: ToolbarContent {
             ToolbarItem(placement: .bottomBar) {
                 Button("Previous", systemImage: "chevron.left") { turn(to: place - 1) }
                     .disabled(place == 0)
-                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .keyboardShortcut(usesArrowKeys ? KeyboardShortcut(.leftArrow, modifiers: []) : nil)
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
@@ -84,7 +88,7 @@ struct PagerControls<Item: Identifiable>: ToolbarContent {
             ToolbarItem(placement: .bottomBar) {
                 Button("Next", systemImage: "chevron.right") { turn(to: place + 1) }
                     .disabled(place == items.count - 1)
-                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .keyboardShortcut(usesArrowKeys ? KeyboardShortcut(.rightArrow, modifiers: []) : nil)
             }
         }
     }

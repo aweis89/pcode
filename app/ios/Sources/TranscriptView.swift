@@ -25,10 +25,41 @@ struct TranscriptView: View {
         var target: CGFloat?
 
         let glide = PageGlide()
+        let motion = Motion()
         /// Was following when a finger came down, which may only be a tap.
         var wasFollowing = false
+        /// The reader's finger moved it, and it has not come to rest.
+        var isScrolling = false
 
         func wait(for id: String?) { (awaited, target) = (id, nil) }
+    }
+
+    /// Whether the page moves, by the reader or by us. Only `OlderTurns` observes it: as state of the
+    /// page it had the whole conversation made again as each scroll began and ended.
+    @MainActor @Observable fileprivate final class Motion { var isMoving = false }
+
+    /// Runs `layOut` while there are older turns to lay out and the page is still.
+    private struct OlderTurns: View {
+        let motion: Motion
+        let isWanted: Bool
+        let layOut: () async -> Void
+
+        var body: some View {
+            Color.clear.task(id: isWanted && !motion.isMoving) { await layOut() }
+        }
+    }
+
+    /// Tells how far down the content what it is behind begins. Behind the few items that need it:
+    /// it is asked again for each frame of a scroll.
+    private struct YFinder: View {
+        /// The first time, what it was is what it is.
+        let found: (_ old: CGFloat, _ new: CGFloat) -> Void
+
+        var body: some View {
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TranscriptView.content)).minY } action: {
+                found($0, $1)
+            }
+        }
     }
 
     /// How far down the content an item begins.
@@ -69,6 +100,8 @@ struct TranscriptView: View {
     @State private var assets: [SessionAsset] = []
     @State private var openedAsset: SessionAsset.Content?
     @State private var slideshow: Slideshow?
+    /// The one to open once the side thread's sheet is gone.
+    @State private var nextSlideshow: Slideshow?
 
     private struct ReferenceDraft: Identifiable {
         let id = UUID()
@@ -82,8 +115,6 @@ struct TranscriptView: View {
     /// Whether new text scrolls into view: only while the reader is at the end.
     @State private var isFollowing = true
     @State private var isAtEnd = true
-    /// The reader's finger moved it, and it has not come to rest.
-    @State private var isScrolling = false
     @State private var hasLanded = false
     @State private var landing: Task<Void, Never>?
     /// The Mac is taking long enough over the conversation to say so.
@@ -95,8 +126,6 @@ struct TranscriptView: View {
     /// The item that older turns came in above last. It stays where it is on screen.
     @State private var below: String?
     @State private var place = Place()
-    /// By the reader or by us.
-    @State private var isMoving = false
     /// Where the last answer is read from (`TranscriptItem.Reading.start`).
     @State private var start: Mark?
     /// The answer that following has stopped at or been sent past. Each stops it once.
@@ -185,7 +214,7 @@ struct TranscriptView: View {
                 }
                 // A phone has no room for it beside the name, so there it is in the menu.
                 if sizeClass == .regular, !assets.isEmpty {
-                    Button { slideshow = Slideshow(assets) } label: {
+                    Button { show(Slideshow(assets)) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "photo.on.rectangle")
                             Text("\(assets.count)").font(.caption.weight(.medium).monospacedDigit())
@@ -198,7 +227,7 @@ struct TranscriptView: View {
                 Menu {
                     if sizeClass != .regular, !assets.isEmpty {
                         Button("Attachments (\(assets.count))", systemImage: "photo.on.rectangle") {
-                            slideshow = Slideshow(assets)
+                            show(Slideshow(assets))
                         }
                     }
                     Menu {
@@ -231,7 +260,8 @@ struct TranscriptView: View {
         .onChange(of: openedAsset) { _, content in
             guard let content else { return }
             openedAsset = nil
-            slideshow = Slideshow(assets, at: content)
+            // A file tapped earlier can arrive while another is being looked at.
+            if slideshow == nil { show(Slideshow(assets, at: content)) }
         }
         .task(id: SessionAsset.sources(transcript?.rows ?? [])) {
             let found = await SessionAsset.all(in: transcript?.rows ?? [])
@@ -257,7 +287,9 @@ struct TranscriptView: View {
                 inspector: $inspector
             ) { panelContent(items) }
         }
-        .sheet(isPresented: $inspector.showsSideSheet) {
+        .sheet(isPresented: $inspector.showsSideSheet, onDismiss: {
+            (slideshow, nextSlideshow) = (nextSlideshow, nil)
+        }) {
             if let transcript {
                 SideThreadView(
                     session: session,
@@ -320,7 +352,7 @@ struct TranscriptView: View {
             sidePicked = nil
             addQuoteToSide(quote)
         }
-        .task(id: canLayOutOlder) { await layOutOlder() }
+        .background { OlderTurns(motion: place.motion, isWanted: wantsOlder, layOut: layOutOlder) }
         .task(id: gateway.isTranscriptCurrent) {
             isSlow = false
             guard !gateway.isTranscriptCurrent, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
@@ -384,6 +416,7 @@ struct TranscriptView: View {
                 }
                 ForEach(Array(items[first...])) { item in
                     ItemView(
+                        session: session,
                         item: item,
                         canFork: gateway.canFork && gateway.status == .connected && transcript?.ended == nil
                             && transcript?.preview == nil,
@@ -421,20 +454,20 @@ struct TranscriptView: View {
                                 addQuoteToSide(quote)
                             }
                         })
-                        .onGeometryChange(for: Mark?.self) { [below] geometry in
-                            item.id == below || item.id == items[first].id
-                                ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
-                        } action: { old, new in
-                            if item.id == below, let old, let new { keepPlace(movedBy: new.y - old.y) }
+                        .equatable()
+                        .background {
+                            if item.id == below || item.id == items[first].id {
+                                YFinder { old, new in if item.id == below { keepPlace(movedBy: new - old) } }
+                            }
                         }
                         .padding(.top, topSpace(of: item, isFirst: item.id == items.first?.id, isAfterWork: afterWork.contains(item.id)))
-                        .onGeometryChange(for: Mark?.self) { geometry in
-                            item.id == reading?.start
-                                ? Mark(id: item.id, y: geometry.frame(in: .named(Self.content)).minY) : nil
-                        } action: { mark in
-                            guard let mark else { return }
-                            start = mark
-                            place.glide.stop?.y = mark.y
+                        .background {
+                            if item.id == reading?.start {
+                                YFinder { _, y in
+                                    start = Mark(id: item.id, y: y)
+                                    place.glide.stop?.y = y
+                                }
+                            }
                         }
                 }
                 if let opening { bubble(opening, isFirst: items.isEmpty) }
@@ -522,7 +555,8 @@ struct TranscriptView: View {
             }
         }
         .onScrollPhaseChange { _, phase in
-            isMoving = phase != .idle
+            let isMoving = phase != .idle
+            if place.motion.isMoving != isMoving { place.motion.isMoving = isMoving }
             place.glide.isSuspended = isMoving
             switch phase {
             case .tracking, .interacting:
@@ -531,13 +565,13 @@ struct TranscriptView: View {
                 isFollowing = false
                 place.wantsTop = false
                 held = nil
-                isScrolling = true
+                place.isScrolling = true
             case .idle:
                 // Not after a jump of our own: the text may have grown past it.
                 // The page can trail the end by more than `nearEnd` while text comes in fast.
-                if isScrolling { isFollowing = isAtEnd || place.wasFollowing }
+                if place.isScrolling { isFollowing = isAtEnd || place.wasFollowing }
                 place.wasFollowing = false
-                isScrolling = false
+                place.isScrolling = false
                 // The text may have grown past where a jump went.
                 if isFollowing, hasLanded, !reduceMotion, transcript?.isWorking == true { place.glide.follow() }
             default: break
@@ -753,6 +787,16 @@ struct TranscriptView: View {
         }
     }
 
+    /// A half-height side thread leaves the conversation in reach, but nothing opens over it.
+    private func show(_ slideshow: Slideshow?) {
+        if inspector.showsSideSheet {
+            nextSlideshow = slideshow
+            closeSide()
+        } else {
+            self.slideshow = slideshow
+        }
+    }
+
     private func closeSide() {
         isSideTyping = false
         inspector.close()
@@ -931,7 +975,7 @@ struct TranscriptView: View {
             guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
             hasLanded = true
             // An answer coming in can have grown past the end meanwhile.
-            if !isScrolling { isFollowing = isAtEnd || transcript?.isWorking == true }
+            if !place.isScrolling { isFollowing = isAtEnd || transcript?.isWorking == true }
             gateway.shown(session)
         }
     }
@@ -960,9 +1004,11 @@ struct TranscriptView: View {
 
     /// Not under a moving finger. Nor while following an answer still coming in, which scrolls
     /// by itself all the time, at the end and far from what is missing.
-    private var canLayOutOlder: Bool {
-        hasLanded && laidOut != .all && !isMoving && !(isFollowing && transcript?.isWorking == true)
+    private var wantsOlder: Bool {
+        hasLanded && laidOut != .all && !(isFollowing && transcript?.isWorking == true)
     }
+
+    private var canLayOutOlder: Bool { wantsOlder && !place.motion.isMoving }
 
     /// Cancelled when `canLayOutOlder` no longer holds, and run again once it does.
     private func layOutOlder() async {
@@ -1032,7 +1078,9 @@ struct TranscriptView: View {
     }
 }
 
-private struct ItemView: View {
+private struct ItemView: View, Equatable {
+    /// Its name can change while it is open, and the actions below go by it.
+    let session: String
     let item: TranscriptItem
     let canFork: Bool
     let canEdit: Bool
@@ -1049,6 +1097,13 @@ private struct ItemView: View {
     let sideQuote: (String) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
+
+    /// All but the actions. Those only go by the item, the session and what is current when they run,
+    /// so old ones do as well, and the page changes far more often than any one item.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.session == b.session && a.item == b.item && a.canFork == b.canFork && a.canEdit == b.canEdit
+            && a.canQuote == b.canQuote && a.canSideQuote == b.canSideQuote && a.toFinish == b.toFinish && a.ci == b.ci
+    }
 
     var body: some View {
         switch item {
@@ -1164,6 +1219,7 @@ private struct PromptPictures: View {
             ScrollView(.horizontal) { strip }.scrollIndicators(.hidden)
         }
         .quickLookPreview($opened)
+        .tracksNearness()
     }
 
     private var strip: some View {
@@ -1235,6 +1291,15 @@ struct PromptBubble: View {
     var body: some View {
         let answers = AnsweredQuestion.parse(text)
         VStack(alignment: .leading, spacing: 6) {
+            // Above the words, as in the message box.
+            let images = files.filter(\.isImage)
+            if !images.isEmpty { PromptPictures(images: images) }
+            ForEach(files.filter { !$0.isImage }) { file in
+                Label(file.name, systemImage: "doc")
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             ForEach(Array(quotes.enumerated()), id: \.offset) { _, quote in
                 SentQuote(quote).padding(.vertical, 2)
             }
@@ -1250,14 +1315,6 @@ struct PromptBubble: View {
                     Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }
                         .font(.footnote.weight(.medium))
                 }
-            }
-            let images = files.filter(\.isImage)
-            if !images.isEmpty { PromptPictures(images: images) }
-            ForEach(files.filter { !$0.isImage }) { file in
-                Label(file.name, systemImage: "doc")
-                    .font(.footnote.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
         }
         .padding(.horizontal, 14)
