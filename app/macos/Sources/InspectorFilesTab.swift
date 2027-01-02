@@ -28,7 +28,6 @@ struct InspectorFilesTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedPath = false
-    @State private var suppressModeSync = false
 
     /// When the recorded files' patches are read again: with a new record, and as a turn ends.
     private struct RecordedLoad: Equatable {
@@ -252,13 +251,6 @@ struct InspectorFilesTabView: View {
             }
         }
         .background(surfaceBackground)
-        .onChange(of: state.viewerMode) { mode in
-            if suppressModeSync {
-                suppressModeSync = false
-                return
-            }
-            syncSelection(enteringMode: mode)
-        }
         .onChange(of: state.fileListFilter) { filter in
             if filter == .all, let active = filesStore.activeFilePath {
                 filesStore.revealInTree(active)
@@ -412,7 +404,7 @@ struct InspectorFilesTabView: View {
                 ],
                 selection: Binding(
                     get: { viewerMode },
-                    set: { state.selectViewerMode($0, selectedFileHasDiff: sourceDiff != nil) }),
+                    set: { selectMode($0) }),
                 accessibilityLabel: "Viewer mode")
 
             if isSourceWithFile, showsSourceWrap, filesStore.activeBuffer?.hasOversizedLine != true,
@@ -884,7 +876,6 @@ struct InspectorFilesTabView: View {
         state.unseenUpdatedFiles.remove(row.path)
         // A deleted file has no source to show; its diff is the file.
         if row.kind == .deleted && state.viewerMode == .source {
-            suppressModeSync = true
             state.viewerMode = .diff
         }
         switch state.viewerMode {
@@ -908,6 +899,14 @@ struct InspectorFilesTabView: View {
         state.isFileListDropdownPresented = false
         _ = filesStore.openFile(path: path)
         state.viewerMode = .source
+    }
+
+    /// The `Diff | Source` picker. Only it carries the file across: whatever else changes the
+    /// mode (a link, an edit card, Back) has already said which file and line to show.
+    private func selectMode(_ mode: FileViewerMode) {
+        let changes = state.viewerMode != mode
+        state.selectViewerMode(mode, selectedFileHasDiff: sourceDiff != nil)
+        if changes { syncSelection(enteringMode: mode) }
     }
 
     /// Keep the two viewers on the same file when the mode flips under `Changed`.

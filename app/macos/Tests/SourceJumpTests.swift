@@ -142,6 +142,36 @@ final class SourceJumpTests {
         #expect(store.showsMarkdownReader)
     }
 
+    @Test func goingBackKeepsTheReadersPlaceUnlessTheLineMoved() async throws {
+        defer { close() }
+        store.openFile(path: "a.txt", line: 300)
+        #expect(try await shows(300))
+        let scroll = try #require(editor)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(try await shows(1))
+        store.openFile(path: "b.txt", line: 500)
+        #expect(try await shows(500))
+        store.restoreFile(path: "a.txt", lines: 300...300, asReader: false)
+        #expect(try await shows(1), "\(String(describing: visibleLines()))")
+
+        store.openFile(path: "a.txt", line: 590)
+        #expect(try await shows(590))
+        store.restoreFile(path: "a.txt", lines: 300...300, asReader: false)
+        #expect(try await shows(300), "\(String(describing: visibleLines()))")
+    }
+
+    @Test func goingBackToMarkdownKeepsItsView() {
+        defer { close() }
+        store.openFile(path: "notes.md", line: 300)
+        store.openFile(path: "a.txt")
+        store.restoreFile(path: "notes.md", lines: 300...300, asReader: true)
+        #expect(store.showsMarkdownReader)
+        store.openFile(path: "a.txt")
+        store.restoreFile(path: "notes.md", lines: 300...300, asReader: false)
+        #expect(!store.showsMarkdownReader)
+    }
+
     @Test func choosingTheReaderLeavesTheSourceOfAMarkdownLine() {
         defer { close() }
         store.openFile(path: "notes.md", line: 300)

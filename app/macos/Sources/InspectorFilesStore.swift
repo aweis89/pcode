@@ -172,6 +172,11 @@ struct OpenFileBuffer: Identifiable, Equatable {
         selectedLineRange?.lowerBound ?? highlightedLineRange?.lowerBound ?? pendingJumpLine
     }
 
+    /// The lines Back and Forward return to.
+    var historyLines: ClosedRange<Int>? {
+        highlightedLineRange ?? selectedLineRange
+    }
+
     /// The lines `⌘L` names, or nil to name the whole file.
     var lineReference: LineReference? {
         (selectedLineRange ?? highlightedLineRange).map { LineReference(path: displayPath, lines: $0) }
@@ -568,6 +573,24 @@ final class InspectorFilesStore: ObservableObject {
         }
         activeFilePath = resolved
         return buffer
+    }
+
+    /// Back or Forward to a file. One still open at the same lines is shown where the reader
+    /// left it, rather than scrolled to them again.
+    func restoreFile(path rawPath: String, lines: ClosedRange<Int>?, asReader: Bool) {
+        let resolved = resolvePath(rawPath)
+        if let lines, let buffer = openBuffers.first(where: { $0.path == resolved }),
+           buffer.historyLines == lines
+        {
+            followedPaths.remove(resolved)
+            showsPage(false, for: resolved)
+            activeFilePath = resolved
+            recheckFileOnDisk(path: resolved)
+        } else {
+            openFile(path: resolved, line: lines?.lowerBound, endLine: lines?.upperBound)
+        }
+        guard OpenFileBuffer.isMarkdownPath(resolved) else { return }
+        if asReader { markdownSourcePaths.remove(resolved) } else { markdownSourcePaths.insert(resolved) }
     }
 
     func updateText(_ newText: String, for path: String) {
