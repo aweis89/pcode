@@ -212,7 +212,10 @@ async def until_taken(entry: HostEntry) -> None:
         try:
             state = await request_host(entry, "peek")
         except HostError, RemoteError, OSError:
-            return  # It has stopped.
+            if not alive(entry.pid):
+                return
+            await asyncio.sleep(0.2)  # Only slow to answer.
+            continue
         activity = state["activity"]
         # It can wait for MCP servers, say, before a turn begins.
         if state["state"] == "working" or not (activity["busy"] or activity["queued"]):

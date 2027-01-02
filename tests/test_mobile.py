@@ -5,6 +5,8 @@ import base64
 import json
 import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -528,6 +530,31 @@ def test_a_new_session_goes_by_its_host_once_its_message_was_taken(tmp_path, hos
     index.settle(f"{1:08x}")
     [row] = index.rows()
     assert (row["title"], row["group"], row["state"]) == ("s1", "read", "idle")
+
+
+def test_a_fork_is_listed_once_while_its_worktree_is_set_up(tmp_path, host_dir):
+    saved = saved_session(tmp_path, title="Main", turns=1, status="complete", updated=now())
+    # In a process of its own, as a host sets signals and the environment.
+    script = """
+import json, sys
+from pcode import host, mobile_sessions
+
+def set_up(saved, workspace):
+    print(json.dumps(mobile_sessions.SessionIndex().rows()))
+    raise SystemExit
+
+host.fork_worktree = set_up
+host.main(sys.argv[1:])
+"""
+    options = ["--id", "aaaa1111", "--model", "m", "--workspace", str(tmp_path)]
+    options += ["--resume", saved.info.id, "--session-dir", str(tmp_path / "sessions")]
+    result = subprocess.run(
+        [sys.executable, "-c", script, *options, "--fork", "--worktree"],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    rows = json.loads(result.stdout.splitlines()[0])
+    found = {(row["host"], row.get("forked_from"), row["group"]) for row in rows}
+    assert found == {("", None, "read"), ("aaaa1111", saved.info.id, "running")}
 
 
 def test_an_untrusted_project_is_not_started(tmp_path, monkeypatch):

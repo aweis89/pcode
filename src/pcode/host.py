@@ -82,7 +82,7 @@ from pcode.runtime import (
     TextDelta,
     ThinkingDelta,
 )
-from pcode.session_naming import prompt_title
+from pcode.session_naming import prompt_title, saved_title
 from pcode.stream_coalesce import WatchState
 from pcode.stream_coalesce import current as current_watch
 
@@ -2778,15 +2778,11 @@ def _activity_time(stamp: str) -> float:
         return time.time()
 
 
-def _saved_title(info, root: Path) -> str:
-    """A resumed session's host title: its name or title, else its first prompt, shortened."""
-    from pcode.sessions import first_prompt
-
-    if info.name or info.title:
-        return info.name or info.title
-    prompt = first_prompt(info, root)
-    # "(No prompt yet)" and "(Prompt unavailable)" are placeholders, not titles.
-    return "" if prompt.startswith("(") else prompt_title(prompt)
+def _adopt(entry: HostEntry, saved) -> None:
+    """Say that `entry`'s host runs the saved session."""
+    entry.session_id = saved.info.id
+    entry.forked_from = saved.info.forked_from or ""
+    entry.title = saved_title(saved.info, saved.directory.parent)
 
 
 def read_carry(path: Path | None) -> dict | None:
@@ -2976,15 +2972,17 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 else:
                     workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
                     if args.fork and args.worktree:
+                        # Setting up the worktree can take minutes, and until the copy is
+                        # known to be this host's it is listed as an idle session.
+                        _adopt(entry, saved)
+                        write_entry(entry, touch=False)
                         workspace = fork_worktree(saved, workspace)
             except BaseException:
                 if saved is not None:
                     saved.abandon()  # A copy made for this resume is removed, not left listed.
                 raise
             if saved is not None:
-                entry.session_id = saved.info.id
-                entry.forked_from = saved.info.forked_from or ""
-                entry.title = _saved_title(saved.info, saved.directory.parent)
+                _adopt(entry, saved)
                 entry.updated = _activity_time(saved.info.updated)
                 if conductor_mode:
                     from pcode.conductor_start import record_conductor_session
