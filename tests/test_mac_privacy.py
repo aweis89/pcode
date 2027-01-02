@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_jobs import results_of, runtime_with
 
-from pcode import mac_privacy, mobile
+from pcode import mac_privacy, mobile_start
 
 
 @pytest.fixture
@@ -175,12 +175,12 @@ def test_a_phone_is_told_at_once_why_a_project_cannot_open(home, monkeypatch, sc
 
     monkeypatch.setattr("pcode.remote.workspace_env", never)
     probe(monkeypatch, script)
-    with pytest.raises(mobile.StartError, match=message):
-        asyncio.run(mobile.start_session(str(home / "Documents" / "project")))
+    with pytest.raises(mobile_start.StartError, match=message):
+        asyncio.run(mobile_start.start_session(str(home / "Documents" / "project"), spawned=print))
 
 
 @pytest.mark.parametrize("folder", ["Documents", "code"])
 def test_a_phone_opens_a_project_macos_lets_it_read(home, monkeypatch, folder):
     # Unreadable, but only the guarded one is tried at all.
     probe(monkeypatch, "exit 0" if folder == "Documents" else HANG)
-    asyncio.run(mobile._check_readable(Path(home / folder / "project")))
+    asyncio.run(mobile_start._check_readable(Path(home / folder / "project")))

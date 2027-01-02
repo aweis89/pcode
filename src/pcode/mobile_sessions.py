@@ -36,6 +36,7 @@ from pcode.notifications import (
     clear_attention,
     load_attention,
 )
+from pcode.session_naming import prompt_title
 from pcode.sessions import SessionError, SessionInfo, first_prompt, is_open, read_info, session_root
 from pcode.worktree import DETACHED
 
@@ -332,6 +333,17 @@ class SessionIndex:
         # Which session a host ran, for a phone that opened it before it had one.
         self._session_of: dict[str, str] = {}
         self._spaces = SpaceIndex()
+        # The first message of each session being made for a phone, by host, until it is taken.
+        self._beginning: dict[str, str] = {}
+
+    def begin(self, host: str, text: str) -> None:
+        """List the new session of `host` as running, named after `text`. Its host is idle
+        until it has that message, and would be listed as one to do meanwhile."""
+        self._beginning[host] = text
+
+    def settle(self, host: str) -> None:
+        """From now on, list the session of `host` as it says itself."""
+        self._beginning.pop(host, None)
 
     def _infos(self) -> dict[str, SessionInfo]:
         """Every saved session. There can be thousands, so one is read when it changes."""
@@ -595,8 +607,9 @@ class SessionIndex:
     ) -> dict:
         updated = host.updated if host else _timestamp(info.updated)
         status = info.status if info else "new"
+        beginning = host is not None and host.id in self._beginning
         if host is not None:
-            working = host.state in ("starting", "working")
+            working = beginning or host.state in ("starting", "working")
         else:  # In a terminal with no host, or cut off with its process.
             working = status == "running" and is_open(session_root() / info.id)
         failed = not working and (
@@ -619,6 +632,8 @@ class SessionIndex:
             state = "failed"
         else:
             state = host.state if host else "working" if working else "idle"
+            if beginning and state == "idle":
+                state = "starting"
         project = Path((info.project or info.workspace) if info else host.workspace)
         forked_from = (host.forked_from if host else "") or (info.forked_from if info else "") or ""
         row = {
@@ -699,6 +714,8 @@ class SessionIndex:
     def _title(self, host: HostEntry | None, info: SessionInfo | None) -> str:
         if host is not None and host.title:
             return host.title
+        if host is not None and (title := prompt_title(self._beginning.get(host.id, ""))):
+            return title
         if info is None:
             return host.label()
         if title := info.name or info.title:

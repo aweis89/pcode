@@ -11,7 +11,7 @@ from test_mobile import session_dir as session_dir
 from test_session_host import Script, start_host, stop_host
 from test_session_host import host_dir as host_dir
 
-from pcode import mobile
+from pcode import mobile, mobile_start
 from pcode.mobile_options import limit_context, start_options, start_problem
 from pcode.preferences import save_model_effort, update_preferences
 from pcode.remote import request_host
@@ -113,7 +113,7 @@ def test_a_session_starts_with_what_was_set_on_the_phone(tmp_path, host_dir, mon
             host = await start_host("aaaa1111", tmp_path, Script())
             return {"id": "aaaa1111", "pid": os.getpid(), "log": ""}
 
-        monkeypatch.setattr(mobile, "_spawn_host", spawn)
+        monkeypatch.setattr(mobile_start, "_spawn_host", spawn)
         monkeypatch.setattr(mobile, "list_projects", lambda: [{"path": project, "name": "p"}])
         try:
             async with mobile.listen(0) as server, phone_connected(server) as socket:
