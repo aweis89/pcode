@@ -208,7 +208,7 @@ private struct ComparisonHeader: View {
 struct MediaTile: View {
     let file: MediaFile
     let caption: String
-    /// Shows a file that is here in Quick Look.
+    /// Shows a file that is here in Quick Look, where there is no slideshow (`openedAsset`).
     let open: (URL) -> Void
 
     var body: some View {
@@ -232,6 +232,7 @@ struct PictureTile: View {
 
     @Environment(Gateway.self) private var gateway
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.openedAsset) private var openedAsset
     @State private var isVisible = false
     @State private var picture: Thumbnail.Picture?
     @State private var isUnreadable = false
@@ -336,7 +337,8 @@ struct PictureTile: View {
     private func act() {
         gateway.media.recall(file)
         switch state {
-        case .ready(let place): open(place)
+        case .ready(let place):
+            if let openedAsset { openedAsset.wrappedValue = .file(file) } else { open(place) }
         case .waiting: gateway.media.load(file)
         case .loading: if isLarge { gateway.media.stop(file) }
         case .failed: if canRetry { gateway.media.load(file) }
@@ -345,7 +347,7 @@ struct PictureTile: View {
 }
 
 /// Paper behind a see-through picture whose lines would vanish into the answer.
-private struct InkBacking: View {
+struct InkBacking: View {
     let ink: CGFloat?
     @Environment(\.colorScheme) private var scheme
 
@@ -365,6 +367,7 @@ private struct FileCard: View {
     let open: (URL) -> Void
 
     @Environment(Gateway.self) private var gateway
+    @Environment(\.openedAsset) private var openedAsset
     /// Tapped, so it opens as soon as it is here.
     @State private var isWanted = false
     @State private var page: Page?
@@ -529,7 +532,13 @@ private struct FileCard: View {
     }
 
     private func show(_ place: URL) {
-        if file.kind == .page { page = Page(id: place) } else { open(place) }
+        if let openedAsset {
+            openedAsset.wrappedValue = .file(file)
+        } else if file.kind == .page {
+            page = Page(id: place)
+        } else {
+            open(place)
+        }
     }
 }
 

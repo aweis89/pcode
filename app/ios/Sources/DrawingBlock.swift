@@ -10,6 +10,7 @@ struct DrawingBlock: View {
     @State private var isLarge = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openedAsset) private var openedAsset
 
     struct Picture {
         let image: UIImage
@@ -31,9 +32,9 @@ struct DrawingBlock: View {
             .frame(maxWidth: .infinity)
             .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
             .contentShape(.rect)
-            .onTapGesture { isLarge = picture != nil }
+            .onTapGesture { if picture != nil { open() } }
             .contextMenu {
-                Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { isLarge = true }
+                Button("Open Large View", systemImage: "arrow.up.left.and.arrow.down.right") { open() }
                     .disabled(picture == nil)
                 Button("Copy Drawing", systemImage: "photo.on.rectangle") { UIPasteboard.general.image = picture?.image }
                     .disabled(picture == nil)
@@ -48,7 +49,7 @@ struct DrawingBlock: View {
             // Again on coming back: iOS stops WebKit partway when the app leaves the screen.
             .task(id: "\(scheme) \(phase == .background)") {
                 guard phase != .background, picture?.scheme != scheme else { return }
-                let drawn = await draw()
+                let drawn = await drawing.image(isDark: scheme == .dark)
                 guard !Task.isCancelled else { return }
                 if let drawn { picture = Picture(image: drawn, scheme: scheme) }
                 isMissing = drawn == nil
@@ -58,10 +59,17 @@ struct DrawingBlock: View {
             }
     }
 
+    /// Among the session's other pictures and files, where there are any.
+    private func open() {
+        if let openedAsset { openedAsset.wrappedValue = .drawing(drawing) } else { isLarge = true }
+    }
+}
+
+extension Drawing {
     /// Sharp enough to zoom, on its own card so it can be copied anywhere.
-    private func draw() async -> UIImage? {
-        await drawing.picture(ThemedDrawing.phoneColors(isDark: scheme == .dark), scale: 3, isBacked: true).map {
-            UIImage(cgImage: $0, scale: CGFloat($0.width) / drawing.size.width, orientation: .up)
+    @MainActor func image(isDark: Bool) async -> UIImage? {
+        await picture(ThemedDrawing.phoneColors(isDark: isDark), scale: 3, isBacked: true).map {
+            UIImage(cgImage: $0, scale: CGFloat($0.width) / size.width, orientation: .up)
         }
     }
 }
@@ -97,7 +105,7 @@ private struct DrawingSheet: View {
 }
 
 /// Pinch, pan and double-tap, as in Photos.
-private struct ZoomingImage: UIViewRepresentable {
+struct ZoomingImage: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context: Context) -> ZoomView { ZoomView(image) }
