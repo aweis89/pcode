@@ -387,31 +387,50 @@ struct SpeechTests {
         func cancel() async {}
     }
 
-    /// Finished text lands as it came ("Gosti" would become "Ghostty"); a draft is cleaned up.
+    @MainActor private final class RecordingTarget: DictationTarget {
+        let dictationTextView: NSTextView? = NSTextView()
+        var settingText = false
+        var toasts: [String] = []
+        var submitted = 0
+        func focus() {}
+        func dictationToast(_ text: String, seconds: TimeInterval) { toasts.append(text) }
+        func submitCurrentDraft() { submitted += 1 }
+    }
+
+    /// ⌘Return with a provider that writes finished text. That text lands as it came (cleanup
+    /// would make it "Ghostty") and is sent; live text without it is only left to check.
     @Test(arguments: [
-        (Result<String, AssemblyAISession.Failure>.success("Open Gosti."), "Open Gosti."),
-        (.success(""), "open Ghostty"),
-        (.failure(.unreachable), "open Ghostty"),
+        (Result<String, AssemblyAISession.Failure>.success("Open Gosti."), true),
+        (.success(""), false),
+        (.failure(.unreachable), false),
     ])
-    @MainActor func finishedTextSkipsCleanupAndAFailureKeepsTheDraft(
-        answer: Result<String, AssemblyAISession.Failure>, lands: String
-    ) async throws {
+    @MainActor func onlyFinishedTextIsSent(answer: Result<String, AssemblyAISession.Failure>, isSent: Bool) async throws {
         try #require(SpeechPreferences.shared.cleanup && SpeechPreferences.shared.useBuiltInTerms)
-        let (session, window) = composer("", selection: NSRange(location: 0, length: 0), id: "test-dictation-finished")
-        defer { session.stop(); window.contentView = nil }
+        let target = RecordingTarget()
         var engine: FinishedEngine?
         let dictation = Dictation { events in
             engine = FinishedEngine(events: events)
             return engine
         }
-        dictation.begin(session)
+        dictation.begin(target)
         for _ in 0..<100 where dictation.phase != .listening { try await Task.sleep(for: .milliseconds(10)) }
         engine?.events.text("open", " Gosti")
         engine?.answer = answer.mapError { $0 }
-        dictation.finish()
+        dictation.finish(send: true)
         for _ in 0..<1_000 where dictation.phase != .idle { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(session.editor.textView.string.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-            .caseInsensitiveCompare(lands.trimmingCharacters(in: CharacterSet(charactersIn: ". "))) == .orderedSame)
+        let landed = target.dictationTextView?.string ?? ""
+        #expect(target.submitted == (isSent ? 1 : 0))
+        #expect(target.toasts.count == (isSent ? 0 : 1))
+        #expect(isSent ? landed == "Open Gosti." : landed.contains("Ghostty"))
+    }
+
+    /// A provider takes only so many names, so the user's own come before the built-in list.
+    @Test func theUsersNamesComeFirst() {
+        let prefs = SpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        prefs.addTerm("Tango Dark")
+        prefs.addCorrection(heard: "zorblat", meant: "Zorblatt", contextual: false)
+        #expect(prefs.namesByImportance().prefix(2) == ["Tango Dark", "Zorblatt"])
+        #expect(Set(prefs.namesByImportance()) == Set(prefs.listedNames()))
     }
 
     @Test @MainActor func wordsSpokenBeforeTheModelLoadsStillLand() async throws {

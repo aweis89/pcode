@@ -247,6 +247,8 @@ final class Dictation: ObservableObject {
                     session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
                 case .tooLong:
                     session.dictationToast("Dictation stopped: this is as long as one can be.", seconds: 5)
+                case .unreachable:
+                    session.dictationToast("Dictation stopped: the connection isn't working.", seconds: 5)
                 }
                 self.finish()
             })
@@ -304,6 +306,9 @@ final class Dictation: ObservableObject {
             let isFinished = engine.writesFinishedText && !raw.isEmpty
             // An empty or late answer never discards words the user watched appear.
             if raw.isEmpty { raw = self.heard.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if engine.writesFinishedText, !isFinished, !raw.isEmpty, problem == nil {
+                problem = "No finished text came back."
+            }
             let heard = raw
             let prefs = SpeechPreferences.shared
             // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").

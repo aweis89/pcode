@@ -171,7 +171,7 @@ Three things to know:
 
 - **Your voice leaves your Mac** while you dictate. AssemblyAI can use it to train its models unless you opt out under [Data Controls](https://www.assemblyai.com/docs/data-controls), which needs a paid plan.
 - **AssemblyAI bills you** for each dictation ([pricing](https://www.assemblyai.com/pricing/)). The text you see while talking costs extra; turn off **Show text while you talk** to see it only when you stop.
-- **You need a connection.** If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it.
+- **You need a connection.** Without one, dictation stops and says so. If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it.
 
 One dictation can be up to 20 minutes long.
 

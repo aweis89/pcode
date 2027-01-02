@@ -105,6 +105,14 @@ final class SpeechPreferences: ObservableObject {
             .filter { seen.insert($0.lowercased()).inserted }
     }
 
+    /// `listedNames`, but with the user's own ahead of the built-in ones: a provider takes only
+    /// so many.
+    func namesByImportance() -> [String] {
+        var seen = Set<String>()
+        return (customTerms + corrections.map(\.meant).filter(Self.isName) + listedNames())
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
     /// The names that may replace a real word that sounds like them. Learned ones may not:
     /// "Calendly" would swallow "calendar". They still replace what isn't a word.
     func soundAlikeNames() -> [String] {

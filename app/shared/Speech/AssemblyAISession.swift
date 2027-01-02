@@ -4,8 +4,9 @@ import Foundation
 /// user talks, draft text comes back meanwhile and the finished text at the end.
 /// https://www.assemblyai.com/docs/dictation/live-preview
 ///
-/// The audio is also kept until the result arrives. If the connection drops, `finish` uploads
-/// the whole recording instead, so a network blip doesn't lose what was said.
+/// Recording never waits for the network: audio is kept until the result arrives, and a
+/// separate task sends it. If the connection drops or stalls, `finish` uploads the whole
+/// recording instead, so a network blip doesn't lose what was said.
 actor AssemblyAISession {
     struct Settings: Equatable, Sendable {
         var key: String
@@ -54,8 +55,10 @@ actor AssemblyAISession {
     /// A session takes 20 minutes of audio. Stop a little before.
     private static let maxBytes = (20 * 60 - 10) * sampleRate * 2
     private static let openLimit: TimeInterval = 10
-    /// How long to wait for the result before uploading the recording instead.
-    private static let resultLimit: TimeInterval = 15
+    /// How long to wait for the result of `seconds` of audio before uploading it instead.
+    private static func resultLimit(seconds: TimeInterval) -> TimeInterval { 15 + seconds / 20 }
+    /// How long `finish` may take with `seconds` of audio, a slow upload included.
+    static func finishLimit(seconds: TimeInterval) -> TimeInterval { 30 + seconds / 4 }
 
     private static let urlSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -74,6 +77,12 @@ actor AssemblyAISession {
     private var recording = Data()
     /// How much of `recording` has gone out.
     private var sent = 0
+    /// Wakes the sender when there is more to send; ends with the audio.
+    private let more: AsyncStream<Void>
+    private let hasMore: AsyncStream<Void>.Continuation
+    private var sender: Task<Void, Never>?
+    private var uploading: Task<String, Error>?
+    private var cancelled = false
 
     init(
         settings: Settings, server: URL = URL(string: "https://dictation.assemblyai.com")!,
@@ -82,12 +91,15 @@ actor AssemblyAISession {
         self.settings = settings
         self.server = server
         self.onText = onText
+        (more, hasMore) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
     // MARK: Running
 
-    /// Connects, and returns once AssemblyAI has accepted the key and the settings.
+    /// Connects, and returns once AssemblyAI has accepted the key and the settings. Audio may
+    /// be added before that, and after `unreachable` `finish` still tries the upload.
     func open() async throws {
+        try checkCancelled()
         var address = URLComponents(
             url: server.appendingPathComponent("v1/transcribe/preview"), resolvingAgainstBaseURL: false)!
         address.scheme = server.scheme == "http" ? "ws" : "wss"
@@ -113,56 +125,84 @@ actor AssemblyAISession {
                 return .failure(Self.failure(closing: socket))
             }
         }
-        do {
-            try (begun ?? .failure(.unreachable)).get()
-        } catch {
-            cancel()
-            throw error
+        try checkCancelled()
+        if case .failure(let failure) = begun ?? .failure(.unreachable) {
+            socket.cancel(with: .goingAway, reason: nil)
+            ending = Ending(failure)
+            throw failure
         }
         reader = Task { await read(socket) }
+        sender = Task { await send(to: socket) }
     }
 
-    /// Adds audio, in order. It never fails: what can't be sent is still kept for `finish`.
-    func send(_ pcm: Data) async {
+    /// Adds audio, in order. True when that was the last the API takes.
+    func append(_ pcm: Data) -> Bool {
+        guard !cancelled, recording.count < Self.maxBytes else { return false }
         recording.append(pcm)
-        while recording.count - sent >= Self.messageBytes {
-            await sendMessage(Data(recording[sent..<sent + Self.messageBytes]))
-        }
+        hasMore.yield()
+        return recording.count >= Self.maxBytes
     }
-
-    /// The API takes no more audio.
-    var isFull: Bool { recording.count >= Self.maxBytes }
 
     /// Ends the audio and returns the finished text.
     func finish() async throws -> String {
-        if ending == nil, let reader, let socket {
-            if sent < recording.count {
-                var last = Data(recording[sent...])
-                last.append(Data(count: max(0, Self.shortestMessage - last.count)))
-                await sendMessage(last)
-            }
-            try? await socket.send(.string(#"{"type": "session.terminate"}"#))
-            _ = await Deadline.run(seconds: Self.resultLimit) { await reader.value }
+        try checkCancelled()
+        hasMore.finish()
+        if ending == nil, let reader {
+            let seconds = Double(recording.count) / Double(Self.sampleRate * 2)
+            _ = await Deadline.run(seconds: Self.resultLimit(seconds: seconds)) { await reader.value }
+            try checkCancelled()
         }
+        let ending = ending
+        sender?.cancel()
         socket?.cancel(with: .normalClosure, reason: nil)
         switch ending {
         case .text(let text): return text
         case .failed(let failure): throw failure
-        case .lost, nil: return recording.isEmpty ? "" : try await upload()
+        case .lost, nil:
+            guard !recording.isEmpty else { return "" }
+            let uploading = Task { try await upload() }
+            self.uploading = uploading
+            return try await uploading.value
         }
     }
 
+    /// Nothing more leaves the device after this.
     func cancel() {
+        cancelled = true
+        hasMore.finish()
         reader?.cancel()
+        sender?.cancel()
+        uploading?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         recording = Data()
         sent = 0
     }
 
-    private func sendMessage(_ audio: Data) async {
-        sent += audio.count
-        guard ending == nil, let socket else { return }
-        try? await socket.send(.data(audio))
+    private func checkCancelled() throws {
+        if cancelled { throw CancellationError() }
+    }
+
+    /// Sends what is recorded as it comes, then says that was all.
+    private func send(to socket: URLSessionWebSocketTask) async {
+        for await _ in more { await sendMessages(to: socket) }
+        // The signal for the last audio may have gone with an earlier one.
+        await sendMessages(to: socket)
+        guard ending == nil, !cancelled else { return }
+        if sent < recording.count {
+            var last = Data(recording[sent...])
+            sent = recording.count
+            last.append(Data(count: max(0, Self.shortestMessage - last.count)))
+            try? await socket.send(.data(last))
+        }
+        try? await socket.send(.string(#"{"type": "session.terminate"}"#))
+    }
+
+    private func sendMessages(to socket: URLSessionWebSocketTask) async {
+        while ending == nil, !cancelled, recording.count - sent >= Self.messageBytes {
+            let message = Data(recording[sent..<sent + Self.messageBytes])
+            sent += message.count
+            try? await socket.send(.data(message))
+        }
     }
 
     private func read(_ socket: URLSessionWebSocketTask) async {
@@ -196,6 +236,7 @@ actor AssemblyAISession {
     // MARK: The recording, when the connection was lost
 
     private func upload() async throws -> String {
+        try checkCancelled()
         var config = config
         config["channels"] = 1
         let boundary = "pcode-\(UUID().uuidString)"
@@ -212,7 +253,7 @@ actor AssemblyAISession {
 
         var request = URLRequest(url: server.appendingPathComponent("v1/transcribe"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 60
+        request.timeoutInterval = 300  // the caller gives up sooner (`finishLimit`)
         request.setValue(settings.key, forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         guard let (data, response) = try? await Self.urlSession.upload(for: request, from: body) else {
@@ -289,8 +330,9 @@ actor AssemblyAISession {
     private static func failure(code: Int, reason: String?) -> Failure {
         switch code {
         case 1008: .badKey
-        // A request it can't take, too much audio, or a session that ran too long.
-        case 3006, 3007, 3008: .refused(reason.flatMap { $0.isEmpty ? nil : $0 } ?? "error \(code).")
+        // A request it can't take, or too much audio. (3008, no audio for a while, is a stalled
+        // connection or a Mac that slept: the recording is still good.)
+        case 3006, 3007: .refused(reason.flatMap { $0.isEmpty ? nil : $0 } ?? "error \(code).")
         default: .unreachable
         }
     }

@@ -23,6 +23,11 @@ struct AssemblyAISessionTests {
             onText: onText)
     }
 
+    private func wait(until isDone: () -> Bool) async throws {
+        for _ in 0..<1_000 where !isDone() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(isDone())
+    }
+
     @Test func streamsAudioAndReturnsTheFinishedText() async throws {
         let server = try await FakeServer { message in
             message.contains("sample_rate") ? [.text(#"{"type": "session.begin"}"#)]
@@ -31,7 +36,7 @@ struct AssemblyAISessionTests {
         let session = session(server, terms: ["chezmoi", " ", "tmux"])
         try await session.open()
         let audio = Data((0..<8_000).map { UInt8($0 % 251) })
-        await session.send(audio)
+        _ = await session.append(audio)
         #expect(try await session.finish() == "Fix the test.")
 
         #expect(server.headers.contains("Authorization: secret"))
@@ -53,7 +58,7 @@ struct AssemblyAISessionTests {
         }
         let session = session(server)
         try await session.open()
-        await session.send(Data(repeating: 1, count: 100))
+        _ = await session.append(Data(repeating: 1, count: 100))
         _ = try await session.finish()
         #expect(server.audio == [Data(repeating: 1, count: 100) + Data(count: 1_500)])
     }
@@ -104,22 +109,22 @@ struct AssemblyAISessionTests {
         }
         let session = session(server)
         try await session.open()
-        await session.send(Data(count: 3_200))
+        _ = await session.append(Data(count: 3_200))
         await #expect(throws: AssemblyAISession.Failure.refused("bad audio")) { try await session.finish() }
         #expect(server.uploads.isEmpty)
     }
 
     /// Everything said, before and after the connection went, is in the upload.
-    @Test(arguments: [FakeServer.Reply.drop, .close(1011), .close(1013)])
+    @Test(arguments: [FakeServer.Reply.drop, .close(1011), .close(1013), .close(3008)])
     func aLostConnectionUploadsTheRecording(how: FakeServer.Reply) async throws {
         let server = try await FakeServer(onAudio: [how]) { message in
             message.contains("sample_rate") ? [.text(#"{"type": "session.begin"}"#)] : []
         }
         let session = session(server, terms: ["tmux"])
         try await session.open()
-        await session.send(Data(repeating: 7, count: 3_200))
-        try await Task.sleep(for: .milliseconds(200))
-        await session.send(Data(repeating: 9, count: 5_000))
+        _ = await session.append(Data(repeating: 7, count: 3_200))
+        try await wait { server.audio.count == 1 }
+        _ = await session.append(Data(repeating: 9, count: 5_000))
         #expect(try await session.finish() == "From the upload.")
         let upload = try #require(server.uploads.first)
         #expect(server.uploads.count == 1)
@@ -131,6 +136,47 @@ struct AssemblyAISessionTests {
     @Test func nobodyListeningIsUnreachable() async throws {
         let session = AssemblyAISession(settings: .init(key: "k"), server: URL(string: "http://localhost:9")!)
         await #expect(throws: AssemblyAISession.Failure.unreachable) { try await session.open() }
+    }
+
+    /// What was said while connecting is uploaded when the server turned the connection away.
+    @Test func aConnectionThatNeverOpensStillUploads() async throws {
+        let server = try await FakeServer { _ in [.close(1013)] }
+        let session = session(server)
+        _ = await session.append(Data(repeating: 7, count: 4_000))
+        await #expect(throws: AssemblyAISession.Failure.unreachable) { try await session.open() }
+        #expect(try await session.finish() == "From the upload.")
+        #expect(server.uploads.first?.range(of: Data(repeating: 7, count: 4_000)) != nil)
+    }
+
+    @Test func nothingLeavesAfterCancel() async throws {
+        let server = try await FakeServer(onAudio: [.drop]) { message in
+            message.contains("sample_rate") ? [.text(#"{"type": "session.begin"}"#)] : []
+        }
+        let session = session(server)
+        try await session.open()
+        _ = await session.append(Data(count: 3_200))
+        try await wait { server.audio.count == 1 }
+        await session.cancel()
+        _ = await session.append(Data(count: 3_200))  // still on its way from the microphone
+        await #expect(throws: CancellationError.self) { try await session.finish() }
+        #expect(server.uploads.isEmpty)
+        #expect(server.audio.count == 1)
+    }
+
+    /// Esc while the finished text, or the upload, is on its way.
+    @Test(arguments: [true, false])
+    func cancelEndsAFinishInProgress(uploading: Bool) async throws {
+        let server = try await FakeServer(onAudio: uploading ? [.drop] : [], answersUploads: false) { message in
+            message.contains("sample_rate") ? [.text(#"{"type": "session.begin"}"#)] : []
+        }
+        let session = session(server)
+        try await session.open()
+        _ = await session.append(Data(count: 3_200))
+        let finish = Task { try await session.finish() }
+        try await wait { uploading ? server.uploads.count == 1 : server.texts.count == 2 }
+        await session.cancel()
+        await #expect(throws: (any Error).self) { try await finish.value }
+        #expect(server.uploads.count == (uploading ? 1 : 0))
     }
 
     @Test func sendsOnlyAsManyTermsAsTheAPITakes() {
@@ -154,6 +200,7 @@ final class FakeServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "fake-assemblyai")
     private let onText: @Sendable (String) -> [Reply]
     private let onAudio: [Reply]
+    private let answersUploads: Bool
     private var log = Log()
 
     private struct Log {
@@ -170,7 +217,10 @@ final class FakeServer: @unchecked Sendable {
     var audio: [Data] { queue.sync { log.audio } }
     var uploads: [Data] { queue.sync { log.uploads } }
 
-    init(onAudio: [Reply] = [], onText: @escaping @Sendable (String) -> [Reply]) async throws {
+    init(
+        onAudio: [Reply] = [], answersUploads: Bool = true, onText: @escaping @Sendable (String) -> [Reply]
+    ) async throws {
+        self.answersUploads = answersUploads
         self.onAudio = onAudio
         self.onText = onText
         listener = try NWListener(using: .tcp, on: .any)
@@ -224,6 +274,7 @@ final class FakeServer: @unchecked Sendable {
             return receive(connection) { self.readUpload(connection, body + $0, length: length) }
         }
         log.uploads.append(body)
+        guard answersUploads else { return }
         let answer = #"{"text": "from the upload", "llm_response": "From the upload."}"#
         write(connection, Data("HTTP/1.1 200 OK\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)".utf8))
     }

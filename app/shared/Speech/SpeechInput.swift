@@ -61,13 +61,17 @@ final class SpeechInput {
         queue?.finish()
     }
 
-    /// Hands `audio` to `use` in `format`, in order, until it ends. The microphone's format
-    /// can change on the way, when its device does.
+    /// Hands `audio` to `use` in `format`, in order, until it ends. It starts out in `natural`,
+    /// the microphone's format, which can change on the way, when its device does.
     nonisolated static func pump(
-        _ audio: Audio, as format: AVAudioFormat, onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?,
-        to use: @escaping @Sendable (Sample) async -> Void
-    ) -> Task<Void, Never> {
-        Task.detached(priority: .userInitiated) {
+        _ audio: Audio, from natural: AVAudioFormat, to format: AVAudioFormat,
+        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?,
+        use: @escaping @Sendable (Sample) async -> Void
+    ) throws -> Task<Void, Never> {
+        guard natural == format || AVAudioConverter(from: natural, to: format) != nil else {
+            throw SpeechEngine.Failure.noAudioFormat
+        }
+        return Task.detached(priority: .userInitiated) {
             var converter: AVAudioConverter?
             for await sample in audio {
                 let natural = sample.buffer.format

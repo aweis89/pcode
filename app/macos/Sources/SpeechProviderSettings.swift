@@ -93,9 +93,9 @@ private struct AssemblyAIKeyRow: View {
         check = Task {
             // Opening a session and dropping it costs nothing.
             let session = AssemblyAISession(settings: .init(key: key, preview: false))
+            defer { Task { await session.cancel() } }
             do {
                 try await session.open()
-                await session.cancel()
             } catch {
                 guard !Task.isCancelled else { return }
                 status = .failed(error.localizedDescription)

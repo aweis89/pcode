@@ -28,6 +28,8 @@ enum SpeechInterruption {
     case microphoneChanged
     /// The provider takes no more audio at once.
     case tooLong
+    /// The provider couldn't be reached to begin with.
+    case unreachable
 }
 
 /// What an engine reports while it runs. `level` comes from the audio thread.
@@ -145,7 +147,7 @@ final class SpeechEngine: SpeechTranscribing {
         try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
         try checkCancelled()
-        let converted = SpeechInput.pump(audio, as: format, onAudio: events.audio) {
+        let converted = try SpeechInput.pump(audio, from: natural, to: format, onAudio: events.audio) {
             continuation.yield(AnalyzerInput(buffer: $0.buffer))
         }
         pump = Task {

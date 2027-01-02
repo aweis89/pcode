@@ -8,7 +8,9 @@ import Foundation
 final class AssemblyAIEngine: SpeechTranscribing {
     /// The text usually takes well under a second. This leaves room to upload the recording
     /// after a lost connection.
-    let finishDeadline: TimeInterval = 45
+    var finishDeadline: TimeInterval {
+        AssemblyAISession.finishLimit(seconds: startedAt.map { Date().timeIntervalSince($0) } ?? 0)
+    }
     let writesFinishedText = true
 
     private let events: SpeechEvents
@@ -16,6 +18,7 @@ final class AssemblyAIEngine: SpeechTranscribing {
     private let session: AssemblyAISession
     private var startup: Task<Void, Error>?
     private var pump: Task<Void, Never>?
+    private var startedAt: Date?
     private var finishing = false
     private var cancelled = false
 
@@ -42,17 +45,25 @@ final class AssemblyAIEngine: SpeechTranscribing {
             commonFormat: .pcmFormatInt16, sampleRate: Double(AssemblyAISession.sampleRate), channels: 1,
             interleaved: true)
         else { throw SpeechEngine.Failure.noAudioFormat }
-        let audio = try await input.open().audio
-        try checkCancelled()
-        try await session.open()
+        startedAt = Date()
+        let (audio, natural) = try await input.open()
         try checkCancelled()
         let session = session
         let onFull = events.interrupted
-        pump = SpeechInput.pump(audio, as: format, onAudio: events.audio) { sample in
-            guard let samples = sample.buffer.int16ChannelData?[0], await !session.isFull else { return }
-            await session.send(Data(bytes: samples, count: Int(sample.buffer.frameLength) * 2))
-            if await session.isFull { await onFull(.tooLong) }
+        // From the start, so what is said while connecting is in the recording.
+        pump = try SpeechInput.pump(audio, from: natural, to: format, onAudio: events.audio) { sample in
+            guard let samples = sample.buffer.int16ChannelData?[0] else { return }
+            let isFull = await session.append(Data(bytes: samples, count: Int(sample.buffer.frameLength) * 2))
+            if isFull { await onFull(.tooLong) }
         }
+        do {
+            try await session.open()
+        } catch AssemblyAISession.Failure.unreachable {
+            try checkCancelled()
+            // Stop the user from talking to nobody. `finish` uploads what there is, if it can.
+            if !finishing { events.interrupted(.unreachable) }
+        }
+        try checkCancelled()
     }
 
     func finish() async throws -> String {

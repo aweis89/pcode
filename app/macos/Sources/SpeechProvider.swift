@@ -25,6 +25,6 @@ extension SpeechPreferences {
     /// What a dictation with AssemblyAI needs; nil without a key.
     var assemblyAI: AssemblyAISession.Settings? {
         guard case .found(let key) = Self.keys.read(SpeechProvider.assemblyAI.rawValue) else { return nil }
-        return .init(key: key, terms: listedNames(), cleanup: cleanup, preview: livePreview)
+        return .init(key: key, terms: namesByImportance(), cleanup: cleanup, preview: livePreview)
     }
 }
