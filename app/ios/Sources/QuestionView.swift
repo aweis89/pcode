@@ -209,6 +209,7 @@ struct QuestionFoldedBar: View {
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
                 Image(systemName: "chevron.up")
                     .font(.caption.weight(.bold))
@@ -350,7 +351,10 @@ struct QuestionCardView: View {
                 .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
-        .gesture(foldGesture)
+        // Fixed-size controls in one line: the question below grows all the way.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        // Over its buttons too, which would otherwise take a swipe that starts on them.
+        .highPriorityGesture(foldGesture)
     }
 
     /// Back to an earlier question, or on without answering this one.
@@ -359,7 +363,7 @@ struct QuestionCardView: View {
             headerIconButton(
                 title: "Previous Question", symbol: "chevron.left", identifier: "previous question",
                 disabled: draft.step == 0
-            ) { draft.show(draft.step - 1) }
+            ) { step(to: draft.step - 1) }
             Text("\(draft.step + 1) of \(draft.questions.count)")
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -370,8 +374,15 @@ struct QuestionCardView: View {
             headerIconButton(
                 title: "Next Question", symbol: "chevron.right", identifier: "next question",
                 disabled: draft.step >= draft.questions.count - 1
-            ) { draft.show(draft.step + 1) }
+            ) { step(to: draft.step + 1) }
         }
+    }
+
+    private func step(to index: Int) {
+        draft.show(index)
+        // VoiceOver stays on the arrow, while the question it is about to answer changes.
+        AccessibilityNotification.Announcement(
+            "Question \(draft.step + 1) of \(draft.questions.count): \(draft.current.question)").post()
     }
 
     private func headerIconButton(
@@ -403,11 +414,10 @@ struct QuestionCardView: View {
                     isTypingOwn = false
                     draft.skip(onSubmit: onSubmit)
                 } label: {
-                    Text("Skip")
+                    Text(draft.answer.skipped ? "Skipped" : "Skip")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(.leading, 12)
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -429,6 +439,8 @@ struct QuestionCardView: View {
                     .padding(.horizontal, 16)
                     .frame(minHeight: 36)
                     .background(Color.accentColor, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.isBusy)
@@ -438,6 +450,7 @@ struct QuestionCardView: View {
         }
         // One height whatever it holds, so choosing an answer doesn't move the card.
         .frame(minHeight: 44)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     /// How many answers it takes, and the way to change that while it can be.
@@ -536,15 +549,17 @@ private struct QuestionStepBody: View {
                 .labelStyle(.iconOnly)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
-                .padding(.trailing, -6)
+                .padding(.trailing, -10)
             }
         }
         .padding(.horizontal, Self.inset)
-        .padding(.vertical, 4)
+        .padding(.vertical, 1)
         .frame(minHeight: 46)
+        .contentShape(Rectangle())
+        .onTapGesture { isTypingOwn.wrappedValue = true }
     }
 }
 
@@ -608,7 +623,6 @@ private struct QuestionOptionCell: View {
         Text("Recommended")
             .font(.footnote.weight(.medium))
             .foregroundStyle(Color.accentColor)
-            .fixedSize()
     }
 
     @ViewBuilder private var indicator: some View {
