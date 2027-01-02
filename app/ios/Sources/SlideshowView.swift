@@ -85,7 +85,7 @@ private struct FileSlide: View {
                 .accessibilityAddTraits(.isImage)
             case .video, .audio: PlayerSlide(file: file, place: place, isCurrent: isCurrent)
             case .pdf: DocumentView(file: place)
-            case .page: WorkingPage(file: place).environment(\.colorScheme, pageScheme)
+            case .page: WorkingPage(file: place, pageScheme: pageScheme)
             case .other: notice(file.name) { EmptyView() }
             }
         case .loading(let part):
