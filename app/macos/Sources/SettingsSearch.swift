@@ -255,6 +255,8 @@ enum SettingsSearch {
                       words + ["provider", "apple", "assemblyai", "assembly", "api key", "cloud", "stt", "speech to text"]),
                 Entry(.speech, "speech.livePreview", "Show text while you talk", in: "Dictation",
                       words + ["live", "preview", "draft", "assemblyai"]),
+                Entry(.speech, "speech.maxMinutes", "Longest dictation", in: "Dictation",
+                      words + ["limit", "length", "minutes", "maximum", "cost", "assemblyai"]),
                 Entry(.speech, "speech.cleanup", "Fix names and filler words", in: "Dictation",
                       words + ["apple intelligence", "cleanup", "filler", "punctuation"]),
                 Entry(.speech, "speech.waveformStyle", "Level display", in: "Dictation",

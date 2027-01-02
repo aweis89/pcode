@@ -246,7 +246,7 @@ final class Dictation: ObservableObject {
                 case .microphoneChanged:  // a headset plugged in
                     session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
                 case .tooLong:
-                    session.dictationToast("Dictation stopped: this is as long as one can be.", seconds: 5)
+                    session.dictationToast("Dictation stopped at the longest length set in Settings › Speech.", seconds: 5)
                 case .unreachable:
                     session.dictationToast("Dictation stopped: the connection isn't working.", seconds: 5)
                 }

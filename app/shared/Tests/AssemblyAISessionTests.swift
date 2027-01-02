@@ -179,6 +179,34 @@ struct AssemblyAISessionTests {
         #expect(server.uploads.count == (uploading ? 1 : 0))
     }
 
+    @Test func recordingStopsAtTheLimit() async {
+        let minute = Data(count: 60 * 16_000 * 2)
+        let session = AssemblyAISession(settings: .init(key: "k", maxMinutes: 2))
+        #expect(await !session.append(minute))
+        #expect(await session.append(minute))
+        #expect(await !session.append(minute))  // said once
+        // The API takes a little less than its 20 minutes.
+        let longest = AssemblyAISession(settings: .init(key: "k", maxMinutes: 20))
+        for _ in 0..<19 { #expect(await !longest.append(minute)) }
+        #expect(await longest.append(minute))
+    }
+
+    @Test func settingsComeFromTheUser() throws {
+        let suite = "test-\(UUID().uuidString)", keys = Keychain(service: suite)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { keys.delete("assemblyAI"); defaults.removePersistentDomain(forName: suite) }
+        #expect(AssemblyAISession.Settings.saved(terms: [], in: defaults, keys: keys) == nil)
+        try #require(keys.write("secret", for: "assemblyAI"))
+        #expect(AssemblyAISession.Settings.saved(terms: ["tmux"], in: defaults, keys: keys)
+            == .init(key: "secret", terms: ["tmux"], cleanup: true, preview: true, maxMinutes: 5))
+        defaults.set(false, forKey: SpeechSettingKey.livePreview)
+        defaults.set(10, forKey: SpeechSettingKey.maxMinutes)
+        #expect(AssemblyAISession.Settings.saved(terms: [], in: defaults, keys: keys)
+            == .init(key: "secret", preview: false, maxMinutes: 10))
+        defaults.set(-3, forKey: SpeechSettingKey.maxMinutes)
+        #expect(SpeechLimit.saved(in: defaults) == 5)
+    }
+
     @Test func sendsOnlyAsManyTermsAsTheAPITakes() {
         let many = (0..<150).map { "term\($0)" }
         #expect(AssemblyAISession.keyterms(many) == Array(many.prefix(100)))

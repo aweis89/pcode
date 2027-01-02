@@ -8,9 +8,6 @@ final class SpeechPreferences: ObservableObject {
 
     enum Key {
         static let enabled = "PCodeSpeechEnabled"
-        static let provider = "PCodeSpeechProvider"
-        static let livePreview = "PCodeSpeechLivePreview"
-        static let cleanup = "PCodeSpeechCleanup"
         static let builtInTerms = "PCodeSpeechBuiltInTerms"
         static let customTerms = "PCodeSpeechCustomTerms"
         static let corrections = "PCodeSpeechCorrections"
@@ -23,11 +20,13 @@ final class SpeechPreferences: ObservableObject {
     /// Show the microphone in composers and answer the Dictate shortcut.
     @Published var enabled: Bool { didSet { defaults.set(enabled, forKey: Key.enabled) } }
     /// Who transcribes. Anything but Apple sends the audio off this Mac.
-    @Published var provider: SpeechProvider { didSet { defaults.set(provider.rawValue, forKey: Key.provider) } }
+    @Published var provider: SpeechProvider { didSet { defaults.set(provider.rawValue, forKey: SpeechSettingKey.provider) } }
     /// Show draft text while talking, where the provider charges extra for it. Apple always does.
-    @Published var livePreview: Bool { didSet { defaults.set(livePreview, forKey: Key.livePreview) } }
+    @Published var livePreview: Bool { didSet { defaults.set(livePreview, forKey: SpeechSettingKey.livePreview) } }
+    /// How long one dictation may be, where the provider bills for it (`SpeechLimit`).
+    @Published var maxMinutes: Int { didSet { defaults.set(maxMinutes, forKey: SpeechSettingKey.maxMinutes) } }
     /// Fix names and drop fillers: the on-device model for Apple, else the provider's own cleanup.
-    @Published var cleanup: Bool { didSet { defaults.set(cleanup, forKey: Key.cleanup) } }
+    @Published var cleanup: Bool { didSet { defaults.set(cleanup, forKey: SpeechSettingKey.cleanup) } }
     /// Include `SpeechCleanup.builtInTerms` with the user's own.
     @Published var useBuiltInTerms: Bool { didSet { defaults.set(useBuiltInTerms, forKey: Key.builtInTerms) } }
     /// Names the user wants spelled their way ("Tango Dark", a teammate, an internal tool).
@@ -48,9 +47,10 @@ final class SpeechPreferences: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         enabled = defaults.object(forKey: Key.enabled) as? Bool ?? true
-        provider = defaults.string(forKey: Key.provider).flatMap(SpeechProvider.init) ?? .apple
-        livePreview = defaults.object(forKey: Key.livePreview) as? Bool ?? true
-        cleanup = defaults.object(forKey: Key.cleanup) as? Bool ?? true
+        provider = defaults.string(forKey: SpeechSettingKey.provider).flatMap(SpeechProvider.init) ?? .apple
+        livePreview = defaults.object(forKey: SpeechSettingKey.livePreview) as? Bool ?? true
+        maxMinutes = SpeechLimit.saved(in: defaults)
+        cleanup = defaults.object(forKey: SpeechSettingKey.cleanup) as? Bool ?? true
         useBuiltInTerms = defaults.object(forKey: Key.builtInTerms) as? Bool ?? true
         customTerms = defaults.stringArray(forKey: Key.customTerms) ?? []
         waveformStyle = defaults.string(forKey: Key.waveformStyle).flatMap(DictationWaveformStyle.init) ?? .bars
@@ -105,6 +105,9 @@ final class SpeechPreferences: ObservableObject {
             .filter { seen.insert($0.lowercased()).inserted }
     }
 
+    /// What a dictation with AssemblyAI needs; nil without a key.
+    var assemblyAI: AssemblyAISession.Settings? { .saved(terms: namesByImportance(), in: defaults) }
+
     /// `listedNames`, but with the user's own ahead of the built-in ones: a provider takes only
     /// so many.
     func namesByImportance() -> [String] {
@@ -150,7 +153,7 @@ final class SpeechPreferences: ObservableObject {
 
     /// Whether any configurable speech preference differs from its default (excluding user terms and corrections).
     var hasCustomPreferences: Bool {
-        !enabled || provider != .apple || !livePreview || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
+        !enabled || provider != .apple || !livePreview || maxMinutes != SpeechLimit.standard || !cleanup || waveformStyle != .bars || !useBuiltInTerms || keepDictations
     }
 
     /// Return configurable speech preferences to defaults while keeping custom terms and learned corrections.
@@ -158,6 +161,7 @@ final class SpeechPreferences: ObservableObject {
         enabled = true
         provider = .apple
         livePreview = true
+        maxMinutes = SpeechLimit.standard
         cleanup = true
         waveformStyle = .bars
         useBuiltInTerms = true

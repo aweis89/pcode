@@ -139,6 +139,7 @@ struct SettingsAuditCoreTests {
 
         prefs.provider = .assemblyAI
         prefs.livePreview = false
+        prefs.maxMinutes = 20
         prefs.cleanup = false
         prefs.waveformStyle = .wave
         prefs.keepDictations = true
@@ -150,6 +151,7 @@ struct SettingsAuditCoreTests {
         #expect(SpeechSettingsPane.isAtDefaults(prefs: prefs, holdPrefs: hold))
         #expect(prefs.provider == .apple)
         #expect(prefs.livePreview)
+        #expect(prefs.maxMinutes == 5)
         #expect(prefs.cleanup)
         #expect(prefs.waveformStyle == .bars)
         #expect(!prefs.keepDictations)

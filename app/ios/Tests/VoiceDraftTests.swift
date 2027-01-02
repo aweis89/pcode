@@ -8,12 +8,15 @@ struct VoiceDraftTests {
     private final class Recorder: SpeechTranscribing {
         let events: SpeechEvents
         var final = ""
+        var failure: Error?
+        var writesFinishedText = false
         var onFinish: () -> Void = {}
 
         init(_ events: SpeechEvents) { self.events = events }
         func start() async throws { events.listening(true) }
-        func finish() async -> String {
+        func finish() async throws -> String {
             onFinish()
+            if let failure { throw failure }
             return final
         }
         func cancel() async {}
@@ -127,6 +130,71 @@ struct VoiceDraftTests {
         await voice.finish(cleanup: false) { _ in Issue.record("Sent without speech") }
         #expect(!voice.active)
         #expect(voice.problem != nil)
+    }
+
+    /// A provider like AssemblyAI has the recording, so the text still comes when something
+    /// ends the dictation early, with no live text to show for it.
+    @Test(arguments: [nil, SpeechInterruption.tooLong]) func interruptionLandsFinishedText(reason: SpeechInterruption?) async {
+        let voice = VoiceDraft()
+        var text = "Original"
+        let draft = Binding { text } set: { text = $0 }
+        await voice.record(draft: draft) { events in
+            let recorder = Recorder(events)
+            recorder.writesFinishedText = true
+            recorder.final = "Open Gosti."
+            return recorder
+        }
+        voice.interrupt(reason)
+        for _ in 0..<500 where voice.active { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(text == "Original Open Gosti.")
+        #expect(voice.problem?.contains(reason == .tooLong ? "longest length" : "interrupted") == true)
+    }
+
+    /// Sent, then the phone was locked before the text came back.
+    @Test func interruptedWhileFinishingIsNotSent() async {
+        let voice = VoiceDraft()
+        var text = ""
+        await voice.record(draft: Binding { text } set: { text = $0 }) { events in
+            let recorder = Recorder(events)
+            recorder.writesFinishedText = true
+            recorder.final = "Ship it."
+            recorder.onFinish = { voice.interrupt() }
+            return recorder
+        }
+        await voice.finish(cleanup: true) { complete in
+            #expect(!complete)
+            text = voice.preview(text)
+        }
+        #expect(text == "Ship it.")
+        #expect(voice.problem != nil)
+    }
+
+    @Test func finishedTextIsNotCleanedUpAgain() async {
+        let voice = VoiceDraft()
+        await voice.record { events in
+            let recorder = Recorder(events)
+            recorder.writesFinishedText = true
+            recorder.final = "Open Gosti."
+            return recorder
+        }
+        var draft = ""
+        await voice.finish(cleanup: true) { complete in
+            #expect(complete)
+            draft = voice.preview(draft)
+        }
+        #expect(draft == "Open Gosti.")
+    }
+
+    @Test func aProviderSaysWhatWentWrong() async {
+        let voice = VoiceDraft()
+        await voice.record { events in
+            let recorder = Recorder(events)
+            recorder.writesFinishedText = true
+            recorder.failure = AssemblyAISession.Failure.badKey
+            return recorder
+        }
+        await voice.finish(cleanup: true) { _ in Issue.record("Sent without text") }
+        #expect(voice.problem == AssemblyAISession.Failure.badKey.localizedDescription)
     }
 
     /// The engine reuses its buffer, and only the first channel has the voice.

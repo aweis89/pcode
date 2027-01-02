@@ -123,6 +123,7 @@ struct SessionListView: View {
     @State private var browsedAway = false
     @State private var isStarting = false
     @State private var isShowingUsage = false
+    @State private var isSettingDictation = false
     @State private var forkTarget: ForkTarget?
     /// One that didn't start, to change in the sheet it came from.
     @State private var editedLaunch: Launch?
@@ -311,6 +312,7 @@ struct SessionListView: View {
             }
         }
         .sheet(isPresented: $isShowingUsage) { UsageSheet() }
+        .sheet(isPresented: $isSettingDictation) { DictationSheet() }
         .sheet(item: $markingAllDone) { offer in
             MarkAllDoneSheet(offer: offer) { finish(offer, $0) }
         }
@@ -334,6 +336,7 @@ struct SessionListView: View {
             store.isAdding = false
             store.isShowingComputers = false
             isShowingUsage = false
+            isSettingDictation = false
             forkTarget = nil
             editedLaunch = nil
             markingAllDone = nil
@@ -689,8 +692,9 @@ struct SessionListView: View {
                 Button(unread ? "Mark Open Session as Unread" : "Mark Open Session as Read",
                        systemImage: unread ? "envelope.badge" : "envelope.open") { mark(session, unread: unread) }
             }
+            Divider()
+            Button("Dictation", systemImage: "mic") { isSettingDictation = true }
             if gateway.hasUsage {
-                Divider()
                 Button("Usage", systemImage: "gauge.medium") { isShowingUsage = true }
             }
         }

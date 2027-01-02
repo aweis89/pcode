@@ -9,7 +9,7 @@ struct DictationControls: View {
     @Environment(\.scenePhase) private var scene
     @GestureState private var pressing = false
     @State private var pressedAt: Date?
-    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
+    @AppStorage(SpeechSettingKey.cleanup) private var cleanup = true
 
     var body: some View {
         HStack(spacing: 8) {
@@ -26,8 +26,10 @@ struct DictationControls: View {
                     .foregroundStyle(.red)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Listening")
-                    Toggle("Clean up dictation", systemImage: "wand.and.stars", isOn: $cleanup)
-                        .toggleStyle(.button).labelStyle(.iconOnly)
+                    if !voice.writesFinishedText {
+                        Toggle("Clean up dictation", systemImage: "wand.and.stars", isOn: $cleanup)
+                            .toggleStyle(.button).labelStyle(.iconOnly)
+                    }
                 } else {
                     ProgressView()
                     Text(voice.phase == .preparing ? "Preparing…" : "Finishing…").font(.caption)

@@ -670,7 +670,7 @@ private struct SideComposer: View {
     @Environment(Gateway.self) private var gateway
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var voice = VoiceDraft()
-    @AppStorage("PCodeSpeechCleanup") private var cleanup = true
+    @AppStorage(SpeechSettingKey.cleanup) private var cleanup = true
     @State private var isAttaching = false
 
     private var key: String { gateway.sideKey(session, thread: thread) }

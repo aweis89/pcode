@@ -22,99 +22,43 @@ struct SpeechProviderSettings: View {
                     detail: "AssemblyAI charges extra for this draft. Without it, the text appears when you stop.")
             }
             .settingsAnchor("speech.livePreview")
+            Picker(selection: $prefs.maxMinutes) {
+                ForEach(SpeechLimit.choices, id: \.self) { Text(SpeechLimit.label($0)).tag($0) }
+            } label: {
+                SettingLabel(
+                    "Longest dictation",
+                    detail: "Dictation stops here and keeps the text, so a microphone left on doesn't run up a bill.")
+            }
+            .settingsAnchor("speech.maxMinutes")
         }
     }
 }
 
-/// The API key: kept in the Keychain, and tried with AssemblyAI before it is saved.
 private struct AssemblyAIKeyRow: View {
-    private enum Status: Equatable {
-        case missing, saved, checking
-        case failed(String)
-    }
-
-    private static let account = SpeechProvider.assemblyAI.rawValue
-    private static let dashboard = URL(string: "https://www.assemblyai.com/dashboard/api-keys")!
-
-    @State private var key = ""
-    @State private var status = Status.missing
-    @State private var isSaved = false
-    @State private var check: Task<Void, Never>?
+    @State private var key = AssemblyAIKey()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                SettingLabel("API key", detail: detail, detailColor: detailColor)
+                SettingLabel("API key", detail: key.detail, detailColor: key.hasFailed ? .red : .secondary)
                 Spacer()
-                if isSaved {
-                    Button("Remove", role: .destructive, action: remove)
+                if key.isSaved {
+                    Button("Remove", role: .destructive, action: key.remove)
                 } else {
-                    Link("Get a Key", destination: Self.dashboard)
+                    Link("Get a Key", destination: AssemblyAIKey.dashboard)
                 }
             }
-            if !isSaved {
+            if !key.isSaved {
                 HStack {
-                    SecureField("API key", text: $key, prompt: Text("Paste your AssemblyAI API key"))
+                    SecureField("API key", text: $key.entry, prompt: Text("Paste your AssemblyAI API key"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(save)
-                    Button("Save", action: save).disabled(trimmed.isEmpty || status == .checking)
+                        .onSubmit(key.save)
+                    Button("Save", action: key.save).disabled(!key.canSave)
                 }
             }
         }
-        .onAppear(perform: load)
-        .onDisappear { check?.cancel() }
-    }
-
-    private var trimmed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private var detail: String {
-        switch status {
-        case .missing: "Dictation needs a key from your AssemblyAI account."
-        case .saved: "Saved in your Keychain."
-        case .checking: "Checking the key…"
-        case .failed(let reason): reason
-        }
-    }
-
-    private var detailColor: Color {
-        if case .failed = status { .red } else { .secondary }
-    }
-
-    private func load() {
-        if case .found = SpeechPreferences.keys.read(Self.account) { isSaved = true }
-        status = isSaved ? .saved : .missing
-    }
-
-    private func save() {
-        let key = trimmed
-        guard !key.isEmpty, status != .checking else { return }
-        status = .checking
-        check = Task {
-            // Opening a session and dropping it costs nothing.
-            let session = AssemblyAISession(settings: .init(key: key, preview: false))
-            defer { Task { await session.cancel() } }
-            do {
-                try await session.open()
-            } catch {
-                guard !Task.isCancelled else { return }
-                status = .failed(error.localizedDescription)
-                return
-            }
-            guard !Task.isCancelled else { return }
-            guard SpeechPreferences.keys.write(key, for: Self.account) else {
-                status = .failed("The key works, but your Keychain didn't save it.")
-                return
-            }
-            self.key = ""
-            isSaved = true
-            status = .saved
-        }
-    }
-
-    private func remove() {
-        SpeechPreferences.keys.delete(Self.account)
-        isSaved = false
-        status = .missing
+        .onAppear(perform: key.load)
+        .onDisappear(perform: key.stop)
     }
 }

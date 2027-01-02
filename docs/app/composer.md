@@ -127,13 +127,13 @@ The first file is highlighted automatically. Press `Return` or `Tab` to insert i
 
 ## Dictation
 
-On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup.
+On **iPhone (iOS 26 or later)**, tap the microphone beside Send or **Dictate** in New Session. Tap the checkmark to append what you said to your draft, or hold the microphone and release to finish. The first time, allow microphone access and wait for the waveform; the phone may need to download a language model. Tap the wand to toggle developer-name corrections and, when Apple Intelligence is available, on-device cleanup. To use [AssemblyAI](#transcribing-with-assemblyai) instead of Apple, tap **•••** above the session list, then **Dictation**.
 
 On iPhone, Pcode reduces background noise while you dictate.
 
 Pcode keeps your iPhone awake while you dictate. With the iOS keyboard microphone, each text update keeps the screen awake for another minute. If you lock the phone, check the draft before sending: words the keyboard hasn't passed to the editor yet may be missing.
 
-Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Only the message goes to your computer, not the audio.
+Tap **×** to discard the recording and keep your original draft. To skip review, tap the send arrow or **Finish and Start** while listening. Your computer gets only the message, not the audio.
 
 On macOS 26 or later, you can talk instead of type. Start in whichever way suits you:
 
@@ -160,20 +160,21 @@ To add names ahead of time, open **Settings → Speech** and add them under **Cu
 
 ### Transcribing with AssemblyAI
 
-Apple's recogniser is free and private, but it often stumbles on developer terms. On a Mac you can use [AssemblyAI's Dictation API](https://www.assemblyai.com/products/dictation-api) instead, with your own account:
+Apple's recogniser is free and private, but it often stumbles on developer terms. On a Mac, iPhone or iPad you can use [AssemblyAI's Dictation API](https://www.assemblyai.com/products/dictation-api) instead, with your own account:
 
-1. Open **Settings → Speech** and set **Transcribe with** to **AssemblyAI**.
-2. Paste an API key from your AssemblyAI dashboard and click **Save**. Pcode checks that it works, then keeps it in your Keychain.
+1. On a Mac, open **Settings → Speech**. On iPhone, tap **•••** above the session list, then **Dictation**. Each device has its own settings and needs the key once.
+2. Set **Transcribe with** to **AssemblyAI**.
+3. Paste an API key from your AssemblyAI dashboard and choose **Save**. Pcode checks that it works, then keeps it in the device's Keychain.
 
-Dictation works the same way otherwise. AssemblyAI gets your first 100 names (custom terms, then learned ones, then the built-in list) so it can spell them, and does the tidying itself: it drops filler words and repeats, and follows corrections like "Thursday, no, Friday". Turn off **Fix names and filler words** to get your exact words.
+Dictation works the same way otherwise. AssemblyAI gets up to 100 names so it can spell them: on a Mac your custom terms, then learned ones, then the built-in list; on iPhone the built-in list. It does the tidying itself too: it drops filler words and repeats, and follows corrections like "Thursday, no, Friday". Turn off **Fix names and filler words** to get your exact words.
 
 Three things to know:
 
-- **Your voice leaves your Mac** while you dictate. AssemblyAI can use it to train its models unless you opt out under [Data Controls](https://www.assemblyai.com/docs/data-controls), which needs a paid plan.
+- **Your voice leaves your device** while you dictate. AssemblyAI can use it to train its models unless you opt out under [Data Controls](https://www.assemblyai.com/docs/data-controls), which needs a paid plan.
 - **AssemblyAI bills you** for each dictation ([pricing](https://www.assemblyai.com/pricing/)). The text you see while talking costs extra; turn off **Show text while you talk** to see it only when you stop.
-- **You need a connection.** Without one, dictation stops and says so. If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it.
+- **You need a connection.** Without one, dictation stops and says so. If it drops while you talk, Pcode uploads the whole recording when you stop. If that fails too, you keep whatever live text had arrived, and `⌘Return` leaves it in the composer for you to check instead of sending it. On iPhone, text from a dictation that was interrupted, by a call or by leaving the app, also waits for you to check it.
 
-One dictation can be up to 20 minutes long.
+A dictation with AssemblyAI stops after 5 minutes and keeps the text, so a microphone left on doesn't run up a bill. Change that with **Longest dictation**, from 1 to 20 minutes. Apple's has no limit.
 
 ### Keeping your dictations
 

@@ -26,7 +26,7 @@ extension SpeechTranscribing {
 enum SpeechInterruption {
     /// The audio route changed and the microphone stopped.
     case microphoneChanged
-    /// The provider takes no more audio at once.
+    /// As long as the user, or the provider, lets one dictation be.
     case tooLong
     /// The provider couldn't be reached to begin with.
     case unreachable

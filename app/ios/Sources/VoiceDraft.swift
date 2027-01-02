@@ -18,6 +18,22 @@ final class KeepAwake {
     }
 }
 
+/// Time to finish something after the user leaves the app.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 /// The preview stays separate until finish or interruption. Cancel discards it.
 @MainActor @Observable
 final class VoiceDraft {
@@ -29,10 +45,15 @@ final class VoiceDraft {
     var active: Bool { phase != .idle }
     var listening: Bool { phase == .listening }
 
+    /// The provider does the cleanup itself.
+    var writesFinishedText: Bool { engine?.writesFinishedText ?? false }
+
     private var engine: SpeechTranscribing?
     private var generation = 0
     private var awake: KeepAwake?
     private var interruptedDraft: Binding<String>?
+    /// Something cut this dictation short, so its text is for the user to check, not to send.
+    private var interruption: String?
 
     func preview(_ draft: String) -> String {
         let words = heard.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,9 +63,22 @@ final class VoiceDraft {
 
     func start(draft: Binding<String>) {
         guard !active else { return }
-        guard SpeechEngine.isAvailable else {
-            problem = "On-device dictation isn't available on this device."
-            return
+        let make: (SpeechEvents) -> SpeechTranscribing
+        let provider = UserDefaults.standard.string(forKey: SpeechSettingKey.provider).flatMap(SpeechProvider.init)
+        switch provider ?? .apple {
+        case .apple:
+            guard SpeechEngine.isAvailable else {
+                problem = "On-device dictation isn't available on this device."
+                return
+            }
+            make = { SpeechEngine(events: $0) }
+        case .assemblyAI:
+            guard let settings = AssemblyAISession.Settings.saved(terms: SpeechCleanup.builtInTerms + SpeechNames.popular)
+            else {
+                problem = "Add your AssemblyAI API key first: in the session list, More › Dictation."
+                return
+            }
+            make = { AssemblyAIEngine(events: $0, settings: settings) }
         }
         problem = nil
         phase = .preparing
@@ -57,7 +91,7 @@ final class VoiceDraft {
                 problem = "Allow microphone access for Pcode in Settings to dictate."
                 return
             }
-            await record(draft: draft) { SpeechEngine(events: $0) }
+            await record(draft: draft, make: make)
         }
     }
 
@@ -78,9 +112,9 @@ final class VoiceDraft {
                     guard let self, self.generation == id, self.listening else { return }
                     self.levels = Array(self.levels.suffix(15)) + [level]
                 }
-            }, audio: nil, interrupted: { [weak self] _ in
+            }, audio: nil, interrupted: { [weak self] reason in
                 guard let self, self.generation == id else { return }
-                self.interrupt()
+                self.interrupt(reason)
             })
         let engine = make(events)
         self.engine = engine
@@ -93,13 +127,24 @@ final class VoiceDraft {
         }
     }
 
-    func interrupt() {
+    /// Keeps what was said in the draft, for the user to check.
+    func interrupt(_ reason: SpeechInterruption? = nil) {
         guard active else { return }
+        let message = reason == .tooLong
+            ? "Dictation reached its longest length. Check the message before sending."
+            : "Dictation interrupted. Check the message before sending."
+        // The recording can still be finished, and there may be no live text to fall back on.
+        if writesFinishedText, let draft = interruptedDraft, phase != .preparing {
+            interruption = interruption ?? message
+            guard listening else { return }  // already finishing
+            Task { await finish(cleanup: false) { _ in draft.wrappedValue = preview(draft.wrappedValue) } }
+            return
+        }
         if let draft = interruptedDraft, !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             draft.wrappedValue = preview(draft.wrappedValue)
         }
         cancel()
-        problem = "Dictation interrupted. Check the message before sending."
+        problem = message
     }
 
     func cancel() {
@@ -107,6 +152,7 @@ final class VoiceDraft {
         if let engine { Task { await engine.cancel() } }
         engine = nil
         interruptedDraft = nil
+        interruption = nil
         awake = nil
         phase = .idle
         heard = ""
@@ -118,17 +164,28 @@ final class VoiceDraft {
         guard listening, let engine else { return }
         phase = .finishing
         let id = generation
-        let final = await Deadline.run(seconds: 10) { try? await engine.finish() }
+        // Leaving the app shouldn't cut off an upload.
+        let background = BackgroundTime()
+        defer { background.end() }
+        let final: Result<String, Error>? = await Deadline.run(seconds: max(10, engine.finishDeadline)) {
+            do { return .success(try await engine.finish()) } catch { return .failure(error) }
+        }
         guard id == generation else { return }
-        let words = final?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var words = "", failure: String?
+        switch final {
+        case .success(let text): words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .failure(let error): failure = error.localizedDescription
+        case nil: break
+        }
+        let isFinished = engine.writesFinishedText && !words.isEmpty
         if !words.isEmpty { heard = words }
         heard = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !heard.isEmpty else {
             cancel()
-            problem = "No speech detected. Try again."
+            problem = failure ?? "No speech detected. Try again."
             return
         }
-        if cleanup {
+        if cleanup, !isFinished {
             let terms = SpeechCleanup.builtInTerms
             let names = terms + SpeechNames.popular
             heard = SpeechNames.apply(heard, names: names, unknown: SpeechVocabulary.unknownWords(in: heard)).text
@@ -140,8 +197,13 @@ final class VoiceDraft {
                 if let cleaned { heard = cleaned.kept }
             }
         }
-        commit(!words.isEmpty)
-        if words.isEmpty { problem = "Dictation ended early. Check the message before sending." }
+        commit(!words.isEmpty && interruption == nil)
+        if words.isEmpty {
+            problem = failure.map { "\($0) This is the live text, so check it." }
+                ?? "Dictation ended early. Check the message before sending."
+        } else if let interruption {
+            problem = interruption
+        }
         cancel()
     }
 }

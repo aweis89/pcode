@@ -16,6 +16,8 @@ actor AssemblyAISession {
         var cleanup = true
         /// Ask for draft text while the user talks. AssemblyAI charges extra for it.
         var preview = true
+        /// Of audio. Recording stops there.
+        var maxMinutes = SpeechLimit.standard
     }
 
     enum Failure: LocalizedError, Equatable {
@@ -26,7 +28,11 @@ actor AssemblyAISession {
 
         var errorDescription: String? {
             switch self {
+            #if os(macOS)
             case .badKey: "AssemblyAI didn't accept the API key. Check it in Settings › Speech."
+            #else
+            case .badKey: "AssemblyAI didn't accept the API key. Check it under More › Dictation."
+            #endif
             case .unreachable: "Couldn't reach AssemblyAI. Check your internet connection."
             case .refused(let reason): "AssemblyAI refused the dictation: \(reason)"
             }
@@ -53,7 +59,7 @@ actor AssemblyAISession {
     /// The shortest message the API takes, 50 ms.
     private static let shortestMessage = messageBytes / 2
     /// A session takes 20 minutes of audio. Stop a little before.
-    private static let maxBytes = (20 * 60 - 10) * sampleRate * 2
+    private static let maxSeconds = 20 * 60 - 10
     private static let openLimit: TimeInterval = 10
     /// How long to wait for the result of `seconds` of audio before uploading it instead.
     private static func resultLimit(seconds: TimeInterval) -> TimeInterval { 15 + seconds / 20 }
@@ -68,6 +74,7 @@ actor AssemblyAISession {
     }()
 
     private let settings: Settings
+    private let maxBytes: Int
     private let server: URL
     private let onText: @MainActor @Sendable (_ finalized: String, _ volatile: String) -> Void
     private var socket: URLSessionWebSocketTask?
@@ -89,6 +96,7 @@ actor AssemblyAISession {
         onText: @escaping @MainActor @Sendable (_ finalized: String, _ volatile: String) -> Void = { _, _ in }
     ) {
         self.settings = settings
+        maxBytes = min(settings.maxMinutes * 60, Self.maxSeconds) * Self.sampleRate * 2
         self.server = server
         self.onText = onText
         (more, hasMore) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -135,12 +143,12 @@ actor AssemblyAISession {
         sender = Task { await send(to: socket) }
     }
 
-    /// Adds audio, in order. True when that was the last the API takes.
+    /// Adds audio, in order. True when that was the last there is room for.
     func append(_ pcm: Data) -> Bool {
-        guard !cancelled, recording.count < Self.maxBytes else { return false }
+        guard !cancelled, recording.count < maxBytes else { return false }
         recording.append(pcm)
         hasMore.yield()
-        return recording.count >= Self.maxBytes
+        return recording.count >= maxBytes
     }
 
     /// Ends the audio and returns the finished text.
