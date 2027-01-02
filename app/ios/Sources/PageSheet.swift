@@ -10,6 +10,7 @@ struct PageSheet: View {
     var body: some View {
         NavigationStack {
             WorkingPage(file: file)
+                .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -42,7 +43,6 @@ struct WorkingPage: View {
             } else {
                 PageView(file: file, onStop: { hasStopped = true }, onLink: { link = $0 })
                     .id(attempt)
-                    .ignoresSafeArea(edges: .bottom)
             }
         }
         .alert(

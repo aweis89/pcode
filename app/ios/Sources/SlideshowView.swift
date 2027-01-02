@@ -3,13 +3,16 @@ import PDFKit
 import QuickLook
 import SwiftUI
 
-/// A session's pictures, clips, documents and drawings, one at a time and in order.
+/// A session's pictures, clips, documents and drawings, one at a time and in order, over the
+/// dimmed conversation as on the Mac (`WorkspacePreview.cover`).
 struct SlideshowView: View {
     let assets: [SessionAsset]
     @State private var current: SessionAsset.ID
     @State private var previewed: URL?
     @Environment(Gateway.self) private var gateway
     @Environment(\.dismiss) private var dismiss
+    /// The reader's own, which a page and a drawing keep.
+    @Environment(\.colorScheme) private var scheme
 
     init(_ slideshow: Slideshow) {
         assets = slideshow.assets
@@ -23,12 +26,14 @@ struct SlideshowView: View {
             // A page has sliders and the like of its own to drag.
             Pager(items: assets, current: $current, isLocked: isPage) { asset, isCurrent in
                 switch asset.content {
-                case .file(let file): FileSlide(file: file, title: asset.title, isCurrent: isCurrent)
-                case .drawing(let drawing): DrawingSlide(drawing: drawing)
+                case .file(let file): FileSlide(file: file, title: asset.title, isCurrent: isCurrent, pageScheme: scheme)
+                case .drawing(let drawing): DrawingSlide(drawing: drawing, scheme: scheme)
                 }
             }
             .navigationTitle(asset?.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
+            .containerBackground(.clear, for: .navigation)
+            .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
             .toolbar {
                 if let file = asset?.file, case .ready(let place) = gateway.media.state(of: file) {
                     ToolbarItemGroup(placement: .topBarLeading) {
@@ -43,6 +48,9 @@ struct SlideshowView: View {
                 PagerControls(items: assets, current: $current, usesArrowKeys: !isPage)
             }
         }
+        // The backdrop is dark whatever the conversation is.
+        .environment(\.colorScheme, .dark)
+        .presentationBackground(.black.opacity(0.92))
         .quickLookPreview($previewed)
     }
 }
@@ -52,6 +60,7 @@ private struct FileSlide: View {
     let file: MediaFile
     let title: String
     let isCurrent: Bool
+    let pageScheme: ColorScheme
     @Environment(Gateway.self) private var gateway
 
     var body: some View {
@@ -76,7 +85,7 @@ private struct FileSlide: View {
                 .accessibilityAddTraits(.isImage)
             case .video, .audio: PlayerSlide(file: file, place: place, isCurrent: isCurrent)
             case .pdf: DocumentView(file: place)
-            case .page: WorkingPage(file: place)
+            case .page: WorkingPage(file: place).environment(\.colorScheme, pageScheme)
             case .other: notice(file.name) { EmptyView() }
             }
         case .loading(let part):
@@ -140,7 +149,7 @@ private struct PictureSlide: View {
 
 private struct DrawingSlide: View {
     let drawing: Drawing
-    @Environment(\.colorScheme) private var scheme
+    let scheme: ColorScheme
     @State private var picture: UIImage?
     @State private var isMissing = false
 
@@ -155,7 +164,6 @@ private struct DrawingSlide: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.secondarySystemBackground))
         .accessibilityElement()
         .accessibilityLabel(drawing.title ?? "Drawing")
         .accessibilityValue(drawing.words)
@@ -207,7 +215,7 @@ private struct DocumentView: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
-        view.backgroundColor = .secondarySystemBackground
+        view.backgroundColor = .clear
         view.document = PDFDocument(url: file)
         return view
     }
