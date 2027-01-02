@@ -112,7 +112,7 @@ struct TranscriptHeightEstimator {
                       let answers = AnsweredQuestion.parse(text)
             {
                 let pairLines = answers.reduce(0) { sum, entry in
-                    let qLines = max(1, entry.headingLine.utf8.count / 64 + 1)
+                    let qLines = max(1, entry.question.utf8.count / 64 + 1)
                     let pillLines = entry.picked.isEmpty ? 0 : max(1, (entry.picked.joined(separator: "   ").utf8.count) / 48 + 1)
                     let typedLines = entry.typed.isEmpty ? (entry.skipped && entry.picked.isEmpty ? 1 : 0)
                         : max(1, max(Self.utf8LineCount(of: entry.typed, cap: 24), entry.typed.utf8.count / 60 + 1))

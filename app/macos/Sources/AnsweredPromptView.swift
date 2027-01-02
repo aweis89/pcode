@@ -18,10 +18,6 @@ enum AnsweredPromptPalette {
         theme.foreground.withAlphaComponent(theme.isDark ? 0.72 : 0.68)
     }
 
-    static func separatorColor(in theme: TranscriptTheme) -> NSColor {
-        theme.foreground.withAlphaComponent(theme.isDark ? 0.42 : 0.40)
-    }
-
     static func dividerColor(in theme: TranscriptTheme, isSide: Bool) -> NSColor {
         resolvedAccent(in: theme, isSide: isSide).withAlphaComponent(theme.isDark ? 0.22 : 0.16)
     }
@@ -151,8 +147,8 @@ final class AnsweredOptionPillView: NSView {
     }
 }
 
-/// One question + answer pair inside a `PromptAnswerStack`: optional accent topic header
-/// inline with the quiet question line, followed by picked `✓` pills, regular typed prose,
+/// One question + answer pair inside a `PromptAnswerStack`: the quiet question
+/// line, followed by picked `✓` pills, regular typed prose,
 /// or muted italic when skipped.
 final class PromptAnswerPairView: NSView {
     private static let questionScale: CGFloat = 0.80
@@ -345,29 +341,12 @@ final class PromptAnswerPairView: NSView {
         paragraph.maximumLineHeight = lineHeight
         paragraph.lineBreakMode = .byWordWrapping
 
-        let out = NSMutableAttributedString()
-        if !item.header.isEmpty {
-            let headerFont = typography.proseNSFont(scale: questionScale, weight: .semibold)
-            let accent = AnsweredPromptPalette.resolvedAccent(in: theme, isSide: isSide)
-            out.append(NSAttributedString(string: item.header, attributes: [
-                .font: headerFont,
-                .foregroundColor: accent,
-                .paragraphStyle: paragraph,
-            ]))
-            let sepFont = typography.proseNSFont(scale: questionScale, weight: .regular)
-            out.append(NSAttributedString(string: " · ", attributes: [
-                .font: sepFont,
-                .foregroundColor: AnsweredPromptPalette.separatorColor(in: theme),
-                .paragraphStyle: paragraph,
-            ]))
-        }
         let qFont = typography.proseNSFont(scale: questionScale, weight: .regular)
-        out.append(NSAttributedString(string: item.question, attributes: [
+        return NSAttributedString(string: item.question, attributes: [
             .font: qFont,
             .foregroundColor: AnsweredPromptPalette.questionColor(in: theme),
             .paragraphStyle: paragraph,
-        ]))
-        return out
+        ])
     }
 
     private static func skippedAttributedString(
