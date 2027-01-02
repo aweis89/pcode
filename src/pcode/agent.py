@@ -128,6 +128,8 @@ _FORMAT_INSTRUCTIONS = (
     "Name states or options instead (`Off:`, `Option A:`). If motion "
     "changed, compare MP4s cut to start together. Show a new screen as one image, a "
     "user flow as one MP4. "
+    # The apps outline each picture, so lopsided blank space around the subject stands out.
+    "Crop screenshots to their subject, with even margins. "
     "Chart measured trends and comparisons, never invented numbers, in a `chart` fence: "
     "`bar | title | unit` (or `line`), then CSV (header; labels, then numbers). "
     "`mark: 14:00 | Deploy` lines name events. "

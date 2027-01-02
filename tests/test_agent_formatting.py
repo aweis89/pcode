@@ -41,6 +41,7 @@ def test_agent_receives_markdown_guidance_on_each_turn(tmp_path, monkeypatch):
         assert "`Before: /abs/a.png | what to notice`" in instructions
         assert "Name states or options instead" in instructions
         assert "a user flow as one MP4" in instructions
+        assert "Crop screenshots to their subject, with even margins" in instructions
         assert "never invented numbers, in a `chart` fence" in instructions
         assert "Answer single-fact lookups directly" in instructions
         assert "clarify what prose or tables" in instructions
