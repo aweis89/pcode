@@ -71,8 +71,7 @@ private struct FileSlide: View {
             case .image, .vector: PictureSlide(file: file, place: place)
             case .video, .audio: PlayerSlide(file: file, place: place, isCurrent: isCurrent)
             case .pdf: DocumentView(file: place)
-            // Nothing of it runs while it is out of sight.
-            case .page: if isCurrent { WorkingPage(file: place) }
+            case .page: WorkingPage(file: place)
             case .other: notice(file.name) { EmptyView() }
             }
         case .loading(let part):
@@ -169,6 +168,7 @@ private struct PlayerSlide: View {
 
     var body: some View {
         Group {
+            // Made before the page is reached, so its first picture is there by then.
             if let player {
                 VideoPlayer(player: player) {
                     if file.kind == .audio {
@@ -180,10 +180,8 @@ private struct PlayerSlide: View {
                 Color.black
             }
         }
-        .onChange(of: isCurrent, initial: true) { _, isCurrent in
-            player?.pause()
-            player = isCurrent ? AVPlayer(url: place) : nil
-        }
+        .task(id: place) { player = AVPlayer(url: place) }
+        .onChange(of: isCurrent) { player?.pause() }
         .onDisappear { player?.pause() }
     }
 }
