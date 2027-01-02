@@ -97,12 +97,17 @@ struct SiriPromptService {
         let wanted = words(spoken)
         guard !wanted.isEmpty else { return projects }
         let joined = wanted.joined()
+        // From the start of a word on: "go" is not a name for "mongo-tools", and a lone match
+        // gets the prompt without a question.
+        func contains(_ words: [String]) -> Bool {
+            words.indices.contains { words[$0...].joined().hasPrefix(joined) }
+        }
         func rank(_ project: ProjectEntity) -> Int? {
             let name = words(project.name)
             if name.joined().hasPrefix(joined) { return 1 }
-            if name.joined().contains(joined) { return 2 }
+            if contains(name) { return 2 }
             if wanted.allSatisfy({ word in name.contains { $0.hasPrefix(word) } }) { return 3 }
-            if words(project.location).joined().contains(joined) { return 4 }
+            if contains(words(project.location)) { return 4 }
             // On a Mac the ID is the whole path, where the location starts with "~". Only for what
             // is a path itself: on a phone the ID has letters that nobody said.
             return spoken.contains("/") && project.id.localizedCaseInsensitiveContains(spoken) ? 5 : nil

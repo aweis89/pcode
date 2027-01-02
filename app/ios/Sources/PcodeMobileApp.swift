@@ -42,6 +42,7 @@ enum AppModel {
     static let gateway: Gateway = {
         let gateway = Gateway(reports: .launched())
         gateway.onAccess = { store.update($0) }
+        store.onRemove = { gateway.forgetKept(for: $0) }
         gateway.onProjects = { PcodeShortcuts.updateAppShortcutParameters() }
         return gateway
     }()

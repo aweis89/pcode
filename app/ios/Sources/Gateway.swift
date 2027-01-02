@@ -1200,19 +1200,20 @@ final class Gateway {
         let key = key(session)
         post(
             drafts[key] ?? "", files: attachments[key] ?? [], quotes: quotes.removeValue(forKey: key) ?? [],
-            to: session)
+            to: session, answering: question(for: session))
         drafts[key] = ""
         attachments[key] = []
     }
 
     @discardableResult
     private func post(
-        _ text: String, files: [Attachment] = [], quotes: [MessageQuote] = [], to session: String
+        _ text: String, files: [Attachment] = [], quotes: [MessageQuote] = [], to session: String,
+        answering question: PendingQuestion?
     ) -> Outgoing {
         let key = key(session)
         // An ordinary reply closes the whole group, even after a partial send.
         var answeredQuestionID: String?
-        if let pending = question(for: session) {
+        if let pending = question {
             let settledKey = questionKey(pending, in: key)
             let canonicalID = pending.id.isEmpty ? "question:\(key)" : pending.id
             settledQuestions[settledKey] = .now
@@ -1231,6 +1232,8 @@ final class Gateway {
         case sent
         /// For one before it, for the session to start or for the connection to come back.
         case waiting
+        /// The Mac may have it, but has yet to say so: it first resumes a session that is stopped.
+        case sending
         /// It was not taken on at all.
         case unreachable
         case failed(String)
@@ -1239,16 +1242,21 @@ final class Gateway {
     /// Send `text` to `session` for someone who waits to be told. What is typed there stays.
     func send(_ text: String, to session: String, on server: Server, within seconds: Double) async -> Sent {
         await stayingConnected {
-            guard await reach(server, within: seconds / 2, until: { status == .connected }) else { return .unreachable }
-            let item = post(text, to: session)
+            // The list says what the session asks now. What the open conversation had from before
+            // the connection can have been answered on the Mac since.
+            guard await reach(server, within: seconds / 2, until: { isListCurrent }) else { return .unreachable }
+            let asking = sessions.first { $0.isNamed(key(session)) }.flatMap(sessionQuestion)
+            let item = post(text, to: session, answering: asking)
             var sent = Sent.waiting
             await wait(seconds / 2) {
                 // It goes from the list once the conversation shows it.
                 switch outbox.values.joined().first(where: { $0.id == item.id })?.state {
                 case nil, .sent: sent = .sent
                 case .failed(let problem): sent = .failed(problem)
-                case .waiting, .sending: return false
+                case .waiting: sent = .waiting
+                case .sending: sent = .sending
                 }
+                if sent == .waiting || sent == .sending { return false }
                 return true
             }
             return sent
@@ -1658,6 +1666,13 @@ final class Gateway {
         if areProjectsCurrent, server.id == self.server?.id { return projects }
         guard let data = defaults.data(forKey: Self.projectsKey(server.id)) else { return [] }
         return (try? JSONDecoder().decode([Project].self, from: data)) ?? []
+    }
+
+    /// Drop what is kept for a computer that was removed: nothing shows it any more.
+    func forgetKept(for server: UUID) {
+        for launch in launches where launch.server == server { outbox[launch.id] = nil }
+        launches.removeAll { $0.server == server }
+        defaults.removeObject(forKey: Self.projectsKey(server))
     }
 
     nonisolated static func projectsKey(_ server: UUID) -> String { "projects.\(server.uuidString)" }

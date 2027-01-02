@@ -174,8 +174,13 @@ struct AppPromptBackend: SiriPromptBackend {
         guard workspace.spaceLayout.visible.contains(.sessions), let pane = workspace.selectedPane else {
             throw SiriPromptError.noOpenSession
         }
-        if case .failed = pane.composer.connection {
-            throw SiriPromptError.notSent("The open session isn't connected.")
+        switch pane.composer.connection {
+        case .failed: throw SiriPromptError.notSent("The open session isn't connected.")
+        case .needsTrust: throw SiriPromptError.notSent("The open session waits for you to trust its folder.")
+        default: break
+        }
+        guard pane.composer.state.startupError.isEmpty else {
+            throw SiriPromptError.notSent("The open session couldn't start its agent.")
         }
         let title = pane.isBlank ? "" : pane.title.trimmingCharacters(in: .whitespacesAndNewlines)
         pane.composer.submitPrompt(prompt)

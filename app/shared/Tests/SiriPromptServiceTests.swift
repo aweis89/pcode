@@ -65,6 +65,7 @@ import Testing
     @Test func aFolderIsTheLastResort() {
         #expect(names("work") == ["Caf\u{e9}", "retry_tests"])
         #expect(names("nothing like it").isEmpty)
+        #expect(names("code").isEmpty)
     }
 
     @Test func aWholePathNamesItsProject() {

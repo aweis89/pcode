@@ -150,4 +150,31 @@ import Testing
         #expect(await gateway.send("Hello", to: "s1", on: server, within: 1) == .unreachable)
         #expect(gateway.outgoing(to: "s1").isEmpty)
     }
+
+    @Test func aMessageNobodyConfirmedIsNotCalledUnsent() async throws {
+        let mac = try FakeMac()
+        defer { mac.stop() }
+        mac.initialSessions = [[
+            "id": "s1", "title": "Retry tests", "project": "app", "model": "", "state": "idle", "unseen": false,
+            "updated": 1,
+        ]]
+        let server = try #require(Server(address: try await mac.start(), access: Access(computer: mac.publicKey)))
+        let gateway = gateway(try defaults())
+        defer { gateway.disconnect() }
+        gateway.connect(to: server)
+        for _ in 0..<500 where !gateway.isListCurrent { try await Task.sleep(for: .milliseconds(20)) }
+        gateway.show("s1")
+        #expect(await gateway.send("Go on", to: "s1", on: server, within: 2) == .sending)
+    }
+
+    @Test func whatIsKeptForAMacGoesWithIt() async throws {
+        let server = try #require(Server(address: "ws://127.0.0.1:1", access: Access(computer: "nobody")))
+        let defaults = try defaults()
+        let first = gateway(defaults)
+        _ = await first.start(launch, on: server, within: 1)
+        first.disconnect()
+        first.forgetKept(for: server.id)
+        #expect(first.launches.isEmpty && first.outbox.values.joined().isEmpty)
+        #expect(gateway(defaults).launches.isEmpty)
+    }
 }

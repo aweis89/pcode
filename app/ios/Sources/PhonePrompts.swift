@@ -48,6 +48,7 @@ struct AppPromptBackend: SiriPromptBackend {
         switch outcome {
         case .sent: return "Sent to \(title)."
         case .waiting: return "It waits in \(title), and isn't sent yet."
+        case .sending: return "On its way to \(title). Your Mac has yet to confirm it, so check Pcode before you repeat it."
         case .unreachable: throw SiriPromptError.unreachable
         case .failed(let problem): throw SiriPromptError.notSent(problem)
         }
