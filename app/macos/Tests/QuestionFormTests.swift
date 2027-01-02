@@ -32,10 +32,10 @@ struct QuestionFormTests {
         #expect(height(form(draft)) == before)
     }
 
-    @Test func panelKeepsContextAboveTheChoicesAndControlsInPlace() {
+    @Test func contextTakesRoomAndChoosingKeepsIt() {
         let draft = QuestionDraft([one]) { _ in true }
         func panelHeight(_ context: String?) -> CGFloat {
-            height(QuestionForm(draft: draft, presentation: .panel(context: context)),
+            height(QuestionForm(draft: draft, context: context),
                    width: QuestionPanel.width - 2 * (QuestionPanelView.textInset - QuestionMetrics.inset))
         }
         let context = "Choose storage for the local cache."

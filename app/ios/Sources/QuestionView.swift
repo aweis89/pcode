@@ -494,17 +494,17 @@ private struct QuestionStepBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: isCompact ? 4 : 8) {
             VStack(alignment: .leading, spacing: 6) {
+                Text(question.question)
+                    .font(.headline)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 if let context {
                     Text(context)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(question.question)
-                    .font(.headline)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, Self.inset)
             VStack(spacing: 0) {

@@ -548,8 +548,8 @@ struct QuestionPanelView: View {
                     .padding(.horizontal, Self.textInset).padding(.vertical, 8)
             } else {
                 QuestionForm(
-                    draft: watcher.draft(for: event), maxAnswersHeight: 380, keysLive: disclosure.keysLive,
-                    presentation: .panel(context: event.questionContext), typingChanged: { disclosure.typing = $0 })
+                    draft: watcher.draft(for: event), context: event.questionContext, maxAnswersHeight: 380,
+                    keysLive: disclosure.keysLive, typingChanged: { disclosure.typing = $0 })
                     .padding(.horizontal, Self.textInset - QuestionMetrics.inset)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -558,8 +558,7 @@ struct QuestionPanelView: View {
                     draft: watcher.draft(for: event), hidden: hidden, held: disclosure.state == .held,
                     typing: disclosure.typing)
             }
-            .padding(.horizontal, Self.textInset).padding(.vertical, 11)
-            .background(Color.primary.opacity(0.035))
+            .padding(.horizontal, Self.textInset).padding(.top, 6).padding(.bottom, 12)
         }
     }
 
