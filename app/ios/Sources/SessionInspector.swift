@@ -24,7 +24,7 @@ struct SessionInspector: Equatable {
 
     /// Stays after closing, so that what slides away is not empty.
     private(set) var panel: Panel?
-    /// The file whose diff shows, always in the sheet: a column is too narrow for code.
+    /// The file whose diff was opened, which the others follow (`DiffPager`), always in the sheet: a column is too narrow for code.
     /// Stays until the sheet is gone, for the same reason.
     private(set) var file: Changes.File?
     private(set) var inColumn = false
@@ -145,7 +145,8 @@ struct InspectorSheet<Content: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { done }
                 .navigationDestination(for: Changes.File.self) { file in
-                    FileDiffView(session: session, file: file)
+                    DiffPager(session: session, file: file)
+                        .id(file.id)
                         .toolbar { done }
                         // The files are in the column behind, and Done goes back to them.
                         .navigationBarBackButtonHidden(inspector.inColumn)

@@ -214,7 +214,7 @@ What it can take them with depends on what it is working on:
 
 Screenshots from the browser and the GUI Sandbox are saved on your computer, readable only by you, so the agent can put them in its answer. Those over 30 days old are removed the next time one is saved.
 
-For a good comparison, both pictures should show the same window size, theme and content, cropped to what changed. If an answer has only the new look, ask for the old one: the agent can take it from the last commit.
+For a good comparison, both pictures should show the same window size, theme and content, cropped to what changed with even margins around it. If an answer has only the new look, ask for the old one: the agent can take it from the last commit.
 
 ## Browser (per conversation)
 

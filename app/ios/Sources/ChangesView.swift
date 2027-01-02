@@ -172,8 +172,62 @@ private struct LineCounts: View {
     }
 }
 
+/// Every changed file's diff, one after the other, from the one that was tapped.
+struct DiffPager: View {
+    let session: String
+    @Environment(Gateway.self) private var gateway
+    @AppStorage("wrapsDiffs") private var wraps = false
+    /// The file being read, and its place among the others. It stays there if it is no longer
+    /// changed: an edit elsewhere must not turn the page.
+    @State private var shown: Changes.File
+    @State private var place = 0
+
+    init(session: String, file: Changes.File) {
+        self.session = session
+        _shown = State(initialValue: file)
+    }
+
+    private var listed: [Changes.File] { gateway.transcript?.changes?.files ?? [] }
+
+    var body: some View {
+        let files = Changes.File.pages(listed, keeping: shown, at: place)
+        let current = Binding { shown.id } set: { id in
+            guard let index = files.firstIndex(where: { $0.id == id }) else { return }
+            (shown, place) = (files[index], index)
+        }
+        Pager(items: files, current: current) { file, _ in FileDiffView(session: session, file: file) }
+            .navigationTitle(shown.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(shown.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                        LineCounts(added: shown.added, removed: shown.removed)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(
+                        wraps ? "Don't Wrap Lines" : "Wrap Lines",
+                        systemImage: wraps ? "arrow.left.and.right" : "text.append"
+                    ) { wraps.toggle() }
+                }
+                PagerControls(items: files, current: current)
+            }
+            // Its counts change with each edit.
+            .onChange(of: listed, initial: true) { old, listed in
+                guard let index = listed.firstIndex(where: { $0.id == shown.id }) else {
+                    // Where it was until now: others may have gone from before it.
+                    place = old.firstIndex { $0.id == shown.id } ?? place
+                    return
+                }
+                (shown, place) = (listed[index], index)
+            }
+    }
+}
+
 /// One file's diff. Long lines run off the side, to be scrolled to, or wrap if asked to.
-struct FileDiffView: View {
+private struct FileDiffView: View {
     let session: String
     let file: Changes.File
 
@@ -185,11 +239,6 @@ struct FileDiffView: View {
     @State private var colored: [Int: AttributedString] = [:]
     @State private var isCut = false
     @State private var problem: String?
-
-    /// The file as it is now: its counts change with each edit, and then its diff has too.
-    private var current: Changes.File {
-        gateway.transcript?.changes?.files.first { $0.id == file.id } ?? file
-    }
 
     var body: some View {
         Group {
@@ -211,24 +260,8 @@ struct FileDiffView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(file.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(file.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                    LineCounts(added: current.added, removed: current.removed)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(
-                    wraps ? "Don't Wrap Lines" : "Wrap Lines",
-                    systemImage: wraps ? "arrow.left.and.right" : "text.append"
-                ) { wraps.toggle() }
-            }
-        }
-        .task(id: current) { await load() }
+        // Its counts change with each edit, and then its diff has too.
+        .task(id: file) { await load() }
     }
 
     private func diff(_ lines: [DiffLine]) -> some View {
@@ -252,6 +285,8 @@ struct FileDiffView: View {
                 .frame(minHeight: room.size.height, alignment: .topLeading)
             }
             .defaultScrollAnchor(.topLeading)
+            // With nothing to the side, a sideways swipe is for the next file.
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .accessibilityIdentifier("diff")
         }
     }

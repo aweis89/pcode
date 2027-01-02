@@ -97,6 +97,12 @@ struct TranscriptView: View {
     @State private var sideToast: SideReadyNotice?
     @State private var referenceSessionDraft: ReferenceDraft?
     @State private var picked: MessageQuote?
+    /// The session's pictures and files, and the one just tapped.
+    @State private var assets: [SessionAsset] = []
+    @State private var openedAsset: SessionAsset.Content?
+    @State private var slideshow: Slideshow?
+    /// The one to open once the side thread's sheet is gone.
+    @State private var nextSlideshow: Slideshow?
 
     private struct ReferenceDraft: Identifiable {
         let id = UUID()
@@ -160,7 +166,7 @@ struct TranscriptView: View {
         // Measure the full detail container before the split so opening `/btw` never
         // oscillates its own `>= 880 pt` docking threshold.
         HStack(spacing: 0) {
-            conversation(items).opensSources(of: session)
+            conversation(items).opensSources(of: session).environment(\.openedAsset, $openedAsset)
             if inspector.showsColumn {
                 Divider()
                 if inspector.panel == .side, let transcript {
@@ -207,7 +213,24 @@ struct TranscriptView: View {
                         inspector.show(.changes)
                     }
                 }
+                // A phone has no room for it beside the name, so there it is in the menu.
+                if sizeClass == .regular, !assets.isEmpty {
+                    Button { show(Slideshow(assets)) } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "photo.on.rectangle")
+                            Text("\(assets.count)").font(.caption.weight(.medium).monospacedDigit())
+                        }
+                        .fixedSize()
+                    }
+                    .accessibilityLabel("Attachments")
+                    .accessibilityValue(assets.count == 1 ? "1 item" : "\(assets.count) items")
+                }
                 Menu {
+                    if sizeClass != .regular, !assets.isEmpty {
+                        Button("Attachments (\(assets.count))", systemImage: "photo.on.rectangle") {
+                            show(Slideshow(assets))
+                        }
+                    }
                     Menu {
                         Picker("Thinking", selection: $thinking) {
                             ForEach(ThinkingDisplay.allCases, id: \.self) { display in
@@ -234,6 +257,17 @@ struct TranscriptView: View {
             }
         }
         .sheet(isPresented: $showingUsage) { UsageSheet() }
+        .fullScreenCover(item: $slideshow) { SlideshowView($0) }
+        .onChange(of: openedAsset) { _, content in
+            guard let content else { return }
+            openedAsset = nil
+            // A file tapped earlier can arrive while another is being looked at.
+            if slideshow == nil { show(Slideshow(assets, at: content)) }
+        }
+        .task(id: SessionAsset.sources(transcript?.rows ?? [])) {
+            let found = await SessionAsset.all(in: transcript?.rows ?? [])
+            if !Task.isCancelled { assets = found }
+        }
         .sheet(item: $referenceSessionDraft) { draft in
             NewSessionView(initialProject: draft.project, initialText: draft.text) { newSession in
                 referenceSessionDraft = nil
@@ -254,7 +288,9 @@ struct TranscriptView: View {
                 inspector: $inspector
             ) { panelContent(items) }
         }
-        .sheet(isPresented: $inspector.showsSideSheet) {
+        .sheet(isPresented: $inspector.showsSideSheet, onDismiss: {
+            (slideshow, nextSlideshow) = (nextSlideshow, nil)
+        }) {
             if let transcript {
                 SideThreadView(
                     session: session,
@@ -756,6 +792,16 @@ struct TranscriptView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 isSideTyping = true
             }
+        }
+    }
+
+    /// A half-height side thread leaves the conversation in reach, but nothing opens over it.
+    private func show(_ slideshow: Slideshow?) {
+        if inspector.showsSideSheet {
+            nextSlideshow = slideshow
+            closeSide()
+        } else {
+            self.slideshow = slideshow
         }
     }
 

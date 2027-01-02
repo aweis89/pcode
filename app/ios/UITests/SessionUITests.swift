@@ -699,6 +699,86 @@ final class SessionUITests: XCTestCase {
         attach("a file from a step")
     }
 
+    /// Needs a first session that changed three files or more, and whose answer shows four
+    /// pictures, clips, documents or pages (`dev/ios.md`).
+    func testReviewingChangesAndAttachmentsInOrder() {
+        app.launchEnvironment = ["PCODE_MOBILE_LINK": link]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let changes = app.buttons["changes"], page = app.staticTexts["page"]
+        let next = app.buttons["Next"].firstMatch, previous = app.buttons["Previous"].firstMatch
+        func expectPage(_ number: Int, line: UInt = #line) {
+            let shown = expectation(for: NSPredicate(format: "label BEGINSWITH %@", "\(number) of "), evaluatedWith: page)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, page.label, line: line)
+        }
+        /// Low enough for a sheet that only covers half the screen.
+        func drag(from start: CGFloat, to end: CGFloat) {
+            func point(_ x: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.8)) }
+            point(start).press(forDuration: 0.05, thenDragTo: point(end), withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        XCTAssertTrue(changes.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 3)
+        attach("conversation")
+        changes.tap()
+        let file = app.buttons["changed file"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        attach("files")
+        file.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        expectPage(1)
+        XCTAssertFalse(previous.isEnabled)
+        Thread.sleep(forTimeInterval: 1)
+        attach("first diff")
+        // Turned faster than it scrolls.
+        next.tap()
+        next.tap()
+        expectPage(3)
+        Thread.sleep(forTimeInterval: 1)
+        attach("third diff")
+        drag(from: 0.3, to: 0.8)
+        expectPage(2)
+        drag(from: 0.8, to: 0.3)
+        expectPage(3)
+        for (orientation, name) in [(UIDeviceOrientation.landscapeLeft, "turned"), (.portrait, "turned back")] {
+            XCUIDevice.shared.orientation = orientation
+            Thread.sleep(forTimeInterval: 2)
+            attach(name)
+            expectPage(3)
+        }
+        app.buttons["Done"].firstMatch.tap()
+
+        let button = app.buttons["Attachments"].firstMatch
+        if !button.waitForExistence(timeout: 3) {
+            app.buttons["chat controls"].tap()
+            Thread.sleep(forTimeInterval: 1)
+            attach("menu")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attachments'")).firstMatch.tap()
+        } else {
+            button.tap()
+        }
+        XCTAssertTrue(page.waitForExistence(timeout: 10))
+        let first = app.navigationBars.containing(.button, identifier: "Done").firstMatch.identifier
+        let count = Int(page.label.split(separator: " ").last ?? "") ?? 0
+        XCTAssertGreaterThan(count, 3)
+        for number in 1...count {
+            expectPage(number)
+            Thread.sleep(forTimeInterval: 2)
+            attach("attachment \(number)")
+            if number < count { next.tap() }
+        }
+        XCTAssertFalse(next.isEnabled)
+        drag(from: 0.3, to: 0.8)
+        expectPage(count - 1)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5))
+
+        // From the answer itself.
+        app.buttons.matching(NSPredicate(format: "label == %@", first)).firstMatch.tap()
+        expectPage(1)
+    }
+
     private func attachPhoto() {
         app.buttons["attach"].firstMatch.tap()
         let library = app.buttons["Photo Library"]
